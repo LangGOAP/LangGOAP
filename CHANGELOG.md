@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
+  the A* and pipeline strategies do (#178). It had no `_with_tracer` hook, so
+  `GoapGraph(strategy=MCTSStrategy(), tracer=t, record_expansions=True)`
+  reported no search events to `t` under either driver. The bound copy shares
+  the tree kept for reuse; a strategy built with its own tracer keeps it.
 - Guards fail closed (#125). A guard that raises, or returns something other
   than a `GuardResult`, now blocks the action instead of being recorded as a
   `WARN`; previously the guarded action ran. A guard that is only advisory

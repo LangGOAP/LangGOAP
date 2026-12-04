@@ -191,3 +191,35 @@ def test_mcts_concurrent_aplan_does_not_clobber_tracers() -> None:
     assert len(tracer_b.expands) > 0
     assert len(tracer_a.completes) == 1
     assert len(tracer_b.completes) == 1
+
+
+class TestBindingTheGraphsTracer:
+    """``_with_tracer`` hands the graph's tracer to MCTS (#178)."""
+
+    def test_the_copy_reports_to_the_given_tracer(self) -> None:
+        strategy = MCTSStrategy(exploration=MCTSExploration(iterations=30, seed=1))
+        tracer = _RecordingTracer()
+
+        bound = strategy._with_tracer(tracer, True)
+        start, goal, actions = _toy_domain()
+        bound.plan(start, goal, actions)
+
+        assert bound is not strategy
+        assert tracer.completes and tracer.expands
+        assert strategy.tracing.tracer is None  # caller's config untouched
+
+    def test_the_copy_shares_the_tree_kept_for_reuse(self) -> None:
+        """Binding per planning round must not lose the reuse tree."""
+        strategy = MCTSStrategy(exploration=MCTSExploration(iterations=30, seed=1))
+
+        bound = strategy._with_tracer(_RecordingTracer(), False)
+        start, goal, actions = _toy_domain()
+        bound.plan(start, goal, actions)
+
+        assert strategy._last_root is not None
+        assert strategy._last_root is bound._last_root
+
+    def test_a_strategy_with_its_own_tracer_is_returned_as_is(self) -> None:
+        strategy = MCTSStrategy(tracing=MCTSTracingConfig(tracer=_RecordingTracer()))
+
+        assert strategy._with_tracer(_RecordingTracer(), True) is strategy
