@@ -132,7 +132,11 @@ class GoapGraph:
             executor node invocation with :class:`GoapExecutor`;
             ``"parallel"`` wires :class:`ParallelGoapExecutor`, which runs
             every independent action of the next wave in one invocation
-            (actions requiring human approval always run alone).
+            (actions requiring human approval always run alone).  Under
+            both drivers every member of a wave sees the world state from
+            the start of the wave; actions declaring the same effect key
+            run in separate waves, and two members returning different
+            values for one key raise ``InvalidUpdateError``.
         history_state: What each ``ActionResult`` in ``execution_history``
             keeps of the world state.  ``"full"`` (default) stores complete
             before/after snapshots; ``"delta"`` stores only the keys an action

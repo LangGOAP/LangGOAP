@@ -39,6 +39,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failing action now terminates cleanly with `status="no_plan"` if the
   retried fallback plan fails again, instead of looping until
   `GraphRecursionError` (#127).
+- An async-only condition resolver under the sync driver raises `TypeError`
+  before any resolver runs, instead of being skipped (#170). This covers a
+  resolver with only `aresolve`, an `async def resolve`, a
+  `FunctionalConditionResolver` around a coroutine function, and a `resolve`
+  that returns a coroutine; previously
+  the first was skipped with a warning and the others were logged as resolver
+  errors, so `invoke` planned without the facts `ainvoke` resolved and could
+  choose a different plan. A resolver with neither method raises `TypeError`
+  under both drivers; `aresolve_conditions` used to skip it. A resolver that raises
+  for any other reason still leaves its key unknown.
+
+  **Behaviour change.** Run such graphs with `ainvoke` / `astart`, or give the
+  resolver a sync `resolve` method.
 - The two-phase A* → CSP pipeline no longer reports `CSPStatus.INFEASIBLE`
   when alternative enumeration stops at `max_alternatives` while unexplored
   branches remain (#126). Added `CSPStatus.NO_FEASIBLE_CANDIDATE` and
@@ -50,6 +63,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   documented what two-phase selection guarantees. `CSPStatus.INFEASIBLE` is
   preserved when the enumeration frontier is exhausted or `validate_plan`
   rejects a single plan.
+- Attaching a tracer keeps the configured strategy (#132). The planner used
+  to bind its tracer by building a fresh `AStarStrategy` /
+  `TwoPhasePipelineStrategy`, so a subclass's overridden `plan` was never
+  called once any tracer was attached (also when the subclass was the inner
+  strategy of a lazy, anytime or repair wrapper). It now binds a shallow copy,
+  leaving the caller's object untouched. `AnytimePlanningStrategy` with an
+  `AStarStrategy` subclass as its inner strategy called A* directly and
+  skipped the subclass's `plan` even without a tracer; it now runs a copy of
+  the inner strategy under the anytime budget. `RepairStrategy` did the same
+  on a replan with no reusable prefix; it now hands an `AStarStrategy`
+  subclass the replan. Under `ainvoke`, a strategy with
+  `aplan` now receives the tracer too, so search events reach it as they do
+  under `invoke`.
+- The parallel executor gives a wave one meaning under both drivers (#129).
+  Every member now runs against the world state from the start of the wave
+  and every member runs even when a sibling fails, as `ainvoke` already did.
+  `invoke` used to run the wave in order, so each action saw its
+  predecessors' writes, and stopped at the first failure. Actions whose
+  declared effects touch the same key no longer share a wave. Two members
+  that return different values for one key raise LangGraph's
+  `InvalidUpdateError` instead of being merged last-write-wins. Readings of
+  `always_observe` and per-action `observe` keys are exempt, and a reading
+  never overwrites a sibling's write.
+
+  **Behaviour change.** Under `invoke` with `executor="parallel"`, an action
+  that read a sibling's write in the same wave now sees the value from before
+  the wave. Declare the key in both actions' effects, or add a precondition,
+  so they run in separate waves.
 
 ## [0.4.0] — 2026-11-24
 

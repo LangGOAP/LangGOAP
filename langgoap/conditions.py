@@ -15,6 +15,13 @@ Three values are possible for any condition key:
   the key is left absent from world_state, which causes the A* planner to
   treat actions that require it as unreachable (safe degradation).
 
+A resolver that raises is logged and the next resolver is tried; if none
+answers, the key stays unknown.  An async-only resolver (``aresolve``
+without ``resolve``, or a :class:`FunctionalConditionResolver` around a
+coroutine function) runs only under the async driver: the sync path
+(``invoke``, ``start``, ``notify``, ``resume``) raises ``TypeError`` rather
+than plan from facts the resolver never supplied.
+
 Usage::
 
     from langgoap.conditions import FunctionalConditionResolver, resolve_conditions
@@ -29,6 +36,7 @@ Usage::
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from typing import Any, Callable, Protocol, runtime_checkable
 
@@ -128,7 +136,8 @@ class FunctionalConditionResolver:
     The callable receives ``(key, world_state)`` and may return a
     :class:`ConditionStatus`, a plain ``bool``, or ``None`` (which maps
     to :attr:`ConditionStatus.UNKNOWN`).  Coroutine callables are also
-    supported — they are awaitable via :meth:`aresolve`.
+    supported — they are awaitable via :meth:`aresolve` — but such a
+    resolver is async-only: the sync driver refuses it with ``TypeError``.
 
     Args:
         name: Human-readable resolver name.
@@ -151,6 +160,7 @@ class FunctionalConditionResolver:
     ) -> None:
         self._name = name
         self._fn = fn
+        self._async_only = inspect.iscoroutinefunction(fn)
 
     @property
     def name(self) -> str:
@@ -162,7 +172,7 @@ class FunctionalConditionResolver:
             # Close the unawaited coroutine to avoid a ResourceWarning before
             # raising — the coroutine will never be awaited from this path.
             result.close()
-            raise TypeError(
+            raise _AsyncOnlyResolverError(
                 f"FunctionalConditionResolver {self._name!r}: the wrapped "
                 "callable returned a coroutine but resolve() is synchronous. "
                 "Either pass a sync callable or call aresolve() instead."
@@ -280,6 +290,42 @@ class PromptConditionResolver:
 # ---------------------------------------------------------------------------
 
 
+class _AsyncOnlyResolverError(TypeError):
+    """A resolver can only answer asynchronously.
+
+    Unlike other resolver errors this one is not swallowed: it means the
+    graph is wired for the async driver, not that the resolver failed.
+    """
+
+
+def _async_only_message(name: str) -> str:
+    return (
+        f"Resolver {name!r} is async-only (it has aresolve but no usable "
+        f"resolve) and cannot run on the sync path. Use GoapGraph.ainvoke / "
+        f"astart, or give the resolver a sync resolve method."
+    )
+
+
+def _sync_resolve(
+    resolver: ConditionResolver | AsyncConditionResolver,
+) -> Callable[[str, dict[str, Any]], Any]:
+    """Return *resolver*'s sync ``resolve``, refusing an async-only one."""
+    resolve = getattr(resolver, "resolve", None)
+    if resolve is None and getattr(resolver, "aresolve", None) is None:
+        raise TypeError(_neither_message(resolver.name))
+    if (
+        resolve is None
+        or inspect.iscoroutinefunction(resolve)
+        or getattr(resolver, "_async_only", False)
+    ):
+        raise _AsyncOnlyResolverError(_async_only_message(resolver.name))
+    return resolve
+
+
+def _neither_message(name: str) -> str:
+    return f"Resolver {name!r} has neither resolve nor aresolve."
+
+
 def resolve_conditions(
     resolvers: list[ConditionResolver | AsyncConditionResolver],
     keys: list[str],
@@ -304,23 +350,28 @@ def resolve_conditions(
 
     Returns:
         Updated world-state dict with resolved TRUE/FALSE keys merged in.
+
+    Raises:
+        TypeError: A resolver can only answer asynchronously.  Raised before
+            any resolver runs when it is known up front (no ``resolve``, or
+            a :class:`FunctionalConditionResolver` around a coroutine
+            function), and as soon as a ``resolve`` returns a coroutine
+            otherwise.  Skipping it would let the sync driver plan without
+            facts the async driver resolves.
     """
+    # Bind up front: refuses an async-only resolver before any resolver runs.
+    bound = [(resolver, _sync_resolve(resolver)) for resolver in resolvers]
     updated = dict(world_state)
     for key in keys:
         if not overwrite and key in updated:
             continue
         resolved = False
-        for resolver in resolvers:
+        for resolver, resolve in bound:
             try:
-                if hasattr(resolver, "resolve"):
-                    status = resolver.resolve(key, updated)
-                else:
-                    logger.warning(
-                        "Resolver %r is async-only; skipping key %r in sync path.",
-                        resolver.name,
-                        key,
-                    )
-                    continue
+                status = resolve(key, updated)
+                if asyncio.iscoroutine(status):
+                    status.close()
+                    raise _AsyncOnlyResolverError(_async_only_message(resolver.name))
                 if status == ConditionStatus.TRUE:
                     updated[key] = True
                     resolved = True
@@ -330,6 +381,8 @@ def resolve_conditions(
                     resolved = True
                     break
                 # UNKNOWN: try next resolver
+            except _AsyncOnlyResolverError:
+                raise
             except Exception as exc:
                 logger.warning(
                     "Resolver %r raised for key %r: %s", resolver.name, key, exc
@@ -352,7 +405,16 @@ async def aresolve_conditions(
 
     Uses ``aresolve`` when available, falls back to ``resolve`` in a thread
     executor for sync-only resolvers.
+
+    Raises:
+        TypeError: A resolver has neither ``aresolve`` nor ``resolve``.
     """
+    for resolver in resolvers:
+        if (
+            getattr(resolver, "aresolve", None) is None
+            and getattr(resolver, "resolve", None) is None
+        ):
+            raise TypeError(_neither_message(resolver.name))
     updated = dict(world_state)
 
     for key in keys:
@@ -361,12 +423,13 @@ async def aresolve_conditions(
         resolved = False
         for resolver in resolvers:
             try:
-                if hasattr(resolver, "aresolve"):
-                    status = await resolver.aresolve(key, updated)
-                elif hasattr(resolver, "resolve"):
-                    status = await run_in_worker(resolver.resolve, key, updated)
+                aresolve = getattr(resolver, "aresolve", None)
+                if aresolve is not None:
+                    status = await aresolve(key, updated)
                 else:
-                    continue
+                    status = await run_in_worker(
+                        getattr(resolver, "resolve"), key, updated
+                    )
                 if status == ConditionStatus.TRUE:
                     updated[key] = True
                     resolved = True

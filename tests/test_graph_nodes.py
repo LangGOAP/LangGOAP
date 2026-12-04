@@ -951,6 +951,34 @@ class TestFindParallelGroup:
         group = _find_parallel_group(plan_obj.actions, 5)
         assert group == []
 
+    def test_actions_writing_the_same_key_start_separate_waves(self) -> None:
+        """Two writers of one key would race; the second waits (#129)."""
+        a = _action("a", eff={"x": True, "status": "a"})
+        b = _action("b", eff={"y": True, "status": "b"})
+        plan_obj = _make_plan(a, b)
+
+        assert _find_parallel_group(plan_obj.actions, 0) == [0]
+        assert _find_parallel_group(plan_obj.actions, 1) == [1]
+
+    def test_a_shared_key_ends_the_wave_at_the_second_writer(self) -> None:
+        a = _action("a", eff={"x": True, "status": "a"})
+        b = _action("b", eff={"y": True})
+        c = _action("c", eff={"z": True, "status": "c"})
+        plan_obj = _make_plan(a, b, c)
+
+        assert _find_parallel_group(plan_obj.actions, 0) == [0, 1]
+
+    def test_dynamic_effects_are_compared_by_declared_effect_keys(self) -> None:
+        a = ActionSpec(
+            "a",
+            {},
+            lambda ws: {"x": True, "status": "a"},
+            effect_keys=frozenset({"x", "status"}),
+        )
+        b = _action("b", eff={"y": True, "status": "b"})
+
+        assert _find_parallel_group((a, b), 0) == [0]
+
 
 # ---------------------------------------------------------------------------
 # ParallelGoapExecutor
@@ -958,6 +986,65 @@ class TestFindParallelGroup:
 
 
 class TestParallelGoapExecutor:
+    @pytest.mark.parametrize("writer_first", [True, False])
+    def test_a_sibling_reading_never_overwrites_a_write(
+        self, writer_first: bool
+    ) -> None:
+        """Writes beat readings whatever the plan order (#129 review)."""
+        writer = ActionSpec(
+            "writer",
+            {},
+            {"x": True},
+            execute=lambda ws: {"x": True, "status": "written"},
+        )
+        reader = ActionSpec(
+            "reader",
+            {},
+            {"y": True},
+            execute=lambda ws: {"y": True, "status": "observed"},
+            observe=("status",),
+        )
+        order = (writer, reader) if writer_first else (reader, writer)
+        state: GoapState = {
+            "world_state": {},
+            "plan": _make_plan(*order),
+            "current_step": 0,
+        }
+
+        result = ParallelGoapExecutor(actions=[writer, reader])(state)
+
+        assert result["current_step"] == 2
+        assert result["world_state"]["status"] == "written"
+
+    def test_a_returned_value_for_an_observed_key_is_a_reading_not_a_conflict(
+        self,
+    ) -> None:
+        """Keys an action declares it observes may differ between siblings (#129)."""
+        a = ActionSpec(
+            "a",
+            {},
+            {"x": True},
+            execute=lambda ws: {"x": True, "queue_depth": 3},
+            observe=("queue_depth",),
+        )
+        b = ActionSpec(
+            "b",
+            {},
+            {"y": True},
+            execute=lambda ws: {"y": True, "queue_depth": 5},
+            observe=("queue_depth",),
+        )
+        state: GoapState = {
+            "world_state": {},
+            "plan": _make_plan(a, b),
+            "current_step": 0,
+        }
+
+        result = ParallelGoapExecutor(actions=[a, b])(state)
+
+        assert result["current_step"] == 2
+        assert result["world_state"]["queue_depth"] == 5  # last in plan order
+
     def test_executes_independent_actions_together(self) -> None:
         a = _action("a", eff={"x": True})
         b = _action("b", eff={"y": True})
