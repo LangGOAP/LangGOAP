@@ -57,10 +57,18 @@ class LoggingTracer:
         logger.info("strategy_chosen name=%s", strategy_name)
 
     def on_replan(
-        self, reason: str, new_plan: Any, duration_ms: float | None = None
+        self,
+        reason: str,
+        new_plan: Any,
+        duration_ms: float | None = None,
+        kind: str | None = None,
     ) -> None:
         logger.info(
-            "replan reason=%s new_plan=%r duration_ms=%s", reason, new_plan, duration_ms
+            "replan reason=%s kind=%s new_plan=%r duration_ms=%s",
+            reason,
+            kind,
+            new_plan,
+            duration_ms,
         )
 
     def on_goal_achieved(self, final_state: Any) -> None:
@@ -97,12 +105,18 @@ class LoggingTracer:
         self.on_strategy_chosen(strategy_name)
 
     async def aon_replan(
-        self, reason: str, new_plan: Any, duration_ms: float | None = None
+        self,
+        reason: str,
+        new_plan: Any,
+        duration_ms: float | None = None,
+        kind: str | None = None,
     ) -> None:
         self.on_replan(
             reason,
             new_plan,
-            **supported_kwargs(self.on_replan, {"duration_ms": duration_ms}),
+            **supported_kwargs(
+                self.on_replan, {"duration_ms": duration_ms, "kind": kind}
+            ),
         )
 
     async def aon_goal_achieved(self, final_state: Any) -> None:

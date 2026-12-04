@@ -96,6 +96,7 @@ class TestGoals:
             replan_strategy=ReplanStrategy.EVERY_ACTION,
             priority=7,
             max_replans=3,
+            max_favourable_replans=5,
             on_infeasible="execute",
             blacklist_fallback=True,
         )

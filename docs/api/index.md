@@ -352,6 +352,7 @@ Constants:
    langgoap.Maximize
    langgoap.Minimize
    langgoap.ObjectiveDirection
+   langgoap.ReplanKind
    langgoap.ReplanStrategy
 ```
 

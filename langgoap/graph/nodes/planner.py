@@ -39,6 +39,7 @@ from langgoap.sensors import (
 )
 from langgoap.state import PlanningState
 from langgoap.tracing import NullTracer, PlanningTracer, SafeTracerProxy
+from langgoap.types import ReplanKind
 
 if TYPE_CHECKING:
     from langgoap.planner.strategy import PlanningStrategy
@@ -225,6 +226,59 @@ class _AsyncStuckBridge:
             self._inner.ahandle_stuck(state, reason), self._loop
         )
         return future.result()
+
+
+def _resolve_replan_kind(state: GoapState) -> ReplanKind:
+    """Resolve the :class:`ReplanKind` for the current replanning round."""
+    raw = state.get("replan_kind")
+    if raw is not None:
+        try:
+            return ReplanKind(raw)
+        except ValueError:
+            pass
+    reason = str(state.get("replan_reason") or "")
+    if reason == "every_action_replan":
+        return ReplanKind.SCHEDULED
+    if reason == "plan_exhausted":
+        return ReplanKind.PLAN_EXHAUSTED
+    if reason.startswith("state_deviation:favourable"):
+        return ReplanKind.FAVOURABLE_DEVIATION
+    if reason == "state_deviation":
+        return ReplanKind.UNFAVOURABLE_DEVIATION
+    return ReplanKind.FAILURE
+
+
+def _is_strict_suffix(new_actions: list[str], remaining: list[str]) -> bool:
+    """True when ``new_actions`` skips at least one step of ``remaining`` and keeps the tail."""
+    if len(new_actions) >= len(remaining):
+        return False
+    if not new_actions:
+        return True
+    return remaining[len(remaining) - len(new_actions) :] == new_actions
+
+
+def _fallback_repeats_exhausted_failure(
+    result: Plan,
+    existing_plan: Plan | None,
+    re_admitted: set[str],
+    state: GoapState,
+    actions_by_name: dict[str, ActionSpec],
+) -> bool:
+    """True when ``blacklist_fallback`` would repeat an already-retried failure.
+
+    Used when ``GoalPolicy.max_replans == 0`` (no replan cap) so a permanently
+    failing sole-path action terminates cleanly as ``no_plan`` after one
+    fallback retry instead of looping until ``GraphRecursionError`` (#127).
+    """
+    if existing_plan is None or result.action_names != existing_plan.action_names:
+        return False
+    counts = state.get("action_failure_counts", {}) or {}
+    for name in re_admitted:
+        spec = actions_by_name.get(name)
+        max_retries = spec.max_retries if spec is not None else 0
+        if counts.get(name, 0) > max_retries + 1:
+            return True
+    return False
 
 
 class GoapPlanner:
@@ -700,17 +754,25 @@ class GoapPlanner:
                 False,
             )
 
-        # Only increment replan_count when a prior plan already existed.
+        # Only count a replan when a prior plan already existed.
         # The initial planning call is not a replan.
         existing_plan = state.get("plan")
         was_replan = existing_plan is not None
         replan_count = state.get("replan_count", 0)
+        failure_replan_count = state.get("failure_replan_count", 0)
+        replan_counts_by_kind: dict[str, int] = dict(
+            state.get("replan_counts_by_kind") or {}
+        )
+        replan_kind: ReplanKind | None = (
+            _resolve_replan_kind(state) if was_replan else None
+        )
+        replan_reason_update: str | None = None
         if was_replan:
-            replan_count += 1
             logger.debug(
-                "Replanning (replan #%d), reason=%s, world_state=%s",
-                replan_count,
+                "Replanning (replan #%d), reason=%s, kind=%s, world_state=%s",
+                replan_count + 1,
                 state.get("replan_reason"),
+                replan_kind.value if replan_kind is not None else None,
                 world_state,
             )
 
@@ -770,12 +832,21 @@ class GoapPlanner:
                         raw_goal.mode,
                         no_plan_dict["suggestion"],
                     )
+                    if was_replan and replan_kind is not None:
+                        replan_count += 1
+                        replan_counts_by_kind[replan_kind.value] = (
+                            replan_counts_by_kind.get(replan_kind.value, 0) + 1
+                        )
+                        if replan_kind.is_failure_driven:
+                            failure_replan_count += 1
                     return (
                         {
                             "plan": None,
                             "status": "no_plan",
                             "current_step": 0,
                             "replan_count": replan_count,
+                            "failure_replan_count": failure_replan_count,
+                            "replan_counts_by_kind": replan_counts_by_kind,
                             "no_plan_explanation": no_plan_dict,
                         },
                         was_replan,
@@ -815,12 +886,52 @@ class GoapPlanner:
         used_blacklisted = False
         if result is not None and blacklisted:
             plan_names = set(result.action_names)
-            if plan_names & set(blacklisted):
-                used_blacklisted = True
-                logger.info(
-                    "Blacklist fallback: cleared blacklist, plan uses %s",
-                    plan_names & set(blacklisted),
-                )
+            re_admitted = plan_names & set(blacklisted)
+            if re_admitted:
+                if (
+                    effective_goal.policy.max_replans == 0
+                    and _fallback_repeats_exhausted_failure(
+                        result,
+                        existing_plan,
+                        re_admitted,
+                        state,
+                        self._actions_by_name,
+                    )
+                ):
+                    logger.warning(
+                        "Blacklist fallback stopped: %s failed again on retry "
+                        "with max_replans=0",
+                        sorted(re_admitted),
+                    )
+                    result = None
+                else:
+                    used_blacklisted = True
+                    logger.info(
+                        "Blacklist fallback: cleared blacklist, plan uses %s",
+                        re_admitted,
+                    )
+
+        # Upgrade a deviation to favourable when the newly computed plan is a
+        # strict suffix of the remaining old plan (skip-ahead even if an extra
+        # planning key also changed; issue #128).
+        if (
+            was_replan
+            and result is not None
+            and replan_kind == ReplanKind.UNFAVOURABLE_DEVIATION
+            and existing_plan is not None
+        ):
+            remaining = existing_plan.action_names[state.get("current_step", 0) :]
+            if _is_strict_suffix(result.action_names, remaining):
+                replan_kind = ReplanKind.FAVOURABLE_DEVIATION
+                replan_reason_update = f"state_deviation:{replan_kind.value}"
+
+        if was_replan and replan_kind is not None:
+            replan_count += 1
+            replan_counts_by_kind[replan_kind.value] = (
+                replan_counts_by_kind.get(replan_kind.value, 0) + 1
+            )
+            if replan_kind.is_failure_driven:
+                failure_replan_count += 1
 
         if result is None:
             if infeasible_rejection is not None:
@@ -854,17 +965,19 @@ class GoapPlanner:
                     dict(effective_goal.conditions),
                     no_plan_dict["suggestion"],
                 )
-            return (
-                {
-                    "plan": None,
-                    "status": "no_plan",
-                    "current_step": 0,
-                    "replan_count": replan_count,
-                    "no_plan_explanation": no_plan_dict,
-                    **extra_updates,
-                },
-                was_replan,
-            )
+            no_plan_updates: dict[str, Any] = {
+                "plan": None,
+                "status": "no_plan",
+                "current_step": 0,
+                "replan_count": replan_count,
+                "failure_replan_count": failure_replan_count,
+                "replan_counts_by_kind": replan_counts_by_kind,
+                "no_plan_explanation": no_plan_dict,
+                **extra_updates,
+            }
+            if replan_kind is not None:
+                no_plan_updates["replan_kind"] = replan_kind.value
+            return no_plan_updates, was_replan
 
         logger.debug(
             "Plan found: %s (cost=%.2f, nodes_explored=%d)",
@@ -877,12 +990,18 @@ class GoapPlanner:
             "status": "executing",
             "current_step": 0,
             "replan_count": replan_count,
+            "failure_replan_count": failure_replan_count,
+            "replan_counts_by_kind": replan_counts_by_kind,
             # Clear any stale no-plan explanation from a previous failed attempt.
             "no_plan_explanation": None,
             # A new plan prepares its waits afresh.
             "prepared_wait": None,
             **extra_updates,
         }
+        if replan_kind is not None:
+            updates["replan_kind"] = replan_kind.value
+        if replan_reason_update is not None:
+            updates["replan_reason"] = replan_reason_update
         if used_blacklisted:
             # Clear the blacklist so the opt-in fallback does not fire on
             # every subsequent replan, but keep ``action_failure_counts``:
@@ -979,8 +1098,11 @@ class GoapPlanner:
         if plan is None:
             self._tracer.on_plan_failed(updates.get("status", "no_plan"), duration_ms)
         elif was_replan:
-            reason = state.get("replan_reason") or "unknown"
-            self._tracer.on_replan(reason, plan, duration_ms=duration_ms)
+            reason = (
+                updates.get("replan_reason") or state.get("replan_reason") or "unknown"
+            )
+            kind = updates.get("replan_kind") or state.get("replan_kind")
+            self._tracer.on_replan(reason, plan, duration_ms=duration_ms, kind=kind)
         else:
             self._tracer.on_plan_complete(plan, duration_ms)
         observed_ws = resolved_ws if resolved_ws is not None else sensor_ws
@@ -1028,8 +1150,13 @@ class GoapPlanner:
                 updates.get("status", "no_plan"), duration_ms
             )
         elif was_replan:
-            reason = state.get("replan_reason") or "unknown"
-            await self._tracer.aon_replan(reason, plan, duration_ms=duration_ms)
+            reason = (
+                updates.get("replan_reason") or state.get("replan_reason") or "unknown"
+            )
+            kind = updates.get("replan_kind") or state.get("replan_kind")
+            await self._tracer.aon_replan(
+                reason, plan, duration_ms=duration_ms, kind=kind
+            )
         else:
             await self._tracer.aon_plan_complete(plan, duration_ms)
         observed_ws = resolved_ws if resolved_ws is not None else sensor_ws

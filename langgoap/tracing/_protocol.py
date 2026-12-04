@@ -76,13 +76,19 @@ class PlanningTracer(Protocol):
         ...
 
     def on_replan(
-        self, reason: str, new_plan: Any, duration_ms: float | None = None
+        self,
+        reason: str,
+        new_plan: Any,
+        duration_ms: float | None = None,
+        kind: str | None = None,
     ) -> None:
         """Called when a planning round produced a replacement plan.
 
         ``duration_ms`` is the wall-clock of that round, as for
-        ``on_plan_complete`` (new in 0.3.1; a tracer whose ``on_replan`` does
-        not declare it is called without it).
+        ``on_plan_complete`` (new in 0.3.1), and ``kind`` is the
+        :class:`~langgoap.types.ReplanKind` value (issues #127, #128).
+        A tracer whose ``on_replan`` does not declare either keyword is
+        called without it.
         """
         ...
 
@@ -141,7 +147,11 @@ class PlanningTracer(Protocol):
     async def aon_strategy_chosen(self, strategy_name: str) -> None: ...
 
     async def aon_replan(
-        self, reason: str, new_plan: Any, duration_ms: float | None = None
+        self,
+        reason: str,
+        new_plan: Any,
+        duration_ms: float | None = None,
+        kind: str | None = None,
     ) -> None: ...
 
     async def aon_goal_achieved(self, final_state: Any) -> None: ...

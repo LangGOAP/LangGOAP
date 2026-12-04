@@ -349,7 +349,11 @@ class ReflexionTracer:
                         self._add_reflection(reflection)
 
     def on_replan(
-        self, reason: str, new_plan: Any, duration_ms: float | None = None
+        self,
+        reason: str,
+        new_plan: Any,
+        duration_ms: float | None = None,
+        kind: str | None = None,
     ) -> None:
         pass
 
@@ -436,7 +440,11 @@ class ReflexionTracer:
                         await self._apersist_reflections()
 
     async def aon_replan(
-        self, reason: str, new_plan: Any, duration_ms: float | None = None
+        self,
+        reason: str,
+        new_plan: Any,
+        duration_ms: float | None = None,
+        kind: str | None = None,
     ) -> None:
         pass
 

@@ -324,7 +324,10 @@ STATE_DEFAULTS: Mapping[str, Any] = {
     "current_step": 0,
     "execution_history": [],
     "replan_count": 0,
+    "failure_replan_count": 0,
     "replan_reason": None,
+    "replan_kind": None,
+    "replan_counts_by_kind": {},
     "blacklisted_actions": [],
     "action_failure_counts": {},
     "current_subgoal_index": 0,
@@ -356,6 +359,14 @@ def rehydrate_state(state: Mapping[str, Any], actions: ActionsLike = None) -> Go
         out["plan"] = plan_from_state(out["plan"], actions)
     if "execution_history" in out:
         out["execution_history"] = history_from_state(out["execution_history"] or [])
+    if (
+        "failure_replan_count" not in out
+        and "replan_counts_by_kind" not in out
+        and out.get("replan_count", 0)
+    ):
+        # Legacy checkpoint or hand-built state dict that predates
+        # ``failure_replan_count``: preserve its replan count as failure-driven.
+        out["failure_replan_count"] = out["replan_count"]
     for key, default in state_defaults().items():
         out.setdefault(key, default)
     return cast(GoapState, out)
@@ -476,7 +487,10 @@ class GoapState(TypedDict, total=False):
     current_step: int
     execution_history: Sequence[ActionResult]
     replan_count: int
+    failure_replan_count: int
     replan_reason: str | None
+    replan_kind: str | None
+    replan_counts_by_kind: dict[str, int]
     status: str
     blacklisted_actions: list[str]
     action_failure_counts: dict[str, int]
@@ -581,7 +595,10 @@ class GoapStateChannels(TypedDict, total=False):
     current_step: int
     execution_history: Annotated[list[dict[str, Any]], _history_channel]
     replan_count: int
+    failure_replan_count: int
     replan_reason: str | None
+    replan_kind: str | None
+    replan_counts_by_kind: dict[str, int]
     status: str
     blacklisted_actions: list[str]
     action_failure_counts: dict[str, int]

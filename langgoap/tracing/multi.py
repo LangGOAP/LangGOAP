@@ -91,9 +91,15 @@ class MultiTracer:
         self._fan_sync("on_strategy_chosen", strategy_name)
 
     def on_replan(
-        self, reason: str, new_plan: Any, duration_ms: float | None = None
+        self,
+        reason: str,
+        new_plan: Any,
+        duration_ms: float | None = None,
+        kind: str | None = None,
     ) -> None:
-        self._fan_sync("on_replan", reason, new_plan, duration_ms=duration_ms)
+        self._fan_sync(
+            "on_replan", reason, new_plan, duration_ms=duration_ms, kind=kind
+        )
 
     def on_goal_achieved(self, final_state: Any) -> None:
         self._fan_sync("on_goal_achieved", final_state)
@@ -153,9 +159,15 @@ class MultiTracer:
         await self._fan_async("aon_strategy_chosen", strategy_name)
 
     async def aon_replan(
-        self, reason: str, new_plan: Any, duration_ms: float | None = None
+        self,
+        reason: str,
+        new_plan: Any,
+        duration_ms: float | None = None,
+        kind: str | None = None,
     ) -> None:
-        await self._fan_async("aon_replan", reason, new_plan, duration_ms=duration_ms)
+        await self._fan_async(
+            "aon_replan", reason, new_plan, duration_ms=duration_ms, kind=kind
+        )
 
     async def aon_goal_achieved(self, final_state: Any) -> None:
         await self._fan_async("aon_goal_achieved", final_state)
