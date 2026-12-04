@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Guards fail closed (#125). A guard that raises, or returns something other
+  than a `GuardResult`, now blocks the action instead of being recorded as a
+  `WARN`; previously the guarded action ran. A guard that is only advisory
+  opts in to failing open with `on_error=GuardSeverity.WARN` (a new
+  `FunctionalGuard` argument, or an `on_error` attribute on any guard).
+- An async-only guard or sensor (only `acheck` / `asense`) under the sync
+  driver (`invoke`, `start`, `notify`, `resume`) raises `TypeError` before any
+  guard or sensor runs. Previously it was skipped with a warning: a `BLOCK`
+  guard let the action run under `invoke` while `ainvoke` refused it, and the
+  planner worked from facts the sensor never refreshed (#125).
+
+  **Behaviour change.** Graphs that relied on either skip now fail loudly:
+  run them with `ainvoke` / `astart`, or give the guard a `check` (the sensor
+  a `sense`) method.
+
 ## [0.4.0] — 2026-11-24
 
 ### Added

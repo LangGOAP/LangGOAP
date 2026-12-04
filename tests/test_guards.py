@@ -5,10 +5,11 @@ Coverage checklist (≥25 tests):
   - GuardResult frozen dataclass (creation, defaults, immutability)
   - Protocol conformance (isinstance with runtime_checkable)
   - FunctionalGuard: basic usage, name property, WARN vs BLOCK severity
-  - run_guards_sync: passing, failing, exception isolation, async-only skip,
-    empty list, mixed sync/async list
+  - run_guards_sync: passing, failing, a raising guard blocks (fail closed),
+    on_error opt-out, non-GuardResult return, async-only guard raises,
+    empty list
   - run_guards_async: all async guards concurrent, sync fallback to executor,
-    exception isolation, empty list
+    a raising guard blocks, on_error opt-out, empty list
   - has_blocking_failure: no failures, WARN-only, BLOCK present, mixed
 """
 
@@ -192,6 +193,18 @@ class TestFunctionalGuard:
         )
         assert g.severity is GuardSeverity.BLOCK
 
+    def test_on_error_defaults_to_block(self) -> None:
+        g = FunctionalGuard("g", lambda a, ws: _passing_result())
+        assert g.on_error is GuardSeverity.BLOCK
+
+    def test_on_error_accepts_the_string_value(self) -> None:
+        g = FunctionalGuard("g", lambda a, ws: _passing_result(), on_error="warn")  # type: ignore[arg-type]
+        assert g.on_error is GuardSeverity.WARN
+
+    def test_on_error_rejects_unknown_values(self) -> None:
+        with pytest.raises(ValueError):
+            FunctionalGuard("g", lambda a, ws: _passing_result(), on_error="ignore")  # type: ignore[arg-type]
+
     def test_fn_receives_action_and_world_state(self) -> None:
         received: list[Any] = []
 
@@ -240,7 +253,7 @@ class TestRunGuardsSync:
         assert results[0].passed is False
         assert results[0].severity is GuardSeverity.BLOCK
 
-    def test_exception_isolation_returns_warn_result(self) -> None:
+    def test_a_raising_guard_returns_a_block_result(self) -> None:
         def boom(a: ActionSpec, ws: dict[str, Any]) -> GuardResult:
             raise RuntimeError("guard exploded")
 
@@ -249,26 +262,67 @@ class TestRunGuardsSync:
         results = run_guards_sync([g, g2], ACTION, WORLD)
         assert len(results) == 2
         assert results[0].passed is False
-        assert results[0].severity is GuardSeverity.WARN
+        assert results[0].severity is GuardSeverity.BLOCK
         assert "exploded" in results[0].message
         assert results[1].passed is True
+        assert has_blocking_failure(results)
 
-    def test_async_only_guard_skipped_with_warning(self, caplog: Any) -> None:
-        import logging
+    def test_a_raising_guard_with_on_error_warn_returns_a_warn_result(self) -> None:
+        def boom(a: ActionSpec, ws: dict[str, Any]) -> GuardResult:
+            raise RuntimeError("guard exploded")
 
-        g = MyAsyncGuard()
-        with caplog.at_level(logging.WARNING):
-            results = run_guards_sync([g], ACTION, WORLD)  # type: ignore[arg-type]
-        assert results == []
-        assert any("async-only" in rec.message for rec in caplog.records)
+        g = FunctionalGuard("advisory", boom, on_error=GuardSeverity.WARN)
+        results = run_guards_sync([g], ACTION, WORLD)
+        assert results[0].passed is False
+        assert results[0].severity is GuardSeverity.WARN
+        assert not has_blocking_failure(results)
 
-    def test_mixed_sync_and_async_only_list(self) -> None:
-        sync_g = FunctionalGuard("sync", lambda a, ws: _passing_result())
-        async_g = MyAsyncGuard()
-        results = run_guards_sync([sync_g, async_g], ACTION, WORLD)  # type: ignore[arg-type]
-        # Only sync guard produces a result; async-only is skipped
+    def test_a_duck_typed_guard_on_error_attribute_is_honoured(self) -> None:
+        class Advisory:
+            name = "advisory"
+            on_error = "warn"
+
+            def check(self, a: ActionSpec, ws: dict[str, Any]) -> GuardResult:
+                raise RuntimeError("down")
+
+        results = run_guards_sync([Advisory()], ACTION, WORLD)
+        assert results[0].severity is GuardSeverity.WARN
+
+    def test_an_unrecognised_on_error_value_fails_closed(self) -> None:
+        class Odd:
+            name = "odd"
+            on_error = "ignore"
+
+            def check(self, a: ActionSpec, ws: dict[str, Any]) -> GuardResult:
+                raise RuntimeError("down")
+
+        results = run_guards_sync([Odd()], ACTION, WORLD)
+        assert results[0].severity is GuardSeverity.BLOCK
+
+    def test_a_guard_returning_something_other_than_a_result_blocks(self) -> None:
+        g = FunctionalGuard("sloppy", lambda a, ws: True)  # type: ignore[arg-type, return-value]
+        results = run_guards_sync([g], ACTION, WORLD)
         assert len(results) == 1
-        assert results[0].passed is True
+        assert results[0].passed is False
+        assert results[0].severity is GuardSeverity.BLOCK
+        assert "GuardResult" in results[0].message
+
+    def test_async_only_guard_raises_type_error(self) -> None:
+        g = MyAsyncGuard()
+        with pytest.raises(TypeError, match="'my_async_guard' is async-only"):
+            run_guards_sync([g], ACTION, WORLD)  # type: ignore[list-item]
+
+    def test_async_only_guard_raises_before_any_guard_runs(self) -> None:
+        calls: list[str] = []
+
+        def fn(a: ActionSpec, ws: dict[str, Any]) -> GuardResult:
+            calls.append("sync")
+            return _passing_result()
+
+        sync_g = FunctionalGuard("sync", fn)
+        with pytest.raises(TypeError, match="async-only"):
+            run_guards_sync([sync_g, MyAsyncGuard()], ACTION, WORLD)  # type: ignore[list-item]
+        assert calls == []
 
     def test_multiple_guards_all_passing(self) -> None:
         guards = [
@@ -335,26 +389,61 @@ async def test_run_guards_async_concurrent_execution() -> None:
     assert len(results) == 2
 
 
+class _BrokenAsyncGuard:
+    def __init__(self, on_error: Any = None) -> None:
+        if on_error is not None:
+            self.on_error = on_error
+
+    @property
+    def name(self) -> str:
+        return "broken"
+
+    async def acheck(
+        self, action: ActionSpec, world_state: dict[str, Any]
+    ) -> GuardResult:
+        raise ValueError("async boom")
+
+
 @pytest.mark.asyncio
-async def test_run_guards_async_exception_isolation() -> None:
-    class BrokenGuard:
-        @property
-        def name(self) -> str:
-            return "broken"
-
-        async def acheck(
-            self, action: ActionSpec, world_state: dict[str, Any]
-        ) -> GuardResult:
-            raise ValueError("async boom")
-
-    broken = BrokenGuard()
+async def test_run_guards_async_a_raising_guard_returns_a_block_result() -> None:
     good = FunctionalGuard("good", lambda a, ws: _passing_result())
-    results = await run_guards_async([broken, good], ACTION, WORLD)  # type: ignore[arg-type]
+    results = await run_guards_async([_BrokenAsyncGuard(), good], ACTION, WORLD)  # type: ignore[list-item]
     assert len(results) == 2
     assert results[0].passed is False
-    assert results[0].severity is GuardSeverity.WARN
+    assert results[0].severity is GuardSeverity.BLOCK
     assert "boom" in results[0].message
     assert results[1].passed is True
+
+
+@pytest.mark.asyncio
+async def test_run_guards_async_on_error_warn_returns_a_warn_result() -> None:
+    results = await run_guards_async(
+        [_BrokenAsyncGuard(on_error=GuardSeverity.WARN)], ACTION, WORLD  # type: ignore[list-item]
+    )
+    assert results[0].severity is GuardSeverity.WARN
+
+
+@pytest.mark.asyncio
+async def test_run_guards_async_a_raising_sync_guard_blocks() -> None:
+    def boom(a: ActionSpec, ws: dict[str, Any]) -> GuardResult:
+        raise RuntimeError("sync boom")
+
+    results = await run_guards_async([FunctionalGuard("bad", boom)], ACTION, WORLD)
+    assert results[0].severity is GuardSeverity.BLOCK
+
+
+@pytest.mark.asyncio
+async def test_run_guards_async_a_non_result_return_blocks() -> None:
+    class Sloppy:
+        name = "sloppy"
+
+        async def acheck(self, a: ActionSpec, ws: dict[str, Any]) -> Any:
+            return None
+
+    results = await run_guards_async([Sloppy()], ACTION, WORLD)  # type: ignore[list-item]
+    assert results[0].passed is False
+    assert results[0].severity is GuardSeverity.BLOCK
+    assert has_blocking_failure(results)
 
 
 @pytest.mark.asyncio
