@@ -240,13 +240,14 @@ class RepairStrategy:
             if result.repair_applied:
                 return result.repaired_plan
             # No prefix was reusable, so the "repaired" plan is a plain A*
-            # suffix from ``start``.  That is exactly what an A* inner
-            # strategy would compute again, so return it directly; a
-            # non-A* inner (e.g. the CSP pipeline) still gets its turn so
-            # its refinement semantics are preserved.
+            # suffix from ``start``.  That is exactly what a plain
+            # ``AStarStrategy`` would compute again, so return it directly.
+            # Any other inner strategy gets its turn: the CSP pipeline keeps
+            # its refinement, and an ``AStarStrategy`` subclass its own
+            # ``plan`` and the tracer bound to it (#132).
             from langgoap.planner.strategy import AStarStrategy
 
-            if isinstance(self._inner, AStarStrategy):
+            if type(self._inner) is AStarStrategy:
                 return result.repaired_plan
 
         # Suffix replanning failed, or the inner strategy owns the semantics

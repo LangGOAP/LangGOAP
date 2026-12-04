@@ -298,3 +298,48 @@ class TestExplicitStrategiesKeepTracing:
 
         assert updates["plan"] is not None
         assert self._expansions(rec)
+
+
+class TestBindingATracerKeepsTheStrategy:
+    """``_with_tracer`` copies the strategy instead of rebuilding its base (#132)."""
+
+    @pytest.mark.parametrize("base", [AStarStrategy, TwoPhasePipelineStrategy])
+    def test_the_copy_keeps_the_subclass_and_its_state(self, base: type) -> None:
+        sub = type("Sub", (base,), {})()
+        sub.marker = "kept"
+        tracer = object()
+
+        bound = sub._with_tracer(tracer, True)
+
+        assert type(bound) is type(sub)
+        assert bound is not sub
+        assert bound.marker == "kept"
+        assert bound._tracer is tracer
+        assert bound._record_expansions is True
+
+    @pytest.mark.parametrize("base", [AStarStrategy, TwoPhasePipelineStrategy])
+    def test_the_callers_strategy_is_not_rebound(self, base: type) -> None:
+        strategy = base()
+
+        strategy._with_tracer(object(), True)
+
+        assert strategy._tracer is None
+        assert strategy._record_expansions is False
+
+    def test_astar_keeps_its_time_budget(self) -> None:
+        bound = AStarStrategy(time_budget_ms=25.0)._with_tracer(object(), False)
+
+        assert bound._time_budget_ms == 25.0
+
+    def test_pipeline_keeps_its_max_alternatives(self) -> None:
+        bound = TwoPhasePipelineStrategy(max_alternatives=3)._with_tracer(
+            object(), False
+        )
+
+        assert bound._max_alternatives == 3
+
+    @pytest.mark.parametrize("base", [AStarStrategy, TwoPhasePipelineStrategy])
+    def test_a_strategy_with_its_own_tracer_is_returned_as_is(self, base: type) -> None:
+        strategy = base(tracer=object())
+
+        assert strategy._with_tracer(object(), True) is strategy

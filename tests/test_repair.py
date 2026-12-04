@@ -597,19 +597,24 @@ class TestRepairSkipsFailedAndSpentActions:
         # also plan without it, so no plan exists.
         assert result.valid_prefix_length == 0
 
-    def test_strategy_returns_suffix_directly_for_astar_inner(self) -> None:
+    def test_strategy_returns_suffix_directly_for_astar_inner(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from langgoap.planner.repair import RepairStrategy
         from langgoap.planner.strategy import AStarStrategy
 
         calls = {"n": 0}
+        original_plan = AStarStrategy.plan
 
-        class _CountingAStar(AStarStrategy):
-            def plan(self, *args, **kwargs):  # type: ignore[override]
-                calls["n"] += 1
-                return super().plan(*args, **kwargs)
+        def counting_plan(self: AStarStrategy, *args: Any, **kwargs: Any) -> Any:
+            calls["n"] += 1
+            return original_plan(self, *args, **kwargs)
 
+        # Count on the plain class: a subclass's own ``plan`` is always
+        # honoured (#132), so only a plain AStarStrategy takes the shortcut.
+        monkeypatch.setattr(AStarStrategy, "plan", counting_plan)
         a, b, b_alt, c = self._domain()
-        strategy = RepairStrategy(inner=_CountingAStar())
+        strategy = RepairStrategy(inner=AStarStrategy())
         prior = Plan(actions=(a, b, c))
         result = strategy.plan(
             PlanningState.from_dict({"a": True}),
