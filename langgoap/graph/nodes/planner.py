@@ -212,6 +212,15 @@ class _AsyncStrategyBridge:
         )
         return future.result()
 
+    def _with_tracer(
+        self, tracer: Any, record_expansions: bool
+    ) -> _AsyncStrategyBridge:
+        """Bind the tracer to the bridged strategy, as the sync path does (#132)."""
+        binder = getattr(self._inner, "_with_tracer", None)
+        if binder is None:
+            return self
+        return _AsyncStrategyBridge(binder(tracer, record_expansions), self._loop)
+
 
 class _AsyncStuckBridge:
     """Expose ``MulticastStuckHandler.ahandle_stuck`` as a blocking call."""

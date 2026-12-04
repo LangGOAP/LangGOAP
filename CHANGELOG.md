@@ -34,6 +34,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   documented what two-phase selection guarantees. `CSPStatus.INFEASIBLE` is
   preserved when the enumeration frontier is exhausted or `validate_plan`
   rejects a single plan.
+- Attaching a tracer keeps the configured strategy (#132). The planner used
+  to bind its tracer by building a fresh `AStarStrategy` /
+  `TwoPhasePipelineStrategy`, so a subclass's overridden `plan` was never
+  called once any tracer was attached (also when the subclass was the inner
+  strategy of a lazy, anytime or repair wrapper). It now binds a shallow copy,
+  leaving the caller's object untouched. `AnytimePlanningStrategy` with an
+  `AStarStrategy` subclass as its inner strategy called A* directly and
+  skipped the subclass's `plan` even without a tracer; it now runs a copy of
+  the inner strategy under the anytime budget. `RepairStrategy` did the same
+  on a replan with no reusable prefix; it now hands an `AStarStrategy`
+  subclass the replan. Under `ainvoke`, a strategy with
+  `aplan` now receives the tracer too, so search events reach it as they do
+  under `invoke`.
 
 ## [0.4.0] — 2026-11-24
 

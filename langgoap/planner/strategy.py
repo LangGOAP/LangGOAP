@@ -26,7 +26,7 @@ from __future__ import annotations
 import copy
 import warnings
 from dataclasses import replace
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
@@ -69,6 +69,38 @@ class PlanningStrategy(Protocol):
         ...
 
 
+class _SearchTraced(Protocol):
+    """A strategy that runs its own search and reports it to ``_tracer``."""
+
+    _tracer: Any
+    _record_expansions: bool
+
+
+_S = TypeVar("_S", bound=_SearchTraced)
+
+
+def _bind_search_tracer(strategy: _S, tracer: Any, record_expansions: bool) -> _S:
+    """Return a shallow copy of ``strategy`` reporting search events to ``tracer``.
+
+    Shared by the searching strategies' ``_with_tracer`` hooks.  Copying,
+    rather than constructing the base class anew, keeps a subclass and any
+    state it carries, so an overridden ``plan`` is still the one called
+    (#132).  The caller's object is never rebound, so one strategy can be
+    shared by graphs with different tracers.  A strategy constructed with
+    its own tracer is returned unchanged.
+
+    Because the copy is shallow, a subclass that *rebinds* attributes
+    during ``plan`` (``self.n += 1``) updates the copy; mutating a shared
+    container (``self.calls.append(...)``) is seen by the original.
+    """
+    if strategy._tracer is not None:
+        return strategy
+    clone = copy.copy(strategy)
+    clone._tracer = tracer
+    clone._record_expansions = record_expansions
+    return clone
+
+
 class AStarStrategy:
     """Pure A* construction heuristic.
 
@@ -100,13 +132,7 @@ class AStarStrategy:
 
     def _with_tracer(self, tracer: Any, record_expansions: bool) -> AStarStrategy:
         """A copy reporting to ``tracer``, unless one was set at construction."""
-        if self._tracer is not None:
-            return self
-        return AStarStrategy(
-            time_budget_ms=self._time_budget_ms,
-            tracer=tracer,
-            record_expansions=record_expansions,
-        )
+        return _bind_search_tracer(self, tracer, record_expansions)
 
     def plan(
         self,
@@ -203,13 +229,7 @@ class TwoPhasePipelineStrategy:
         self, tracer: Any, record_expansions: bool
     ) -> TwoPhasePipelineStrategy:
         """A copy reporting to ``tracer``, unless one was set at construction."""
-        if self._tracer is not None:
-            return self
-        return TwoPhasePipelineStrategy(
-            max_alternatives=self._max_alternatives,
-            tracer=tracer,
-            record_expansions=record_expansions,
-        )
+        return _bind_search_tracer(self, tracer, record_expansions)
 
     def plan(
         self,
@@ -406,18 +426,23 @@ class AnytimePlanningStrategy:
         if isinstance(self._inner, AStarStrategy):
             # A* honours the deadline itself and returns the best complete
             # plan found; no thread is needed and nothing is left running.
-            # The inner strategy carries the tracer ``rebind_inner_tracer``
-            # bound (or the one it was built with); calling ``astar_plan``
-            # directly used to drop it, so a planner-level tracer saw no
-            # search expansions from an anytime run (#63).
-            return astar_plan(
-                start,
-                goal,
-                actions,
-                blacklisted_actions=blacklisted_actions,
-                time_budget_ms=self._budget_ms,
-                tracer=self._inner._tracer,
-                record_expansions=self._inner._record_expansions,
+            # Run a copy of the inner strategy under this budget rather than
+            # calling ``astar_plan`` directly: the copy keeps the tracer
+            # ``rebind_inner_tracer`` bound (#63) and a subclass's ``plan``
+            # (#132).
+            inner = copy.copy(self._inner)
+            inner._time_budget_ms = self._budget_ms
+            if prior_plan is not None:
+                return inner.plan(
+                    start,
+                    goal,
+                    actions,
+                    blacklisted_actions=blacklisted_actions,
+                    prior_plan=prior_plan,
+                    current_step=current_step,
+                )
+            return inner.plan(
+                start, goal, actions, blacklisted_actions=blacklisted_actions
             )
 
         import concurrent.futures
