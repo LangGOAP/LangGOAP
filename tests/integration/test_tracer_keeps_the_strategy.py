@@ -23,6 +23,9 @@ from langgoap import (
     GoalSpec,
     GoapGraph,
     LazyDecompositionStrategy,
+    MCTSExploration,
+    MCTSStrategy,
+    MCTSTracingConfig,
     NullTracer,
     RepairStrategy,
     TwoPhasePipelineStrategy,
@@ -45,6 +48,10 @@ class _SearchRecorder(NullTracer):
         self.searches = 0
 
     def on_search_complete(self, *args: Any, **kwargs: Any) -> None:
+        self.searches += 1
+
+    async def aon_search_complete(self, *args: Any, **kwargs: Any) -> None:
+        # MCTS's ``aplan`` reports through the async hooks under ``ainvoke``.
         self.searches += 1
 
 
@@ -225,6 +232,40 @@ def test_a_strategy_built_with_its_own_tracer_keeps_it(driver: str) -> None:
     strategy = _AsyncAStar(calls, tracer=own, record_expansions=True)
 
     _run(_graph(strategy, graphs), driver)
+
+    assert own.searches >= 1
+    assert graphs.searches == 0
+
+
+# ---------------------------------------------------------------------------
+# MCTS receives the graph's tracer too (#178)
+# ---------------------------------------------------------------------------
+
+
+def _mcts(**tracing: Any) -> MCTSStrategy:
+    return MCTSStrategy(
+        exploration=MCTSExploration(iterations=60, wall_clock_ms=5_000.0, seed=7),
+        tracing=MCTSTracingConfig(**tracing),
+    )
+
+
+@pytest.mark.parametrize("driver", DRIVERS)
+def test_mcts_reports_its_search_to_the_graphs_tracer(driver: str) -> None:
+    tracer = _SearchRecorder()
+    strategy = _mcts()
+
+    result = _run(_graph(strategy, tracer), driver)
+
+    assert result.status == "goal_achieved"
+    assert tracer.searches >= 1
+    assert strategy.tracing.tracer is None  # the caller's object was not rebound
+
+
+@pytest.mark.parametrize("driver", DRIVERS)
+def test_mcts_built_with_its_own_tracer_keeps_it(driver: str) -> None:
+    own, graphs = _SearchRecorder(), _SearchRecorder()
+
+    _run(_graph(_mcts(tracer=own, record_expansions=True), graphs), driver)
 
     assert own.searches >= 1
     assert graphs.searches == 0
