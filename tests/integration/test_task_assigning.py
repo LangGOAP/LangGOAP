@@ -54,6 +54,7 @@ from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.score import HardSoftScore
 from langgoap.state import PlanningState
 from tests.conftest import FakeStructuredModel
+from tests.parity import Driver
 
 # Optimal assignment by weighted delay:
 #   alice → t1 (sales_strategy CRIT, HIGH, 4*4*1 = 16)
@@ -148,9 +149,10 @@ class TestTaskAssigningOptimal:
         for employee_name, expected in OPTIMAL_WORKLOAD.items():
             assert usage_by_key[f"workload_{employee_name}"] == expected
 
-    def test_graph_invocation_executes_plan(self) -> None:
+    def test_graph_invocation_executes_plan(self, driver: Driver) -> None:
         actions = task_assigning_actions()
-        result = GoapGraph(actions=actions).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=actions),
             goal=task_assigning_goal(),
             world_state=task_assigning_start(),
         )
@@ -303,10 +305,11 @@ class TestTaskAssigningNaturalLanguage:
         assert plan_obj is not None
         assert set(plan_obj.action_names) == OPTIMAL_ASSIGNMENT
 
-    def test_invoke_nl_reaches_goal(self) -> None:
+    def test_invoke_nl_reaches_goal(self, driver: Driver) -> None:
         actions = task_assigning_actions()
         llm = FakeStructuredModel(response=_nl_interpreted_goal())
-        result = GoapGraph(actions=actions).invoke_nl(
+        result = driver.invoke_nl(
+            GoapGraph(actions=actions),
             "Route every ticket to the best-fit team member; "
             "ideally nobody carries more than ten hours of work.",
             llm=llm,

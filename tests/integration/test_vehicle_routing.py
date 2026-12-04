@@ -36,6 +36,7 @@ from tutorial_examples.vehicle_routing import (
 from langgoap import ConstraintSpec, CSPStatus, GoalSpec, GoapGraph
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.state import PlanningState
+from tests.parity import Driver
 
 
 class TestVehicleRoutingFeasible:
@@ -127,10 +128,11 @@ class TestVehicleRoutingFeasible:
         assert csp.makespan is not None
         assert csp.makespan == timedelta(minutes=expected_makespan_min)
 
-    def test_graph_invocation_executes_plan(self) -> None:
+    def test_graph_invocation_executes_plan(self, driver: Driver) -> None:
         """End-to-end GoapGraph.invoke() reaches goal_achieved."""
         actions = vehicle_routing_actions()
-        result = GoapGraph(actions=actions).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=actions),
             goal=vehicle_routing_goal(),
             world_state=vehicle_routing_start(),
         )

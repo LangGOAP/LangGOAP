@@ -38,7 +38,6 @@ from langgoap import (
     StuckHandlerResult,
     StuckHandlingResultCode,
 )
-from langgoap.graph.state import ActionResult
 from langgoap.integrations import (
     GoapSubgraph,
     add_goap_subgraph,
@@ -46,43 +45,16 @@ from langgoap.integrations import (
     goapify_tool,
 )
 from langgoap.integrations.deepagents import format_goap_result
-from langgoap.planner.types import Plan
+from tests.parity import observable
 
 # --------------------------------------------------------------------------- helpers
 
 
 def _comparable(result: dict[str, Any]) -> dict[str, Any]:
-    """Everything a caller can observe, minus timing."""
-    history = [
-        (
-            (h.action_name, h.success, h.error)
-            if isinstance(h, ActionResult)
-            else (h["action_name"], h["success"], h["error"])
-        )
-        for h in result.get("execution_history", [])
-    ]
-    plan = result.get("plan")
-    plan_names = (
-        plan.action_names
-        if isinstance(plan, Plan)
-        else [a["name"] for a in plan["actions"]] if plan else None
-    )
-    goal = result.get("goal")
-    goal_dict = goal.to_dict() if hasattr(goal, "to_dict") else goal
-    return {
-        "status": result.get("status"),
-        "history": history,
-        "world_state": result.get("world_state"),
-        "plan": plan_names,
-        "replan_count": result.get("replan_count"),
-        "replan_reason": result.get("replan_reason"),
-        "blacklisted_actions": result.get("blacklisted_actions"),
-        "action_failure_counts": result.get("action_failure_counts"),
-        "skipped_subgoals": result.get("skipped_subgoals"),
-        "current_subgoal_index": result.get("current_subgoal_index"),
-        "no_plan_explanation": result.get("no_plan_explanation"),
-        "goal": goal_dict,
-    }
+    """Everything a caller can observe, minus timing (see ``tests.parity``)."""
+    observed = observable(result)
+    assert observed is not None
+    return observed
 
 
 def _both(

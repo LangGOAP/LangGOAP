@@ -45,6 +45,7 @@ from langgoap.termination import (
     TerminationPolicy,
 )
 from tests.conftest import make_action as _action
+from tests.parity import Driver
 
 
 def _trivial_actions(n: int) -> list[ActionSpec]:
@@ -66,7 +67,7 @@ def _final_goal(n: int) -> GoalSpec:
 
 
 class TestMaxActionsPolicy:
-    def test_max_actions_terminates_after_threshold(self) -> None:
+    def test_max_actions_terminates_after_threshold(self, driver: Driver) -> None:
         """Halts after the second action even though the goal needs five.
 
         Mirrors Embabel's ``test MaxActions`` (history.size == 3, threshold
@@ -77,7 +78,8 @@ class TestMaxActionsPolicy:
             termination_policies=[MaxActionsPolicy(2)],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_final_goal(5),
             world_state={},
         )
@@ -86,14 +88,17 @@ class TestMaxActionsPolicy:
         history = result.get("execution_history", [])
         assert len(history) == 2, f"expected 2 executed actions, got {len(history)}"
 
-    def test_max_actions_threshold_above_plan_length_completes(self) -> None:
+    def test_max_actions_threshold_above_plan_length_completes(
+        self, driver: Driver
+    ) -> None:
         """A generous limit must not interfere with a normal-completion run."""
         graph = GoapGraph(
             _trivial_actions(3),
             termination_policies=[MaxActionsPolicy(100)],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_final_goal(3),
             world_state={},
         )
@@ -107,7 +112,7 @@ class TestMaxActionsPolicy:
 
 
 class TestMaxWallClockPolicy:
-    def test_wall_clock_terminates_long_runs(self) -> None:
+    def test_wall_clock_terminates_long_runs(self, driver: Driver) -> None:
         """Slow action sleeps past the budget; the observer halts before
         the second action runs."""
 
@@ -130,7 +135,8 @@ class TestMaxWallClockPolicy:
             ],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(conditions={"step2": True}),
             world_state={},
         )
@@ -155,7 +161,9 @@ class TestAccountingPolicies:
     chain deterministic and dependency-free.
     """
 
-    def test_max_cost_policy_terminates_when_budget_exceeded(self) -> None:
+    def test_max_cost_policy_terminates_when_budget_exceeded(
+        self, driver: Driver
+    ) -> None:
         def expensive_execute(world_state: dict[str, Any]) -> dict[str, Any]:
             current = float(world_state.get("total_cost_usd", 0.0))
             return {"step1": True, "total_cost_usd": current + 0.30}
@@ -174,7 +182,8 @@ class TestAccountingPolicies:
             termination_policies=[MaxCostPolicy(usd=0.20)],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(conditions={"step2": True}),
             world_state={"total_cost_usd": 0.0},
         )
@@ -182,7 +191,9 @@ class TestAccountingPolicies:
         assert result["status"] == "terminated"
         assert len(result.get("execution_history", [])) == 1
 
-    def test_max_tokens_policy_terminates_when_threshold_exceeded(self) -> None:
+    def test_max_tokens_policy_terminates_when_threshold_exceeded(
+        self, driver: Driver
+    ) -> None:
         def token_burn_execute(world_state: dict[str, Any]) -> dict[str, Any]:
             current = int(world_state.get("total_tokens", 0))
             return {"step1": True, "total_tokens": current + 1500}
@@ -201,7 +212,8 @@ class TestAccountingPolicies:
             termination_policies=[MaxTokensPolicy(tokens=1000)],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(conditions={"step2": True}),
             world_state={"total_tokens": 0},
         )
@@ -209,7 +221,9 @@ class TestAccountingPolicies:
         assert result["status"] == "terminated"
         assert len(result.get("execution_history", [])) == 1
 
-    def test_max_llm_calls_policy_terminates_when_threshold_exceeded(self) -> None:
+    def test_max_llm_calls_policy_terminates_when_threshold_exceeded(
+        self, driver: Driver
+    ) -> None:
         def llm_call_execute(world_state: dict[str, Any]) -> dict[str, Any]:
             current = int(world_state.get("llm_call_count", 0))
             return {"step1": True, "llm_call_count": current + 1}
@@ -228,7 +242,8 @@ class TestAccountingPolicies:
             termination_policies=[MaxLLMCallsPolicy(max_calls=1)],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(conditions={"step2": True}),
             world_state={"llm_call_count": 0},
         )
@@ -243,7 +258,7 @@ class TestAccountingPolicies:
 
 
 class TestOnStuckPolicy:
-    def test_on_stuck_short_circuits_no_plan(self) -> None:
+    def test_on_stuck_short_circuits_no_plan(self, driver: Driver) -> None:
         """When the planner emits ``no_plan``, OnStuckPolicy converts the
         terminal status to ``terminated`` (with error=False, mirroring
         Embabel's "stuck without error" semantics)."""
@@ -257,7 +272,8 @@ class TestOnStuckPolicy:
             termination_policies=[OnStuckPolicy()],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(conditions={"goal": True}),
             world_state={},
         )
@@ -271,7 +287,7 @@ class TestOnStuckPolicy:
 
 
 class TestFirstOfPolicy:
-    def test_first_of_short_circuits_on_first_match(self) -> None:
+    def test_first_of_short_circuits_on_first_match(self, driver: Driver) -> None:
         """Mirrors Embabel test
         ``test first of MaxAction and budget terminates``: any inner
         policy firing terminates."""
@@ -282,7 +298,8 @@ class TestFirstOfPolicy:
             ],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_final_goal(5),
             world_state={},
         )
@@ -290,7 +307,9 @@ class TestFirstOfPolicy:
         assert result["status"] == "terminated"
         assert len(result.get("execution_history", [])) == 2
 
-    def test_first_of_does_not_terminate_when_all_policies_pass(self) -> None:
+    def test_first_of_does_not_terminate_when_all_policies_pass(
+        self, driver: Driver
+    ) -> None:
         """Mirrors Embabel test
         ``test first of MaxAction and budget does not terminate``."""
         graph = GoapGraph(
@@ -303,7 +322,8 @@ class TestFirstOfPolicy:
             ],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_final_goal(3),
             world_state={"total_cost_usd": 0.0},
         )
@@ -312,7 +332,9 @@ class TestFirstOfPolicy:
 
 
 class TestAllOfPolicy:
-    def test_all_of_terminates_only_when_all_inner_policies_fire(self) -> None:
+    def test_all_of_terminates_only_when_all_inner_policies_fire(
+        self, driver: Driver
+    ) -> None:
         """Even though MaxActionsPolicy(2) fires after the second action,
         AllOf does not terminate because the cost policy hasn't fired."""
         graph = GoapGraph(
@@ -322,7 +344,8 @@ class TestAllOfPolicy:
             ],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_final_goal(5),
             world_state={"total_cost_usd": 0.0},
         )
@@ -337,13 +360,14 @@ class TestAllOfPolicy:
 
 
 class TestEarlyTerminationEvent:
-    def test_termination_carries_policy_name_and_reason(self) -> None:
+    def test_termination_carries_policy_name_and_reason(self, driver: Driver) -> None:
         graph = GoapGraph(
             _trivial_actions(5),
             termination_policies=[MaxActionsPolicy(1)],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_final_goal(5),
             world_state={},
         )
@@ -359,7 +383,9 @@ class TestEarlyTerminationEvent:
 
 
 class TestCustomPolicy:
-    def test_user_policy_can_terminate_on_arbitrary_condition(self) -> None:
+    def test_user_policy_can_terminate_on_arbitrary_condition(
+        self, driver: Driver
+    ) -> None:
         class TerminateOnFlag:
             name = "TerminateOnFlag"
 
@@ -390,7 +416,8 @@ class TestCustomPolicy:
             termination_policies=[TerminateOnFlag()],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(conditions={"step2": True}),
             world_state={},
         )
@@ -405,21 +432,23 @@ class TestCustomPolicy:
 
 
 class TestGoalBeatsTerminationAtTheBoundary:
-    def test_cap_equal_to_plan_length_still_reports_goal_achieved(self) -> None:
+    def test_cap_equal_to_plan_length_still_reports_goal_achieved(
+        self, driver: Driver
+    ) -> None:
         """Finishing on the capped step is a success, not a termination."""
         graph = GoapGraph(
             _trivial_actions(3),
             termination_policies=[MaxActionsPolicy(3)],
         )
-        result = graph.invoke(goal=_final_goal(3), world_state={})
+        result = driver.invoke(graph, goal=_final_goal(3), world_state={})
         assert result["status"] == "goal_achieved"
         assert len(result["execution_history"]) == 3
 
-    def test_cap_below_plan_length_still_terminates(self) -> None:
+    def test_cap_below_plan_length_still_terminates(self, driver: Driver) -> None:
         graph = GoapGraph(
             _trivial_actions(3),
             termination_policies=[MaxActionsPolicy(2)],
         )
-        result = graph.invoke(goal=_final_goal(3), world_state={})
+        result = driver.invoke(graph, goal=_final_goal(3), world_state={})
         assert result["status"] == "terminated"
         assert len(result["execution_history"]) == 2

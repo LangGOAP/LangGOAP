@@ -11,6 +11,7 @@ from langgoap.planner.csp import CSPStatus
 from langgoap.planner.explain import InfeasibilityExplanation
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.state import PlanningState
+from tests.parity import Driver
 
 
 def test_pipeline_infeasible_plan_has_explanation() -> None:
@@ -57,7 +58,7 @@ def test_pipeline_feasible_plan_no_explanation() -> None:
     assert result.metadata.csp.explanation is None
 
 
-def test_graph_invoke_with_infeasible_constraints() -> None:
+def test_graph_invoke_with_infeasible_constraints(driver: Driver) -> None:
     """Full graph invocation with infeasible constraints ends as no_plan.
 
     Hard constraints are enforced by default (issue #13).  The
@@ -76,7 +77,7 @@ def test_graph_invoke_with_infeasible_constraints() -> None:
         constraints=(ConstraintSpec(key="cost", max=5.0, level="hard"),),
     )
     graph = GoapGraph(actions=[action])
-    result = graph.invoke(goal=goal, world_state={})
+    result = driver.invoke(graph, goal=goal, world_state={})
 
     assert result["status"] == "no_plan"
     assert calls == []
@@ -86,7 +87,9 @@ def test_graph_invoke_with_infeasible_constraints() -> None:
     assert expl["resource_shortfalls"][0]["overrun"] == pytest.approx(5.0)
 
 
-def test_graph_invoke_with_infeasible_constraints_execute_opt_in() -> None:
+def test_graph_invoke_with_infeasible_constraints_execute_opt_in(
+    driver: Driver,
+) -> None:
     """``on_infeasible="execute"`` runs the plan and keeps the explanation
     attached to the plan metadata."""
     from langgoap.goals import GoalPolicy
@@ -103,7 +106,7 @@ def test_graph_invoke_with_infeasible_constraints_execute_opt_in() -> None:
         policy=GoalPolicy(on_infeasible="execute"),
     )
     graph = GoapGraph(actions=[action])
-    result = graph.invoke(goal=goal, world_state={})
+    result = driver.invoke(graph, goal=goal, world_state={})
 
     assert result["status"] == "goal_achieved"
     plan = result.get("plan")

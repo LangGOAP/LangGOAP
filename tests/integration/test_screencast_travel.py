@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from langgoap import ActionSpec, GoalPolicy, GoalSpec, GoapGraph, ReplanStrategy
+from tests.parity import Driver
 
 # ---------------------------------------------------------------------------
 # Shared execute functions
@@ -126,10 +127,10 @@ _BASE_WS: dict[str, Any] = {"has_destination": True, "destination": "Chicago"}
 class TestTravelHappyPath:
     """Planner discovers optimal path without disruptions."""
 
-    def test_prefers_direct_flight(self) -> None:
+    def test_prefers_direct_flight(self, driver: Driver) -> None:
         """Direct flight is cheapest air option (cost=2 vs connecting=3)."""
-        result = GoapGraph(actions=_travel_actions()).invoke(
-            goal=_GOAL, world_state=_BASE_WS
+        result = driver.invoke(
+            GoapGraph(actions=_travel_actions()), goal=_GOAL, world_state=_BASE_WS
         )
 
         assert result["status"] == "goal_achieved"
@@ -142,11 +143,11 @@ class TestTravelHappyPath:
         assert "book_hotel" in successful
         assert "confirm_arrival" in successful
 
-    def test_flight_path_cheaper_than_ground(self) -> None:
+    def test_flight_path_cheaper_than_ground(self, driver: Driver) -> None:
         """Flight path (1+2+1+1=5) is cheaper than ground (1+2+1+1=5) but
         flight is tried first due to lower subtotal at the booking step."""
-        result = GoapGraph(actions=_travel_actions()).invoke(
-            goal=_GOAL, world_state=_BASE_WS
+        result = driver.invoke(
+            GoapGraph(actions=_travel_actions()), goal=_GOAL, world_state=_BASE_WS
         )
 
         successful = [h.action_name for h in result["execution_history"] if h.success]
@@ -161,9 +162,10 @@ class TestTravelHappyPath:
 class TestTravelDisruptions:
     """Planner recovers from cascading failures via replanning."""
 
-    def test_direct_cancelled_replans_to_connecting(self) -> None:
+    def test_direct_cancelled_replans_to_connecting(self, driver: Driver) -> None:
         """Direct flight cancelled → planner replans through connecting."""
-        result = GoapGraph(actions=_travel_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_travel_actions()),
             goal=_GOAL,
             world_state={**_BASE_WS, "direct_cancelled": True},
         )
@@ -177,9 +179,10 @@ class TestTravelDisruptions:
         failures = [h for h in result["execution_history"] if not h.success]
         assert any("Direct flight cancelled" in (f.error or "") for f in failures)
 
-    def test_all_flights_grounded_replans_to_train(self) -> None:
+    def test_all_flights_grounded_replans_to_train(self, driver: Driver) -> None:
         """All flights grounded → planner replans through ground transport."""
-        result = GoapGraph(actions=_travel_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_travel_actions()),
             goal=_GOAL,
             world_state={**_BASE_WS, "weather_grounded": True},
         )
@@ -191,9 +194,12 @@ class TestTravelDisruptions:
         assert "search_ground_transport" in successful
         assert "book_train" in successful
 
-    def test_flights_grounded_and_train_sold_out_uses_rental_car(self) -> None:
+    def test_flights_grounded_and_train_sold_out_uses_rental_car(
+        self, driver: Driver
+    ) -> None:
         """All flights + train fail → planner falls through to rental car."""
-        result = GoapGraph(actions=_travel_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_travel_actions()),
             goal=_GOAL,
             world_state={
                 **_BASE_WS,
@@ -214,9 +220,10 @@ class TestTravelDisruptions:
         failed_names = [f.action_name for f in failures]
         assert "search_flights" in failed_names or "book_train" in failed_names
 
-    def test_blacklisted_actions_tracked(self) -> None:
+    def test_blacklisted_actions_tracked(self, driver: Driver) -> None:
         """Failed actions appear in blacklisted_actions."""
-        result = GoapGraph(actions=_travel_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_travel_actions()),
             goal=_GOAL,
             world_state={**_BASE_WS, "weather_grounded": True},
         )
@@ -227,7 +234,7 @@ class TestTravelDisruptions:
 class TestTravelNoPath:
     """When no action chain can reach the goal, planner reports no_plan."""
 
-    def test_no_plan_with_insufficient_actions(self) -> None:
+    def test_no_plan_with_insufficient_actions(self, driver: Driver) -> None:
         """Only search actions, no booking → goal unreachable."""
         actions = [
             ActionSpec(
@@ -238,5 +245,7 @@ class TestTravelNoPath:
                 execute=search_flights,
             ),
         ]
-        result = GoapGraph(actions=actions).invoke(goal=_GOAL, world_state=_BASE_WS)
+        result = driver.invoke(
+            GoapGraph(actions=actions), goal=_GOAL, world_state=_BASE_WS
+        )
         assert result["status"] == "no_plan"

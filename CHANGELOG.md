@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
+  the A* and pipeline strategies do (#178). It had no `_with_tracer` hook, so
+  `GoapGraph(strategy=MCTSStrategy(), tracer=t, record_expansions=True)`
+  reported no search events to `t` under either driver. The bound copy shares
+  the tree kept for reuse; a strategy built with its own tracer keeps it.
 - Guards fail closed (#125). A guard that raises, or returns something other
   than a `GuardResult`, now blocks the action instead of being recorded as a
   `WARN`; previously the guarded action ran. A guard that is only advisory
@@ -106,6 +111,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Behaviour change.** Code that previously called `start()` / `astart()`
   repeatedly on the same `thread_id` must pass `fresh=True` (or use `resume()`
   / `notify()` to continue an existing thread).
+- `StoreExecutionHistory` now indexes the actions that actually failed
+  (`ActionResult.success is False`) in its failure reverse-index instead of
+  `ExecutionRecord.plan_actions` (which only holds successful actions) (#130).
+  Added `ExecutionRecord.failed_actions` (with backwards-compatible fallback to
+  `metadata["failed_attempts"]` when reading legacy records), deduplicated
+  multiple retries of the same action per run, filtered stale pre-0.5 index
+  entries on read in `query_failures` / `aquery_failures`, and indexed failed
+  actions even when a run later recovers via replanning.
+
+  **Behaviour change.** `query_failures` / `aquery_failures` now return runs in
+  which the named action failed even when the overall run recovered via
+  replanning (`outcome == "success"`), and no longer return failed runs where
+  the named action succeeded.
 
 ## [0.4.0] — 2026-11-24
 

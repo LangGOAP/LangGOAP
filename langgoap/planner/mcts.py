@@ -16,6 +16,7 @@ the internal "2026-04-20-mcts-vs-astar" design note (not in the repository).
 
 from __future__ import annotations
 
+import copy
 import logging
 import math
 import random
@@ -511,6 +512,22 @@ class MCTSStrategy:
     @_carryover_root.setter
     def _carryover_root(self, node: "MCTSNode | None") -> None:
         self._tls.carryover_root = node
+
+    def _with_tracer(self, tracer: Any, record_expansions: bool) -> MCTSStrategy:
+        """A copy reporting to ``tracer``, unless one was set at construction.
+
+        ``GoapPlanner`` calls this to hand the graph's tracer to the search
+        (#63, #178).  The copy is shallow, so it shares ``_tls`` with this
+        instance: the tree kept for reuse (``advance`` / ``reuse_tree``) is
+        the same one, and the caller's ``tracing`` is never rebound.
+        """
+        if self.tracing.tracer is not None:
+            return self
+        clone = copy.copy(self)
+        clone.tracing = MCTSTracingConfig(
+            tracer=tracer, record_expansions=record_expansions
+        )
+        return clone
 
     def plan(
         self,

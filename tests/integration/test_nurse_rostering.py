@@ -53,6 +53,7 @@ from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.score import HardSoftScore
 from langgoap.state import PlanningState
 from tests.conftest import FakeStructuredModel
+from tests.parity import Driver
 
 # The optimal assignment by preference cost:
 #   carol→morning(1)  +  alice→afternoon(0)  +  dave→night(0)
@@ -160,10 +161,11 @@ class TestNurseRosteringOptimal:
                     assigned_nurses.append(nurse.name)
         assert len(assigned_nurses) == len(set(assigned_nurses))
 
-    def test_graph_invocation_executes_plan(self) -> None:
+    def test_graph_invocation_executes_plan(self, driver: Driver) -> None:
         """End-to-end GoapGraph.invoke() reaches goal_achieved."""
         actions = nurse_rostering_actions()
-        result = GoapGraph(actions=actions).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=actions),
             goal=nurse_rostering_goal(),
             world_state=nurse_rostering_start(),
         )
@@ -281,12 +283,13 @@ class TestNurseRosteringNaturalLanguage:
         )
         assert set(plan_obj.action_names) == OPTIMAL_ASSIGNMENTS
 
-    def test_invoke_nl_reaches_goal(self) -> None:
+    def test_invoke_nl_reaches_goal(self, driver: Driver) -> None:
         """GoapGraph.invoke_nl() executes the NL-derived plan."""
         actions = nurse_rostering_actions()
         llm = FakeStructuredModel(response=_nl_interpreted_goal())
 
-        result = GoapGraph(actions=actions).invoke_nl(
+        result = driver.invoke_nl(
+            GoapGraph(actions=actions),
             "Cover every shift for the day; ideally keep " "total unhappiness under 3.",
             llm=llm,
             world_state=nurse_rostering_start(),

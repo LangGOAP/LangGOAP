@@ -17,6 +17,7 @@ from langgoap.graph.nodes import GoapExecutor, GoapObserver, GoapPlanner
 from langgoap.graph.state import GoapStateChannels, successful_action_names
 from langgoap.types import ReplanStrategy
 from tests.conftest import make_action as _action
+from tests.parity import Driver
 
 # ---------------------------------------------------------------------------
 # Report pipeline: gather → clean → analyze → write_report
@@ -47,17 +48,18 @@ def _report_pipeline_actions() -> list[ActionSpec]:
 
 
 class TestFullGoapLoop:
-    def test_achieves_goal(self) -> None:
+    def test_achieves_goal(self, driver: Driver) -> None:
         """Full loop: 4-action pipeline achieves report_complete."""
         actions = _report_pipeline_actions()
         graph = GoapGraph(actions=actions)
         compiled = graph.compile()
 
-        result = compiled.invoke(
+        result = driver.invoke_compiled(
+            compiled,
             {
                 "goal": GoalSpec(conditions={"report_complete": True}),
                 "world_state": {},
-            }
+            },
         )
 
         assert result["status"] == "goal_achieved"
@@ -98,7 +100,7 @@ class TestFullGoapLoop:
         assert builder_result["status"] == manual_result["status"]
         assert builder_result["world_state"] == manual_result["world_state"]
 
-    def test_replans_on_state_deviation(self) -> None:
+    def test_replans_on_state_deviation(self, driver: Driver) -> None:
         """When execution produces unexpected state, observer triggers replan."""
         call_count = 0
 
@@ -131,14 +133,15 @@ class TestFullGoapLoop:
         graph = GoapGraph(actions=actions)
         compiled = graph.compile()
 
-        result = compiled.invoke(
+        result = driver.invoke_compiled(
+            compiled,
             {
                 "goal": GoalSpec(
                     conditions={"report_complete": True},
                     policy=GoalPolicy(replan_strategy=ReplanStrategy.ON_DEVIATION),
                 ),
                 "world_state": {},
-            }
+            },
         )
 
         assert result["status"] == "goal_achieved"
@@ -146,7 +149,7 @@ class TestFullGoapLoop:
         # genuine replan cycle occurred due to the state deviation.
         assert result["replan_count"] >= 1
 
-    def test_handles_action_failure_with_replanning(self) -> None:
+    def test_handles_action_failure_with_replanning(self, driver: Driver) -> None:
         """When an action raises an exception, observer triggers replan.
 
         ``gather_data`` is the only producer of ``has_raw_data``, so it
@@ -177,11 +180,12 @@ class TestFullGoapLoop:
         graph = GoapGraph(actions=actions)
         compiled = graph.compile()
 
-        result = compiled.invoke(
+        result = driver.invoke_compiled(
+            compiled,
             {
                 "goal": GoalSpec(conditions={"done": True}),
                 "world_state": {},
-            }
+            },
         )
 
         assert result["status"] == "goal_achieved"
@@ -189,22 +193,23 @@ class TestFullGoapLoop:
         failures = [h for h in result["execution_history"] if not h["success"]]
         assert len(failures) >= 1
 
-    def test_unreachable_goal_fails_gracefully(self) -> None:
+    def test_unreachable_goal_fails_gracefully(self, driver: Driver) -> None:
         """When no action can reach the goal, planner returns no_plan."""
         actions = [_action("useless", eff={"x": True})]
         graph = GoapGraph(actions=actions)
         compiled = graph.compile()
 
-        result = compiled.invoke(
+        result = driver.invoke_compiled(
+            compiled,
             {
                 "goal": GoalSpec(conditions={"impossible": True}),
                 "world_state": {},
-            }
+            },
         )
 
         assert result["status"] == "no_plan"
 
-    def test_every_action_replan_strategy(self) -> None:
+    def test_every_action_replan_strategy(self, driver: Driver) -> None:
         """EVERY_ACTION strategy replans after each action."""
         actions = [
             _action("step1", eff={"a": True}),
@@ -213,14 +218,15 @@ class TestFullGoapLoop:
         graph = GoapGraph(actions=actions)
         compiled = graph.compile()
 
-        result = compiled.invoke(
+        result = driver.invoke_compiled(
+            compiled,
             {
                 "goal": GoalSpec(
                     conditions={"b": True},
                     policy=GoalPolicy(replan_strategy=ReplanStrategy.EVERY_ACTION),
                 ),
                 "world_state": {},
-            }
+            },
         )
 
         assert result["status"] == "goal_achieved"
@@ -228,17 +234,18 @@ class TestFullGoapLoop:
         # the second step triggers 1 genuine replan → replan_count >= 1.
         assert result["replan_count"] >= 1
 
-    def test_execution_history_fully_populated(self) -> None:
+    def test_execution_history_fully_populated(self, driver: Driver) -> None:
         """execution_history contains a record for every action executed."""
         actions = _report_pipeline_actions()
         graph = GoapGraph(actions=actions)
         compiled = graph.compile()
 
-        result = compiled.invoke(
+        result = driver.invoke_compiled(
+            compiled,
             {
                 "goal": GoalSpec(conditions={"report_complete": True}),
                 "world_state": {},
-            }
+            },
         )
 
         history = result["execution_history"]
@@ -249,12 +256,13 @@ class TestFullGoapLoop:
         assert "analyze_data" in action_names
         assert "write_report" in action_names
 
-    def test_graph_invoke_convenience_method(self) -> None:
+    def test_graph_invoke_convenience_method(self, driver: Driver) -> None:
         """GoapGraph.invoke() is a single-shot compile+invoke shorthand."""
         actions = _report_pipeline_actions()
         graph = GoapGraph(actions=actions)
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(conditions={"report_complete": True}),
             world_state={},
         )
@@ -262,7 +270,9 @@ class TestFullGoapLoop:
         assert result["status"] == "goal_achieved"
         assert result["world_state"].get("report_complete") is True
 
-    def test_never_strategy_stops_on_action_failure_end_to_end(self) -> None:
+    def test_never_strategy_stops_on_action_failure_end_to_end(
+        self, driver: Driver
+    ) -> None:
         """NEVER strategy terminates with 'failed' status on action failure."""
         call_count = 0
 
@@ -274,7 +284,8 @@ class TestFullGoapLoop:
         actions = [
             ActionSpec(name="bad_action", effects={"done": True}, execute=always_fails)
         ]
-        result = GoapGraph(actions=actions).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=actions),
             goal=GoalSpec(
                 conditions={"done": True},
                 policy=GoalPolicy(replan_strategy=ReplanStrategy.NEVER),
@@ -285,7 +296,7 @@ class TestFullGoapLoop:
         # NEVER strategy: action executed exactly once, no retries
         assert call_count == 1
 
-    def test_full_loop_with_rich_world_state(self) -> None:
+    def test_full_loop_with_rich_world_state(self, driver: Driver) -> None:
         """End-to-end: world_state with unhashable values (lists, dicts)."""
 
         def retrieve_docs(ws: dict[str, Any]) -> dict[str, Any]:
@@ -315,7 +326,8 @@ class TestFullGoapLoop:
                 execute=generate_answer,
             ),
         ]
-        result = GoapGraph(actions=actions).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=actions),
             goal=GoalSpec(conditions={"answer_ready": True}),
             world_state={
                 "has_question": True,
@@ -331,11 +343,12 @@ class TestFullGoapLoop:
         ]
         assert "Based on 2 documents" in result["world_state"]["answer"]
 
-    def test_successful_action_names_utility(self) -> None:
+    def test_successful_action_names_utility(self, driver: Driver) -> None:
         """successful_action_names() extracts names of successful actions."""
         actions = _report_pipeline_actions()
         graph = GoapGraph(actions=actions)
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(conditions={"report_complete": True}),
             world_state={},
         )
@@ -345,7 +358,7 @@ class TestFullGoapLoop:
         assert "analyze_data" in names
         assert "write_report" in names
 
-    def test_max_replans_prevents_infinite_loop(self) -> None:
+    def test_max_replans_prevents_infinite_loop(self, driver: Driver) -> None:
         """max_replans guard terminates a persistently-failing replan cycle.
 
         The goal opts in to ``blacklist_fallback`` so the failing sole path
@@ -361,7 +374,8 @@ class TestFullGoapLoop:
         actions = [
             ActionSpec(name="bad_action", effects={"done": True}, execute=always_fails)
         ]
-        result = GoapGraph(actions=actions).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=actions),
             goal=GoalSpec(
                 conditions={"done": True},
                 policy=GoalPolicy(max_replans=2, blacklist_fallback=True),
@@ -373,7 +387,9 @@ class TestFullGoapLoop:
         # Action attempted: initial + up to max_replans retries
         assert fail_count <= 3
 
-    def test_default_policy_stops_a_failing_sole_path_after_one_attempt(self) -> None:
+    def test_default_policy_stops_a_failing_sole_path_after_one_attempt(
+        self, driver: Driver
+    ) -> None:
         """Without the opt-in fallback a permanently failing sole path ends
         as ``no_plan`` after a single attempt, and the explanation names the
         blacklist as the cause."""
@@ -387,7 +403,8 @@ class TestFullGoapLoop:
         actions = [
             ActionSpec(name="bad_action", effects={"done": True}, execute=always_fails)
         ]
-        result = GoapGraph(actions=actions).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=actions),
             goal=GoalSpec(conditions={"done": True}, policy=GoalPolicy(max_replans=2)),
         )
 

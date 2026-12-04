@@ -12,6 +12,7 @@ from langgoap.callbacks import CostAccumulator
 from langgoap.goals import GoalSpec
 from langgoap.graph.builder import GoapGraph
 from langgoap.termination import MaxCostPolicy
+from tests.parity import Driver
 
 
 class _FakeLLM:
@@ -66,7 +67,9 @@ class TestCostAccumulatorWithMaxCostPolicy:
     manual ``world_state['total_cost_usd'] += X`` plumbing in actions.
     """
 
-    def test_budget_terminates_after_real_callback_accounting(self) -> None:
+    def test_budget_terminates_after_real_callback_accounting(
+        self, driver: Driver
+    ) -> None:
         # Each step: 1000 prompt + 500 completion tokens at gpt-4o-mini
         # pricing = 1000*0.00015/1k + 500*0.0006/1k = 0.00015 + 0.0003 = $0.00045
         # per step.  Cap at $0.001 → step 3 trips it.
@@ -108,7 +111,8 @@ class TestCostAccumulatorWithMaxCostPolicy:
             termination_policies=[MaxCostPolicy(usd=0.001)],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(conditions={"d_done": True}),
             world_state={"total_cost_usd": 0.0},
         )
@@ -128,7 +132,7 @@ class TestCostAccumulatorWithMaxCostPolicy:
         assert result["world_state"]["llm_call_count"] == 3
         assert result["world_state"]["total_tokens"] == 4500
 
-    def test_under_budget_completes_normally(self) -> None:
+    def test_under_budget_completes_normally(self, driver: Driver) -> None:
         actions = [
             _llm_step("only_step", "done", 100, 50),
         ]
@@ -137,7 +141,8 @@ class TestCostAccumulatorWithMaxCostPolicy:
             termination_policies=[MaxCostPolicy(usd=10.00)],
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(conditions={"done": True}),
             world_state={"total_cost_usd": 0.0},
         )
