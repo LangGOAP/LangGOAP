@@ -207,6 +207,112 @@ class TestResolveConditions:
         assert result["b"] is False
 
 
+class _AsyncOnly:
+    name = "async_only"
+
+    async def aresolve(self, key: str, world_state: dict[str, Any]) -> ConditionStatus:
+        return ConditionStatus.TRUE
+
+
+class TestResolveConditionsRefusesAsyncOnlyResolvers:
+    """The sync runner raises instead of skipping an async-only resolver (#170)."""
+
+    def test_resolver_without_resolve_raises(self) -> None:
+        with pytest.raises(TypeError, match=r"Resolver 'async_only' is async-only"):
+            resolve_conditions([_AsyncOnly()], ["x"], {})
+
+    def test_raises_before_any_resolver_runs(self) -> None:
+        calls: list[str] = []
+
+        def first(key: str, ws: dict[str, Any]) -> ConditionStatus:
+            calls.append(key)
+            return ConditionStatus.UNKNOWN
+
+        resolvers = [FunctionalConditionResolver("first", first), _AsyncOnly()]
+        with pytest.raises(TypeError, match="async-only"):
+            resolve_conditions(resolvers, ["x"], {})
+        assert calls == []
+
+    def test_raises_even_when_no_key_needs_resolving(self) -> None:
+        with pytest.raises(TypeError, match="async-only"):
+            resolve_conditions([_AsyncOnly()], ["x"], {"x": True})
+
+    def test_functional_resolver_around_coroutine_function_raises_up_front(
+        self,
+    ) -> None:
+        async def fn(key: str, ws: dict[str, Any]) -> bool:
+            return True
+
+        r = FunctionalConditionResolver("coro", fn)
+        with pytest.raises(TypeError, match=r"Resolver 'coro' is async-only"):
+            resolve_conditions([r], ["x"], {})
+
+    def test_functional_resolver_returning_coroutine_raises(self) -> None:
+        """A sync callable that hands back a coroutine is caught at call time."""
+
+        async def answer() -> bool:
+            return True
+
+        r = FunctionalConditionResolver("lazy", lambda key, ws: answer())
+        with pytest.raises(TypeError, match="returned a coroutine"):
+            resolve_conditions([r], ["x"], {})
+
+    def test_duck_typed_resolve_returning_coroutine_raises(self) -> None:
+        class Lazy:
+            name = "lazy"
+
+            def resolve(self, key: str, world_state: dict[str, Any]) -> Any:
+                return _AsyncOnly().aresolve(key, world_state)
+
+        with pytest.raises(TypeError, match=r"Resolver 'lazy' is async-only"):
+            resolve_conditions([Lazy()], ["x"], {})
+
+    def test_async_def_resolve_is_refused_up_front(self) -> None:
+        """A coroutine ``resolve`` is refused even when no key needs resolving."""
+
+        class CoroResolve:
+            name = "coro_resolve"
+
+            async def resolve(
+                self, key: str, world_state: dict[str, Any]
+            ) -> ConditionStatus:
+                return ConditionStatus.TRUE
+
+        with pytest.raises(TypeError, match=r"Resolver 'coro_resolve' is async-only"):
+            resolve_conditions([CoroResolve()], ["x"], {"x": True})
+
+    def test_resolver_with_neither_method_is_named_as_such(self) -> None:
+        """Both runners report the same, accurate error (not "async-only")."""
+
+        class Neither:
+            name = "neither"
+
+        with pytest.raises(TypeError, match="neither resolve nor aresolve"):
+            resolve_conditions([Neither()], ["x"], {})  # type: ignore[list-item]
+
+    def test_a_method_set_to_none_counts_as_missing(self) -> None:
+        class Disabled:
+            name = "disabled"
+            resolve = None
+
+            async def aresolve(
+                self, key: str, world_state: dict[str, Any]
+            ) -> ConditionStatus:
+                return ConditionStatus.TRUE
+
+        with pytest.raises(TypeError, match="async-only"):
+            resolve_conditions([Disabled()], ["x"], {})  # type: ignore[list-item]
+
+    def test_other_type_errors_are_still_swallowed(self) -> None:
+        """Only async-only refusals propagate; a buggy resolver leaves the key unknown."""
+
+        def buggy(key: str, ws: dict[str, Any]) -> ConditionStatus:
+            raise TypeError("bad arithmetic")
+
+        r = FunctionalConditionResolver("buggy", buggy)
+        assert "x" not in resolve_conditions([r], ["x"], {})
+
+
 # ---------------------------------------------------------------------------
 # aresolve_conditions helper
 # ---------------------------------------------------------------------------
@@ -256,6 +362,24 @@ class TestAresolveConditions:
 
         result = await aresolve_conditions([AsyncOnlyResolver()], ["x"], {})
         assert result["x"] is True
+
+    @pytest.mark.asyncio
+    async def test_resolver_with_neither_method_raises(self) -> None:
+        class Neither:
+            name = "neither"
+
+        with pytest.raises(TypeError, match="neither resolve nor aresolve"):
+            await aresolve_conditions([Neither()], ["x"], {})  # type: ignore[list-item]
+
+    @pytest.mark.asyncio
+    async def test_methods_set_to_none_count_as_missing_async(self) -> None:
+        class Disabled:
+            name = "disabled"
+            resolve = None
+            aresolve = None
+
+        with pytest.raises(TypeError, match="neither resolve nor aresolve"):
+            await aresolve_conditions([Disabled()], ["x"], {})  # type: ignore[list-item]
 
 
 # ---------------------------------------------------------------------------

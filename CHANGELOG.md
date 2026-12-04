@@ -23,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Behaviour change.** Graphs that relied on either skip now fail loudly:
   run them with `ainvoke` / `astart`, or give the guard a `check` (the sensor
   a `sense`) method.
+- An async-only condition resolver under the sync driver raises `TypeError`
+  before any resolver runs, instead of being skipped (#170). This covers a
+  resolver with only `aresolve`, an `async def resolve`, a
+  `FunctionalConditionResolver` around a coroutine function, and a `resolve`
+  that returns a coroutine; previously
+  the first was skipped with a warning and the others were logged as resolver
+  errors, so `invoke` planned without the facts `ainvoke` resolved and could
+  choose a different plan. A resolver with neither method raises `TypeError`
+  under both drivers; `aresolve_conditions` used to skip it. A resolver that raises
+  for any other reason still leaves its key unknown.
+
+  **Behaviour change.** Run such graphs with `ainvoke` / `astart`, or give the
+  resolver a sync `resolve` method.
 - The two-phase A* → CSP pipeline no longer reports `CSPStatus.INFEASIBLE`
   when alternative enumeration stops at `max_alternatives` while unexplored
   branches remain (#126). Added `CSPStatus.NO_FEASIBLE_CANDIDATE` and
