@@ -1554,3 +1554,34 @@ class TestParallelWaveThroughTheGraph:
         names = [(r["action_name"], r["success"]) for r in result["execution_history"]]
         assert names.count(("a", True)) == 1
         assert ("b", False) in names and ("b", True) in names
+
+
+class TestCountingSiblingFailures:
+    """``_count_sibling_failures`` spends each failed sibling's budget (#177)."""
+
+    def test_a_policy_block_never_lowers_a_count_already_past_it(self) -> None:
+        from langgoap.graph.nodes.parallel_executor import _count_sibling_failures
+
+        b = ActionSpec("b", {}, {"y": True})  # max_retries=0: a block decides 1
+        blocked = {"status": "action_failed", "action_failure_counts": {"b": 1}}
+
+        counts, blacklist = _count_sibling_failures(
+            [(b, blocked)], failure_counts={"b": 4}, blacklisted=[]
+        )
+
+        assert counts == {"b": 4}
+        assert blacklist == ["b"]
+
+    def test_a_plain_failure_adds_one_to_its_own_count(self) -> None:
+        from langgoap.graph.nodes.parallel_executor import _count_sibling_failures
+
+        b = ActionSpec("b", {}, {"y": True}, max_retries=2)
+
+        counts, blacklist = _count_sibling_failures(
+            [(b, {"status": "action_failed"})],
+            failure_counts={"a": 1, "b": 1},
+            blacklisted=["z"],
+        )
+
+        assert counts == {"a": 1, "b": 2}
+        assert blacklist == ["z"]  # 2 failures are within max_retries=2
