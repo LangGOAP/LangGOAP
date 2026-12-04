@@ -186,6 +186,79 @@ class TestStartExistingThread:
         assert len(r["execution_history"]) == 1
         assert r["replan_count"] == 0
 
+    @pytest.mark.parametrize("driver", DRIVERS)
+    def test_queued_start_on_existing_thread_does_not_abort_draining_caller(
+        self, driver: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Review #184: a refused start() made during another run must not raise
+        into the unrelated draining caller or drop its result."""
+        saver = InMemorySaver()
+        stops: list[tuple[str, str | None]] = []
+
+        # Pre-create thread 'x'.
+        seed = GoapGraph(
+            [ActionSpec("c", {"done": False}, {"done": True})],
+            goal={"done": True},
+            checkpointer=saver,
+        )
+        _start(seed, driver, {"done": False}, thread_id="x")
+
+        raised_in_action: list[str] = []
+        kicked_z = {"done": False}
+
+        def kick_sync(ws: dict[str, Any]) -> dict[str, Any]:
+            if not kicked_z["done"]:
+                kicked_z["done"] = True
+                # 'x' already exists: calling start() raises immediately here
+                # rather than queuing an exception onto 'y's drain loop.
+                try:
+                    g.start({"done": False}, thread_id="x")
+                except ValueError as exc:
+                    raised_in_action.append(str(exc))
+                # Queue two racing starts for brand-new thread 'z': neither exists
+                # yet at enqueue time, so the first succeeds when drained and the
+                # duplicate second is logged and skipped without breaking 'y'.
+                assert g.start({"done": False}, thread_id="z") is None
+                assert g.start({"done": False}, thread_id="z") is None
+            return {"done": True}
+
+        async def kick_async(ws: dict[str, Any]) -> dict[str, Any]:
+            if not kicked_z["done"]:
+                kicked_z["done"] = True
+                try:
+                    await g.astart({"done": False}, thread_id="x")
+                except ValueError as exc:
+                    raised_in_action.append(str(exc))
+                assert await g.astart({"done": False}, thread_id="z") is None
+                assert await g.astart({"done": False}, thread_id="z") is None
+            return {"done": True}
+
+        g = GoapGraph(
+            [
+                ActionSpec(
+                    "act",
+                    {"done": False},
+                    {"done": True},
+                    execute=kick_sync,
+                    aexecute=kick_async,
+                )
+            ],
+            goal={"done": True},
+            checkpointer=saver,
+            on_stop=lambda t, s: stops.append((t, s.status)),
+        )
+        with caplog.at_level("WARNING", logger="langgoap.graph.builder"):
+            result = _start(g, driver, {"done": False}, thread_id="y")
+
+        assert result is not None and result.status == "goal_achieved"
+        assert stops == [("y", "goal_achieved"), ("z", "goal_achieved")]
+        assert len(raised_in_action) == 1
+        assert "already exists" in raised_in_action[0]
+        assert any(
+            "Skipping queued" in rec.message and "'z'" in rec.message
+            for rec in caplog.records
+        )
+
 
 class TestSharedCheckpointerCacheCoherence:
     """_known cache never returns stale interrupts across GoapGraphs (#133)."""

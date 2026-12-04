@@ -398,6 +398,7 @@ def _goal_channel(existing: Any, new: Any) -> dict[str, Any] | None:
     return goal_to_state(new)
 
 
+# Consumed by ``_history_channel`` during input reduction; never persisted in checkpoints.
 _HISTORY_RESET_SENTINEL: dict[str, bool] = {"__reset__": True}
 
 

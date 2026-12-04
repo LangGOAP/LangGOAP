@@ -7,6 +7,7 @@ and observer nodes wired together for the GOAP execution loop.
 from __future__ import annotations
 
 import inspect
+import logging
 import random
 import threading
 from collections import OrderedDict, deque
@@ -62,6 +63,13 @@ if TYPE_CHECKING:
     from langgoap.planner.strategy import PlanningStrategy
     from langgoap.stuck import StuckHandler
     from langgoap.termination import TerminationPolicy
+
+logger = logging.getLogger(__name__)
+
+# Maximum number of paused threads retained in ``GoapGraph._known``.
+# Evicted threads remain paused in the checkpointer and are still served
+# transparently by ``waiting()`` / ``notify()`` / ``resume()``.
+_DEFAULT_MAX_KNOWN_THREADS = 1024
 
 
 class GoapGraph:
@@ -271,11 +279,12 @@ class GoapGraph:
         # Bounded LRU cache of paused threads keyed by thread_id ->
         # (checkpoint_id, pending_interrupt, last_result).  Validated against
         # the checkpointer's latest checkpoint_id so sibling GoapGraphs sharing
-        # a checkpointer never serve stale interrupts (#133).
+        # a checkpointer never serve stale interrupts (#133); LRU-evicted
+        # paused threads remain served transparently from the checkpointer.
         self._known: OrderedDict[
             str, tuple[str | None, dict[str, Any] | None, GoapResult]
         ] = OrderedDict()
-        self._max_known_threads: int = 1024
+        self._max_known_threads: int = _DEFAULT_MAX_KNOWN_THREADS
         self._guards = guards
         self._resolvers = resolvers
         self._record_expansions = record_expansions
@@ -518,6 +527,14 @@ class GoapGraph:
         ``"goap_action_form"``.  An ``interrupt()`` an action raised itself is
         returned as is when it is a dict, else under ``"value"``.  ``None``
         means the thread is unknown, finished, or not paused on an interrupt.
+
+        Note:
+            Even on a ``_known`` cache hit, this validates the latest
+            ``checkpoint_id`` against the checkpointer (one metadata read, no
+            state deserialisation) so sibling :class:`GoapGraph` instances
+            sharing a checkpointer never serve stale interrupts.  Threads
+            evicted from the bounded cache are still served from the
+            checkpointer.
         """
         known = self._get_known(thread_id)
         if known is not None:
@@ -616,6 +633,11 @@ class GoapGraph:
                 ``fresh`` is ``False``.
         """
         resolved_goal = self._resolve_goal(goal)
+        if not fresh and self._checkpoint_id_sync(thread_id) is not None:
+            raise ValueError(
+                f"Thread {thread_id!r} already exists; use resume() or notify() "
+                f"to continue it, or pass fresh=True to start a clean run."
+            )
         graph_input = (
             self._fresh_initial_state(resolved_goal, world_state)
             if fresh
@@ -762,11 +784,15 @@ class GoapGraph:
                 if call_kind == "start":
                     start_input, fresh = call_payload
                     if not fresh and self._checkpoint_id_sync(thread) is not None:
-                        raise ValueError(
+                        msg = (
                             f"Thread {thread!r} already exists; use resume() or "
                             f"notify() to continue it, or pass fresh=True to start "
                             f"a clean run."
                         )
+                        if result is slot:
+                            raise ValueError(msg)
+                        logger.warning("Skipping queued start(): %s", msg)
+                        continue
                     if fresh:
                         self._forget(thread)
                     pending = None
@@ -818,6 +844,11 @@ class GoapGraph:
     ) -> GoapResult | None:
         """Async :meth:`start`."""
         resolved_goal = self._resolve_goal(goal)
+        if not fresh and (await self._checkpoint_id_async(thread_id)) is not None:
+            raise ValueError(
+                f"Thread {thread_id!r} already exists; use aresume() or anotify() "
+                f"to continue it, or pass fresh=True to start a clean run."
+            )
         graph_input = (
             self._fresh_initial_state(resolved_goal, world_state)
             if fresh
@@ -849,11 +880,15 @@ class GoapGraph:
                         not fresh
                         and (await self._checkpoint_id_async(thread)) is not None
                     ):
-                        raise ValueError(
+                        msg = (
                             f"Thread {thread!r} already exists; use aresume() or "
                             f"anotify() to continue it, or pass fresh=True to start "
                             f"a clean run."
                         )
+                        if result is slot:
+                            raise ValueError(msg)
+                        logger.warning("Skipping queued astart(): %s", msg)
+                        continue
                     if fresh:
                         self._forget(thread)
                     pending = None
