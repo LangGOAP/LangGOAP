@@ -18,7 +18,9 @@ Sensors are registered on :class:`~langgoap.graph.builder.GoapGraph`
 and :class:`~langgoap.graph.nodes.GoapPlanner` via the ``sensors``
 keyword argument.  They run **before** every planning round (including
 replans) and never block the planner — exceptions are caught and
-logged.
+logged.  An async-only sensor (``asense`` without ``sense``) runs only
+under the async driver; the sync path raises ``TypeError`` rather than
+planning without it.
 """
 
 from __future__ import annotations
@@ -150,19 +152,28 @@ def run_sensors_sync(
 
     Exceptions from individual sensors are caught and logged.  A failing
     sensor never blocks the planner.
+
+    Raises:
+        TypeError: A sensor implements only ``asense``.  Raised before any
+            sensor runs: skipping it would let the planner work from facts
+            the sensor never refreshed.
     """
-    results: list[tuple[str, dict[str, Any]]] = []
+    # Bind up front: narrows for mypy 1.20 and 2.4, and refuses an
+    # async-only sensor before any sensor has run.
+    senses = []
     for sensor in sensors:
+        sense = getattr(sensor, "sense", None)
+        if sense is None:
+            raise TypeError(
+                f"Sensor {sensor.name!r} is async-only (it has asense but no "
+                f"sense) and cannot run on the sync path. Use "
+                f"GoapGraph.ainvoke / astart, or give the sensor a sense method."
+            )
+        senses.append(sense)
+
+    results: list[tuple[str, dict[str, Any]]] = []
+    for sensor, sense in zip(sensors, senses):
         try:
-            sense = getattr(sensor, "sense", None)  # narrows for mypy 1.20 and 2.4
-            if sense is None:
-                # AsyncSensor-only — skip in sync path with a warning.
-                logger.warning(
-                    "Sensor %r is async-only; skipping in sync path. "
-                    "Use GoapGraph.ainvoke() to run async sensors.",
-                    sensor.name,
-                )
-                continue
             _record_sensor_result(results, world_state, sensor.name, sense(world_state))
         except Exception as exc:
             logger.warning("Sensor %r raised: %s", sensor.name, exc)

@@ -115,12 +115,27 @@ def test_run_sensors_sync_empty_list() -> None:
     assert ws == {"a": 1}
 
 
-def test_run_sensors_sync_async_only_skipped() -> None:
-    """Async-only sensors are skipped in the sync path with a warning."""
+def test_run_sensors_sync_async_only_raises() -> None:
+    """An async-only sensor cannot be skipped: planning would use stale facts."""
     s = MyAsyncSensor()
     ws: dict[str, Any] = {}
-    results = run_sensors_sync([s], ws)  # type: ignore[arg-type]
-    assert len(results) == 0
+    with pytest.raises(TypeError, match=f"{s.name!r} is async-only"):
+        run_sensors_sync([s], ws)  # type: ignore[list-item]
+    assert ws == {}
+
+
+def test_run_sensors_sync_async_only_raises_before_any_sensor_runs() -> None:
+    calls: list[str] = []
+
+    def first(ws: dict[str, Any]) -> dict[str, Any]:
+        calls.append("first")
+        return {"a": 1}
+
+    ws: dict[str, Any] = {}
+    with pytest.raises(TypeError, match="async-only"):
+        run_sensors_sync([FunctionalSensor("first", first), MyAsyncSensor()], ws)  # type: ignore[list-item]
+    assert calls == []
+    assert ws == {}
 
 
 # ---------------------------------------------------------------------------

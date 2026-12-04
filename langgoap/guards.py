@@ -1,8 +1,19 @@
 """GuardRails — pre/post execution action validation hooks.
 
-Guards are checked before and after each action execution in GoapExecutor.
+Guards are checked before each action execution in GoapExecutor.
 A WARN-severity failure is logged but execution continues.
 A BLOCK-severity failure aborts the action and triggers replanning.
+
+Guards **fail closed**:
+
+* A guard that raises, or returns something other than a
+  :class:`GuardResult`, produces a failed result with the guard's
+  ``on_error`` severity, which defaults to ``BLOCK``.  An advisory guard
+  opts in to failing open with ``on_error=GuardSeverity.WARN``.
+* A guard that only implements ``acheck`` cannot run on the sync path
+  (``invoke``, ``start``); :func:`run_guards_sync` raises ``TypeError``
+  before any guard runs instead of skipping it.  Use the async driver or
+  give the guard a ``check`` method.
 
 Three flavours are provided:
 
@@ -12,8 +23,8 @@ Three flavours are provided:
   into an :class:`ActionGuard`.
 
 :func:`run_guards_sync` and :func:`run_guards_async` run all registered guards
-with per-guard exception isolation so a single bad guard never crashes the
-executor.  :func:`has_blocking_failure` detects whether any result should
+with per-guard exception isolation: a bad guard never crashes the executor,
+and it blocks the action unless it declares ``on_error=WARN``.  :func:`has_blocking_failure` detects whether any result should
 abort execution and trigger replanning.
 """
 
@@ -75,7 +86,13 @@ class GuardResult:
 
 @runtime_checkable
 class ActionGuard(Protocol):
-    """Synchronous action guard protocol."""
+    """Synchronous action guard protocol.
+
+    A guard may also define ``on_error`` (a :class:`GuardSeverity`, default
+    ``BLOCK``): the severity of the failed result recorded when ``check``
+    raises or returns something other than a :class:`GuardResult`.  It is
+    not part of the protocol so existing guards keep matching.
+    """
 
     @property
     def name(self) -> str: ...  # pragma: no cover
@@ -87,7 +104,11 @@ class ActionGuard(Protocol):
 
 @runtime_checkable
 class AsyncActionGuard(Protocol):
-    """Asynchronous action guard protocol."""
+    """Asynchronous action guard protocol.
+
+    ``on_error`` works as for :class:`ActionGuard`.  An async-only guard
+    runs only under the async driver (``ainvoke``, ``astart``).
+    """
 
     @property
     def name(self) -> str: ...  # pragma: no cover
@@ -112,6 +133,11 @@ class FunctionalGuard:
                   inside ``fn``.  This attribute is informational — ``fn``
                   is responsible for embedding severity in the
                   :class:`GuardResult` it returns.
+        on_error: Severity of the failed result recorded when ``fn`` raises
+                  or returns something other than a :class:`GuardResult`.
+                  ``BLOCK`` by default (fail closed); pass
+                  ``GuardSeverity.WARN`` for an advisory guard whose own
+                  failure must not stop the action.
 
     Example::
 
@@ -130,10 +156,12 @@ class FunctionalGuard:
         name: str,
         fn: Callable[[ActionSpec, dict[str, Any]], GuardResult],
         severity: GuardSeverity = GuardSeverity.WARN,
+        on_error: GuardSeverity = GuardSeverity.BLOCK,
     ) -> None:
         self._name = name
         self._fn = fn
         self.severity = severity
+        self.on_error = GuardSeverity(on_error)
 
     @property
     def name(self) -> str:
@@ -148,16 +176,64 @@ class FunctionalGuard:
 # ---------------------------------------------------------------------------
 
 
+def _error_severity(guard: ActionGuard | AsyncActionGuard) -> GuardSeverity:
+    """Severity recorded when *guard* itself fails: its ``on_error``, else BLOCK.
+
+    An unrecognised ``on_error`` value fails closed.
+    """
+    declared = getattr(guard, "on_error", GuardSeverity.BLOCK)
+    try:
+        return GuardSeverity(declared)
+    except ValueError:
+        logger.warning(
+            "Guard %r has unrecognised on_error=%r; treating it as BLOCK.",
+            guard.name,
+            declared,
+        )
+        return GuardSeverity.BLOCK
+
+
+def _guard_error(guard: ActionGuard | AsyncActionGuard, reason: str) -> GuardResult:
+    """The failed result recorded when *guard* raises or returns garbage."""
+    severity = _error_severity(guard)
+    logger.warning("Guard %r %s (recorded as %s)", guard.name, reason, severity.value)
+    return GuardResult(
+        passed=False, message=f"Guard {guard.name!r} {reason}", severity=severity
+    )
+
+
+def _checked(guard: ActionGuard | AsyncActionGuard, result: Any) -> GuardResult:
+    """Return *result* if it is a :class:`GuardResult`, else a guard error."""
+    if isinstance(result, GuardResult):
+        return result
+    return _guard_error(
+        guard, f"returned {type(result).__name__}, expected a GuardResult"
+    )
+
+
+def _log_failures(
+    guards: list[ActionGuard | AsyncActionGuard], results: list[GuardResult]
+) -> None:
+    for guard, result in zip(guards, results):
+        if not result.passed:
+            logger.warning(
+                "Guard %r failed (%s): %s",
+                guard.name,
+                result.severity.value,
+                result.message,
+            )
+
+
 def run_guards_sync(
     guards: list[ActionGuard | AsyncActionGuard],
     action: ActionSpec,
     world_state: dict[str, Any],
 ) -> list[GuardResult]:
-    """Run all synchronous guards and return all :class:`GuardResult` objects.
+    """Run all guards synchronously and return one :class:`GuardResult` each.
 
-    Async-only guards are skipped with a warning.  Per-guard exceptions are
-    caught and converted into a ``WARN`` result so a bad guard never crashes
-    the executor.
+    Guards fail closed.  A guard that raises, or returns something other than
+    a :class:`GuardResult`, yields a failed result with its ``on_error``
+    severity (``BLOCK`` unless the guard declares ``WARN``).
 
     Args:
         guards:      Guards to run.
@@ -165,39 +241,34 @@ def run_guards_sync(
         world_state: Current world state snapshot.
 
     Returns:
-        :class:`GuardResult` for every guard that ran.
+        :class:`GuardResult` for every guard, in order.
+
+    Raises:
+        TypeError: A guard implements only ``acheck``.  Raised before any
+            guard runs: skipping it would let the action through unchecked.
     """
-    results: list[GuardResult] = []
+    # Bind the sync methods up front: this narrows the union for mypy 1.20
+    # and 2.4 (which no longer narrows on ``hasattr``), keeps accepting
+    # duck-typed guards that implement only ``check``, and refuses an
+    # async-only guard before any guard has side effects.
+    checks = []
     for guard in guards:
-        # Bind the sync method once: this narrows the union for mypy 1.20
-        # and 2.4 (which no longer narrows on ``hasattr``) and keeps accepting
-        # duck-typed guards that implement only ``check``.
         check = getattr(guard, "check", None)
         if check is None:
-            logger.warning(
-                "Guard %r is async-only; skipping in sync path. "
-                "Use run_guards_async to evaluate async guards.",
-                guard.name,
+            raise TypeError(
+                f"Guard {guard.name!r} is async-only (it has acheck but no "
+                f"check) and cannot run on the sync path. Use "
+                f"GoapGraph.ainvoke / astart, or give the guard a check method."
             )
-            continue
+        checks.append(check)
+
+    results: list[GuardResult] = []
+    for guard, check in zip(guards, checks):
         try:
-            result = check(action, world_state)
-            results.append(result)
-            if not result.passed:
-                logger.warning(
-                    "Guard %r failed (%s): %s",
-                    guard.name,
-                    result.severity.value,
-                    result.message,
-                )
+            results.append(_checked(guard, check(action, world_state)))
         except Exception as exc:
-            warn_result = GuardResult(
-                passed=False,
-                message=f"Guard {guard.name!r} raised: {exc}",
-                severity=GuardSeverity.WARN,
-            )
-            results.append(warn_result)
-            logger.warning("Guard %r raised: %s", guard.name, exc)
+            results.append(_guard_error(guard, f"raised: {exc}"))
+    _log_failures(guards, results)
     return results
 
 
@@ -209,15 +280,12 @@ async def _run_guard_async(
     try:
         if hasattr(guard, "acheck"):
             # Protocol duck-typing: hasattr confirms acheck exists on the union.
-            return await guard.acheck(action, world_state)
-        return await run_in_worker(guard.check, action, world_state)
+            result = await guard.acheck(action, world_state)
+        else:
+            result = await run_in_worker(guard.check, action, world_state)
     except Exception as exc:
-        logger.warning("Guard %r raised: %s", guard.name, exc)
-        return GuardResult(
-            passed=False,
-            message=f"Guard {guard.name!r} raised: {exc}",
-            severity=GuardSeverity.WARN,
-        )
+        return _guard_error(guard, f"raised: {exc}")
+    return _checked(guard, result)
 
 
 async def run_guards_async(
@@ -228,8 +296,9 @@ async def run_guards_async(
     """Run all guards concurrently via :func:`asyncio.gather`.
 
     Sync guards are dispatched to a thread executor; async guards are awaited
-    directly.  Per-guard exceptions are caught and converted into ``WARN``
-    results.
+    directly.  Guards fail closed: a guard that raises, or returns something
+    other than a :class:`GuardResult`, yields a failed result with its
+    ``on_error`` severity (``BLOCK`` unless the guard declares ``WARN``).
 
     Args:
         guards:      Guards to run.
@@ -246,14 +315,7 @@ async def run_guards_async(
             *(_run_guard_async(g, action, world_state) for g in guards)
         )
     )
-    for guard, result in zip(guards, results):
-        if not result.passed:
-            logger.warning(
-                "Guard %r failed (%s): %s",
-                guard.name,
-                result.severity.value,
-                result.message,
-            )
+    _log_failures(guards, results)
     return results
 
 
