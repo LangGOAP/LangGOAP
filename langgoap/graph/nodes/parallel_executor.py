@@ -4,6 +4,19 @@ When a plan contains a sequence of actions whose preconditions /
 effects do not interact, they form a *parallel wave* that can be
 executed concurrently in the async path or sequentially-in-one-tick
 in the sync path.
+
+Both drivers give a wave the same meaning (#129):
+
+* every member runs against the world state as it was at the start of the
+  wave and never sees a sibling's writes;
+* every member runs, even when a sibling fails; the first failure in plan
+  order is reported and the completed siblings are kept (#16);
+* actions whose declared effects touch the same key never share a wave, and
+  two members that return different values for one key raise
+  :class:`~langgraph.errors.InvalidUpdateError`, as LangGraph does for two
+  parallel nodes writing one channel.  Readings of ``always_observe`` and
+  per-action ``observe`` keys are observations, not writes: a sibling's
+  write to the key wins, otherwise the last reading in plan order is kept.
 """
 
 from __future__ import annotations
@@ -12,7 +25,12 @@ import asyncio
 import random
 from typing import Any, Iterable
 
-from langgraph.errors import GraphBubbleUp
+from langgraph.errors import (
+    ErrorCode,
+    GraphBubbleUp,
+    InvalidUpdateError,
+    create_error_message,
+)
 
 from langgoap.actions import ActionSpec, ensure_unique_action_names
 from langgoap.graph.nodes._execution import (
@@ -69,7 +87,8 @@ def _find_parallel_group(
 
     Uses the CSP dependency graph: action j is added to the group as long as it
     does not depend (transitively or directly) on any action already in the
-    group.  The group always contains *current_step* as its first element.
+    group and declares no effect key a group member already writes.  The
+    group always contains *current_step* as its first element.
 
     Args:
         plan_actions: All actions in the plan (full tuple, not a slice).
@@ -101,6 +120,9 @@ def _find_parallel_group(
 
     group: list[int] = [current_step]
     group_set: set[int] = {current_step}
+    # Keys the group's declared effects write: two writers of one key would
+    # race, so the second starts the next wave instead (#129).
+    written: set[str] = set(plan_actions[current_step].effect_key_set())
 
     for j in range(current_step + 1, len(plan_actions)):
         # Stop if j depends on any action already in the group.
@@ -108,8 +130,12 @@ def _find_parallel_group(
             break
         if _pauses(plan_actions[j]):
             break
+        keys = plan_actions[j].effect_key_set()
+        if keys & written:
+            break
         group.append(j)
         group_set.add(j)
+        written |= keys
 
     return group
 
@@ -141,6 +167,69 @@ def _abort_wave(
 def _delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     """Keys ``after`` added or changed relative to ``before``."""
     return {k: v for k, v in after.items() if k not in before or before[k] != v}
+
+
+def _merge_wave(
+    world_state: dict[str, Any],
+    members: list[tuple[ActionSpec, dict[str, Any]]],
+    *,
+    always_observe: Iterable[str],
+) -> tuple[dict[str, Any], list[ActionResult], dict[str, Any] | None]:
+    """Merge a wave's results, in plan order, into the wave-start state.
+
+    Each member's *delta* is merged, never its full snapshot: a sibling's
+    stale copy of a key must not overwrite another sibling's change.
+
+    Returns:
+        ``(merged_world, completed_history, first_failure)``.
+
+    Raises:
+        InvalidUpdateError: Two successful members wrote different values to
+            the same key.  Readings of observed keys are exempt and never
+            overwrite a write.
+    """
+    merged = dict(world_state)
+    completed: list[ActionResult] = []
+    failure: dict[str, Any] | None = None
+    writers: dict[str, tuple[str, Any]] = {}
+    shared_readings = set(always_observe)
+    for action, result in members:
+        delta = _delta(world_state, result.get("world_state", world_state))
+        if result.get("status") == "action_failed":
+            if failure is None:
+                failure = result  # first failure in plan order wins
+            # A failure's world_state is its pre-execution snapshot, which
+            # carries a typed-form answer the HITL gate merged; keep it so the
+            # operator is not asked again (#75).
+            merged.update(delta)
+            continue
+        readings = shared_readings.union(action.observe)
+        for key, value in delta.items():
+            if key in readings:
+                # A reading never overwrites a sibling's write: writes beat
+                # readings whatever the plan order.
+                if key not in writers:
+                    merged[key] = value
+                continue
+            earlier = writers.get(key)
+            if earlier is not None and earlier[1] != value:
+                raise InvalidUpdateError(
+                    create_error_message(
+                        message=(
+                            f"At key {key!r}: actions {earlier[0]!r} and "
+                            f"{action.name!r} ran in the same parallel wave and "
+                            f"wrote different values ({earlier[1]!r}, {value!r}). "
+                            f"Declare {key!r} in both actions' effects so they "
+                            f"run in separate waves, or use "
+                            f'executor="sequential".'
+                        ),
+                        error_code=ErrorCode.INVALID_CONCURRENT_GRAPH_UPDATE,
+                    )
+                )
+            writers[key] = (action.name, value)
+            merged[key] = value
+        completed.extend(result.get("execution_history", []))
+    return merged, completed, failure
 
 
 class ParallelGoapExecutor:
@@ -277,96 +366,105 @@ class ParallelGoapExecutor:
     ) -> dict[str, Any]:
         deps = self._get_deps(plan_obj.actions)
         group = _find_parallel_group(plan_obj.actions, current_step, deps)
-        merged_world: dict[str, Any] = dict(world_state)
-        all_results: list[ActionResult] = []
-
-        for idx in group:
+        members = []
+        for position, idx in enumerate(group, start=1):
             action = self._rebind(plan_obj.actions[idx])
             logger.debug(
                 "ParallelExecutor: running action %r (wave idx %d/%d)",
                 action.name,
-                group.index(idx) + 1,
+                position,
                 len(group),
             )
-            self._tracer.on_action_start(action, merged_world)
-            state_before = dict(merged_world)
-
-            if self._guards:
-                guard_results = run_guards_sync(self._guards, action, merged_world)
-                if has_blocking_failure(guard_results):
-                    result = _build_guard_block(
-                        action,
-                        guard_results,
-                        state_before,
-                        merged_world,
-                        failure_counts=state.get("action_failure_counts", {}),
-                    )
-                    self._tracer.on_action_complete(result)
-                    return _abort_wave(
-                        result, world_state=state_before, completed=all_results
-                    )
-
-            denial = _check_human_approval(
-                action,
-                merged_world,
-                state_before,
-                failure_counts=state.get("action_failure_counts", {}),
+            members.append(
+                (action, self._run_member_sync(state, world_state, action, idx))
             )
-            if denial is not None:
-                self._tracer.on_action_complete(denial)
-                return _abort_wave(
-                    denial, world_state=state_before, completed=all_results
-                )
-            # The state the action runs in includes the operator's answer (#75).
-            state_before = dict(merged_world)
+        return self._finish_wave(world_state, group, members)
 
-            try:
-                raw = (
-                    None  # a prepared wait, back at its step after a resume
-                    if _is_prepared(state, action)
-                    else _execute_with_retries_sync(
-                        action,
-                        merged_world,
-                        tracer=self._tracer,
-                        rng=self._backoff_rng,
-                    )
-                )
-                returned_dict = self._observation.settle_sync(
-                    raw,
+    def _run_member_sync(
+        self,
+        state: GoapState,
+        world_state: dict[str, Any],
+        action: ActionSpec,
+        idx: int,
+    ) -> dict[str, Any]:
+        """Run one wave member against its own copy of the wave-start state."""
+        ws_snapshot = dict(world_state)
+        self._tracer.on_action_start(action, ws_snapshot)
+        state_before = dict(ws_snapshot)
+
+        if self._guards:
+            guard_results = run_guards_sync(self._guards, action, ws_snapshot)
+            if has_blocking_failure(guard_results):
+                result = _build_guard_block(
                     action,
-                    merged_world,
-                    transition_model=self._transition_model,
-                    rng=self._rng,
+                    guard_results,
+                    state_before,
+                    ws_snapshot,
+                    failure_counts=state.get("action_failure_counts", {}),
                 )
-                action_result = _build_success(
-                    action, idx, state_before, merged_world, check_effects=returned_dict
-                )
-            except (
-                GraphBubbleUp
-            ):  # interrupt() inside an action: let LangGraph pause the graph
-                raise
-            except StillWaiting:
-                raise  # handled by _run_wave_sync
-            except Exception as exc:
-                action_result = _build_failure(action, exc, state_before, merged_world)
-                self._tracer.on_action_complete(action_result)
-                return _abort_wave(
-                    action_result, world_state=state_before, completed=all_results
-                )
+                self._tracer.on_action_complete(result)
+                return result
 
-            self._tracer.on_action_complete(action_result)
-            if action_result.get("status") == "action_failed":
-                # Effect validation rejected the action; ``_build_success``
-                # already rolled its world state back to ``state_before``.
-                return _abort_wave(
-                    action_result, world_state=state_before, completed=all_results
-                )
-            all_results.extend(action_result["execution_history"])
+        denial = _check_human_approval(
+            action,
+            ws_snapshot,
+            state_before,
+            failure_counts=state.get("action_failure_counts", {}),
+        )
+        if denial is not None:
+            self._tracer.on_action_complete(denial)
+            return denial
+        state_before = dict(ws_snapshot)  # includes the operator's answer (#75)
 
+        try:
+            raw = (
+                None  # a prepared wait, back at its step after a resume
+                if _is_prepared(state, action)
+                else _execute_with_retries_sync(
+                    action,
+                    ws_snapshot,
+                    tracer=self._tracer,
+                    rng=self._backoff_rng,
+                )
+            )
+            returned_dict = self._observation.settle_sync(
+                raw,
+                action,
+                ws_snapshot,
+                transition_model=self._transition_model,
+                rng=self._rng,
+            )
+            result = _build_success(
+                action, idx, state_before, ws_snapshot, check_effects=returned_dict
+            )
+        except GraphBubbleUp:  # interrupt() inside an action: let LangGraph pause
+            raise
+        except StillWaiting:
+            raise  # handled by _run_wave_sync
+        except Exception as exc:
+            result = _build_failure(action, exc, state_before, ws_snapshot)
+
+        self._tracer.on_action_complete(result)
+        return result
+
+    def _finish_wave(
+        self,
+        world_state: dict[str, Any],
+        group: list[int],
+        members: list[tuple[ActionSpec, dict[str, Any]]],
+    ) -> dict[str, Any]:
+        """Merge a wave's member results into the node's update (both drivers)."""
+        merged_world, completed, failure = _merge_wave(
+            world_state, members, always_observe=self._observation.always_observe
+        )
+        if failure is not None:
+            # Abort the wave but keep what the other members did, so the
+            # planner does not run them again (issue #16).
+            return _abort_wave(failure, world_state=merged_world, completed=completed)
         return {
             "world_state": merged_world,
             "current_step": max(group) + 1,
-            "execution_history": all_results,
+            "execution_history": completed,
         }
 
     # ------------------------------------------------------------------
@@ -405,112 +503,87 @@ class ParallelGoapExecutor:
         deps = self._get_deps(plan_obj.actions)
         group = _find_parallel_group(plan_obj.actions, current_step, deps)
 
-        async def _run_one(idx: int) -> dict[str, Any]:
-            action = self._rebind(plan_obj.actions[idx])
-            # Each parallel action gets a snapshot of the world-state as it
-            # was at the start of this wave (independent actions don't see
-            # each other's in-progress effects).
-            ws_snapshot = dict(world_state)
-
-            await self._tracer.aon_action_start(action, ws_snapshot)
-            state_before = dict(ws_snapshot)
-
-            if self._guards:
-                guard_results = await run_guards_async(
-                    self._guards, action, ws_snapshot
-                )
-                if has_blocking_failure(guard_results):
-                    result = _build_guard_block(
-                        action,
-                        guard_results,
-                        state_before,
-                        ws_snapshot,
-                        failure_counts=state.get("action_failure_counts", {}),
-                    )
-                    await self._tracer.aon_action_complete(result)
-                    return result
-
-            denial = _check_human_approval(
-                action,
-                ws_snapshot,
-                state_before,
-                failure_counts=state.get("action_failure_counts", {}),
-            )
-            if denial is not None:
-                await self._tracer.aon_action_complete(denial)
-                return denial
-            state_before = dict(ws_snapshot)  # includes the operator's answer (#75)
-
-            try:
-                raw = (
-                    None
-                    if _is_prepared(state, action)
-                    else await _execute_with_retries_async(
-                        action,
-                        ws_snapshot,
-                        tracer=self._tracer,
-                        rng=self._backoff_rng,
-                    )
-                )
-                returned_dict = await self._observation.settle_async(
-                    raw,
-                    action,
-                    ws_snapshot,
-                    transition_model=self._transition_model,
-                    rng=self._rng,
-                )
-                result = _build_success(
-                    action, idx, state_before, ws_snapshot, check_effects=returned_dict
-                )
-            except (
-                GraphBubbleUp
-            ):  # interrupt() inside an action: let LangGraph pause the graph
-                raise
-            except StillWaiting:
-                raise  # handled by _run_wave_async
-            except Exception as exc:
-                result = _build_failure(action, exc, state_before, ws_snapshot)
-
-            await self._tracer.aon_action_complete(result)
-            return result
-
-        raw_results: list[Any] = list(
-            await asyncio.gather(
-                *(_run_one(idx) for idx in group), return_exceptions=False
+        actions = [self._rebind(plan_obj.actions[idx]) for idx in group]
+        results = await asyncio.gather(
+            *(
+                self._run_member_async(state, world_state, action, idx)
+                for action, idx in zip(actions, group)
             )
         )
+        return self._finish_wave(world_state, group, list(zip(actions, results)))
 
-        # Merge each *successful* member's delta (not its full snapshot:
-        # a sibling's stale copy of a key must never overwrite another
-        # sibling's change) and collect their history records.
-        merged_world = dict(world_state)
-        completed: list[ActionResult] = []
-        failure: dict[str, Any] | None = None
-        for r in raw_results:
-            if r.get("status") == "action_failed":
-                if failure is None:
-                    failure = r  # first failure in wave order wins
-                if "world_state" in r:
-                    # A failure's world_state is its pre-execution snapshot,
-                    # which carries a typed-form answer the HITL gate merged;
-                    # keep it so the operator is not asked again (#75).
-                    merged_world.update(_delta(world_state, r["world_state"]))
-                continue
-            if "world_state" in r:
-                merged_world.update(_delta(world_state, r["world_state"]))
-            if "execution_history" in r:
-                completed.extend(r["execution_history"])
+    async def _run_member_async(
+        self,
+        state: GoapState,
+        world_state: dict[str, Any],
+        action: ActionSpec,
+        idx: int,
+    ) -> dict[str, Any]:
+        """Async sibling of :meth:`_run_member_sync`."""
+        # Each parallel action gets a snapshot of the world-state as it
+        # was at the start of this wave (independent actions don't see
+        # each other's in-progress effects).
+        ws_snapshot = dict(world_state)
 
-        if failure is not None:
-            # Abort the wave but keep what the other members did, so the
-            # planner does not run them again (issue #16).
-            return _abort_wave(failure, world_state=merged_world, completed=completed)
+        await self._tracer.aon_action_start(action, ws_snapshot)
+        state_before = dict(ws_snapshot)
 
-        return {
-            "world_state": merged_world,
-            "current_step": max(group) + 1,
-            "execution_history": completed,
-        }
+        if self._guards:
+            guard_results = await run_guards_async(self._guards, action, ws_snapshot)
+            if has_blocking_failure(guard_results):
+                result = _build_guard_block(
+                    action,
+                    guard_results,
+                    state_before,
+                    ws_snapshot,
+                    failure_counts=state.get("action_failure_counts", {}),
+                )
+                await self._tracer.aon_action_complete(result)
+                return result
+
+        denial = _check_human_approval(
+            action,
+            ws_snapshot,
+            state_before,
+            failure_counts=state.get("action_failure_counts", {}),
+        )
+        if denial is not None:
+            await self._tracer.aon_action_complete(denial)
+            return denial
+        state_before = dict(ws_snapshot)  # includes the operator's answer (#75)
+
+        try:
+            raw = (
+                None
+                if _is_prepared(state, action)
+                else await _execute_with_retries_async(
+                    action,
+                    ws_snapshot,
+                    tracer=self._tracer,
+                    rng=self._backoff_rng,
+                )
+            )
+            returned_dict = await self._observation.settle_async(
+                raw,
+                action,
+                ws_snapshot,
+                transition_model=self._transition_model,
+                rng=self._rng,
+            )
+            result = _build_success(
+                action, idx, state_before, ws_snapshot, check_effects=returned_dict
+            )
+        except (
+            GraphBubbleUp
+        ):  # interrupt() inside an action: let LangGraph pause the graph
+            raise
+        except StillWaiting:
+            raise  # handled by _run_wave_async
+        except Exception as exc:
+            result = _build_failure(action, exc, state_before, ws_snapshot)
+
+        await self._tracer.aon_action_complete(result)
+        return result
 
 
 __all__ = ["ParallelGoapExecutor", "_find_parallel_group"]
