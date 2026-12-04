@@ -353,6 +353,7 @@ class GoapObserver:
                 ],
                 "final_plan": list(plan_obj.action_names) if plan_obj else [],
             },
+            failed_actions=tuple(h.action_name for h in failures),
         )
 
     def _maybe_record_sync(self, state: GoapState, cmd: Command[str]) -> None:
