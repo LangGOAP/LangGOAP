@@ -398,9 +398,20 @@ def _goal_channel(existing: Any, new: Any) -> dict[str, Any] | None:
     return goal_to_state(new)
 
 
+_HISTORY_RESET_SENTINEL: dict[str, bool] = {"__reset__": True}
+
+
 def _history_channel(existing: Any, new: Any) -> list[dict[str, Any]]:
-    """Append-only reducer that stores every entry in its JSON form."""
-    return list(existing or []) + history_to_state(new or [])
+    """Append-only reducer that stores every entry in its JSON form.
+
+    A leading ``{"__reset__": True}`` marker (written by
+    ``GoapGraph.start(..., fresh=True)``) discards prior entries so a fresh
+    run on an existing thread starts with an empty history (#133).
+    """
+    items = list(new or [])
+    if items and isinstance(items[0], Mapping) and items[0].get("__reset__") is True:
+        return history_to_state(items[1:])
+    return list(existing or []) + history_to_state(items)
 
 
 class GoapState(TypedDict, total=False):
