@@ -136,6 +136,41 @@ class TestStoreExecutionHistorySync:
         assert len(results) == 1
         assert history.query_failures("prep") == []
 
+    def test_query_failures_filters_stale_legacy_index_entries(self) -> None:
+        """Pre-0.5 stores may have failure_index entries pointing at runs where
+        the action actually succeeded; query_failures filters them on read."""
+        store = InMemoryStore()
+        history = StoreExecutionHistory(store)
+
+        # Simulate a legacy 0.4.0 store entry where 'prep' succeeded and 'deploy'
+        # failed, yet 'prep' was indexed under failure_index.
+        legacy_dict = _record(
+            outcome="failed",
+            actions=("prep",),
+            metadata={"failed_attempts": [{"action": "deploy", "error": "down"}]},
+        ).to_dict()
+        legacy_dict.pop("failed_actions")
+        store.put(("langgoap", "executions"), "legacy-1", legacy_dict)
+        store.put(
+            ("langgoap", "failure_index"),
+            "prep",
+            {"execution_ids": ["legacy-1"]},
+        )
+
+        # Add a genuine 'prep' failure underneath the stale pointer.
+        history.record(_record(outcome="failed", actions=(), failed_actions=("prep",)))
+        # Put the stale entry back at the front to verify limit still fills.
+        ids = store.get(("langgoap", "failure_index"), "prep").value["execution_ids"]  # type: ignore[union-attr]
+        store.put(
+            ("langgoap", "failure_index"),
+            "prep",
+            {"execution_ids": ["legacy-1", ids[0]]},
+        )
+
+        results = history.query_failures("prep", limit=1)
+        assert len(results) == 1
+        assert results[0].failed_actions == ("prep",)
+
     def test_query_failures_unknown_action_returns_empty(self) -> None:
         store = InMemoryStore()
         history = StoreExecutionHistory(store)
@@ -177,6 +212,24 @@ class TestStoreExecutionHistoryAsync:
         assert len(results) == 1
         assert results[0].outcome == "failed"
         assert "boom" in results[0].failed_actions
+        assert await history.aquery_failures("prep") == []
+
+    @pytest.mark.asyncio
+    async def test_aquery_failures_filters_stale_legacy_index_entries(self) -> None:
+        store = InMemoryStore()
+        history = StoreExecutionHistory(store)
+        legacy_dict = _record(
+            outcome="failed",
+            actions=("prep",),
+            metadata={"failed_attempts": [{"action": "deploy", "error": "down"}]},
+        ).to_dict()
+        legacy_dict.pop("failed_actions")
+        await store.aput(("langgoap", "executions"), "legacy-1", legacy_dict)
+        await store.aput(
+            ("langgoap", "failure_index"),
+            "prep",
+            {"execution_ids": ["legacy-1"]},
+        )
         assert await history.aquery_failures("prep") == []
 
 

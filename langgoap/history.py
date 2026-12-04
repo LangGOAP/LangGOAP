@@ -48,7 +48,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from langgraph.store.base import BaseStore
 
@@ -257,7 +257,11 @@ class StoreExecutionHistory:
     ) -> list[ExecutionRecord]:
         """Return up to ``limit`` most-recent runs in which ``action_name`` failed."""
         ids = self._read_ids(_FAILURE_INDEX_NS, action_name)
-        return self._fetch_records(ids, limit)
+        return self._fetch_records(
+            ids,
+            limit,
+            predicate=lambda rec: action_name in _failed_actions_for_index(rec),
+        )
 
     # ------------------------------------------------------------------
     # Async API (NL2: full parity with the sync methods)
@@ -282,7 +286,11 @@ class StoreExecutionHistory:
     ) -> list[ExecutionRecord]:
         """Async variant of :meth:`query_failures`."""
         ids = await self._aread_ids(_FAILURE_INDEX_NS, action_name)
-        return await self._afetch_records(ids, limit)
+        return await self._afetch_records(
+            ids,
+            limit,
+            predicate=lambda rec: action_name in _failed_actions_for_index(rec),
+        )
 
     # ------------------------------------------------------------------
     # Internal index helpers
@@ -323,7 +331,13 @@ class StoreExecutionHistory:
         ids = self._bounded_id_list(await self._aread_ids(namespace, key), execution_id)
         await self._store.aput(namespace, key, {"execution_ids": ids})
 
-    def _fetch_records(self, ids: list[str], limit: int) -> list[ExecutionRecord]:
+    def _fetch_records(
+        self,
+        ids: list[str],
+        limit: int,
+        *,
+        predicate: Callable[[ExecutionRecord], bool] | None = None,
+    ) -> list[ExecutionRecord]:
         results: list[ExecutionRecord] = []
         for execution_id in ids:
             if len(results) >= limit:
@@ -332,11 +346,18 @@ class StoreExecutionHistory:
             value = _item_value(item)
             if value is None:
                 continue
-            results.append(ExecutionRecord.from_dict(value))
+            record = ExecutionRecord.from_dict(value)
+            if predicate is not None and not predicate(record):
+                continue
+            results.append(record)
         return results
 
     async def _afetch_records(
-        self, ids: list[str], limit: int
+        self,
+        ids: list[str],
+        limit: int,
+        *,
+        predicate: Callable[[ExecutionRecord], bool] | None = None,
     ) -> list[ExecutionRecord]:
         results: list[ExecutionRecord] = []
         for execution_id in ids:
@@ -346,7 +367,10 @@ class StoreExecutionHistory:
             value = _item_value(item)
             if value is None:
                 continue
-            results.append(ExecutionRecord.from_dict(value))
+            record = ExecutionRecord.from_dict(value)
+            if predicate is not None and not predicate(record):
+                continue
+            results.append(record)
         return results
 
 

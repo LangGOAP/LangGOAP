@@ -96,8 +96,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExecutionRecord.plan_actions` (which only holds successful actions) (#130).
   Added `ExecutionRecord.failed_actions` (with backwards-compatible fallback to
   `metadata["failed_attempts"]` when reading legacy records), deduplicated
-  multiple retries of the same action per run, and indexed failed actions even
-  when a run later recovers via replanning.
+  multiple retries of the same action per run, filtered stale pre-0.5 index
+  entries on read in `query_failures` / `aquery_failures`, and indexed failed
+  actions even when a run later recovers via replanning.
+
+  **Behaviour change.** `query_failures` / `aquery_failures` now return runs in
+  which the named action failed even when the overall run recovered via
+  replanning (`outcome == "success"`), and no longer return failed runs where
+  the named action succeeded.
 
 ## [0.4.0] — 2026-11-24
 
