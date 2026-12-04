@@ -23,6 +23,7 @@ from langgoap.planner.csp import (
     optimize_plans,
     validate_plan,
 )
+from langgoap.planner.explain import explain_candidate_exhaustion
 from langgoap.planner.types import Plan
 from langgoap.score import HardSoftScore
 from langgoap.state import PlanningState
@@ -142,6 +143,66 @@ def _augment_plan(plan: Plan, goal: GoalSpec, csp_meta: CSPMetadata) -> Plan:
     return replace(plan, metadata=new_metadata, score=new_score)
 
 
+def _enumerate_alternatives_bounded(
+    start: PlanningState | dict[str, Any],
+    goal: GoalSpec,
+    actions: list[ActionSpec],
+    blacklisted: list[str] | None,
+    exclude_plan: Plan,
+    max_count: int,
+) -> tuple[list[Plan], bool]:
+    """Enumerate up to ``max_count`` alternative plans and report truncation.
+
+    Returns ``(alternatives, truncated)`` where ``truncated`` is ``True``
+    whenever enumeration stopped because it reached ``max_count`` while
+    unexplored exclusion branches remained (including ``max_count <= 0`` on
+    a non-empty plan), and ``False`` when the breadth-first exclusion
+    frontier was exhausted.
+    """
+    from collections import deque
+
+    if max_count <= 0:
+        return [], bool(exclude_plan.actions)
+
+    seen: set[tuple[str, ...]] = {tuple(exclude_plan.action_names)}
+    alternatives: list[Plan] = []
+    base_blacklist = list(blacklisted) if blacklisted else []
+    frontier: deque[tuple[Plan, tuple[str, ...]]] = deque([(exclude_plan, ())])
+    truncated = False
+
+    while frontier:
+        plan_obj, excluded = frontier.popleft()
+        for action in plan_obj.actions:
+            if action.name in excluded:
+                continue
+            if len(alternatives) >= max_count:
+                truncated = True
+                break
+            trial_excluded = (*excluded, action.name)
+            # Never fall back here: the whole point is to plan *without* the
+            # excluded actions, so re-admitting them would just reproduce a
+            # plan already seen.
+            result = astar_plan(
+                start,
+                goal,
+                actions,
+                blacklisted_actions=base_blacklist + list(trial_excluded),
+                blacklist_fallback=False,
+            )
+            if result is None:
+                continue
+            key = tuple(result.action_names)
+            if key in seen:
+                continue
+            seen.add(key)
+            alternatives.append(result)
+            frontier.append((result, trial_excluded))
+        if truncated:
+            break
+
+    return alternatives, truncated
+
+
 def enumerate_alternatives(
     start: PlanningState | dict[str, Any],
     goal: GoalSpec,
@@ -162,40 +223,9 @@ def enumerate_alternatives(
     tutorial settled on a $1506 placement while a $1092 one existed.
     Plans are deduplicated by action-name sequence.
     """
-    from collections import deque
-
-    seen: set[tuple[str, ...]] = {tuple(exclude_plan.action_names)}
-    alternatives: list[Plan] = []
-    base_blacklist = list(blacklisted) if blacklisted else []
-    frontier: deque[tuple[Plan, tuple[str, ...]]] = deque([(exclude_plan, ())])
-
-    while frontier and len(alternatives) < max_count:
-        plan_obj, excluded = frontier.popleft()
-        for action in plan_obj.actions:
-            if len(alternatives) >= max_count:
-                break
-            if action.name in excluded:
-                continue
-            trial_excluded = (*excluded, action.name)
-            # Never fall back here: the whole point is to plan *without* the
-            # excluded actions, so re-admitting them would just reproduce a
-            # plan already seen.
-            result = astar_plan(
-                start,
-                goal,
-                actions,
-                blacklisted_actions=base_blacklist + list(trial_excluded),
-                blacklist_fallback=False,
-            )
-            if result is None:
-                continue
-            key = tuple(result.action_names)
-            if key in seen:
-                continue
-            seen.add(key)
-            alternatives.append(result)
-            frontier.append((result, trial_excluded))
-
+    alternatives, _ = _enumerate_alternatives_bounded(
+        start, goal, actions, blacklisted, exclude_plan, max_count
+    )
     return alternatives
 
 
@@ -240,13 +270,16 @@ def plan(
             for the primary search; ``None`` reads the goal policy.
 
     Returns:
-        A ``Plan`` with ``metadata.csp`` attached.  When CSP finds the
-        primary plan feasible it is returned directly.  When all alternatives
-        are also infeasible the *primary* plan is returned with
-        ``CSPStatus.INFEASIBLE`` metadata — the CSP layer is advisory and
-        does not block graph execution; inspect ``plan.metadata.csp.status``
-        to decide whether to proceed.  Returns ``None`` only when A* cannot
-        find any plan at all.
+        A ``Plan`` with ``metadata.csp`` attached.  A* ignores resources, so
+        this pipeline guarantees selection only over the ``plans_evaluated``
+        candidates it actually inspects (the primary plan plus up to
+        ``max_alternatives`` breadth-first alternatives).  When no inspected
+        candidate fits the hard constraints, the *primary* plan is returned
+        with ``CSPStatus.NO_FEASIBLE_CANDIDATE`` (and
+        ``candidates_truncated=True``) if enumeration stopped at
+        ``max_alternatives``, or ``CSPStatus.INFEASIBLE`` if the enumeration
+        frontier was exhausted.  Returns ``None`` only when A* cannot find
+        any plan at all.
     """
     if isinstance(start, dict):
         start = PlanningState.from_dict(start)
@@ -340,7 +373,7 @@ def plan(
             "alternatives",
             max_alternatives,
         )
-    alternatives = enumerate_alternatives(
+    alternatives, truncated = _enumerate_alternatives_bounded(
         start,
         goal,
         actions,
@@ -351,7 +384,30 @@ def plan(
 
     if not alternatives:
         if not primary_feasible:
+            if truncated:
+                logger.warning(
+                    "No feasible plan among 1 candidate explored "
+                    "(max_alternatives=%d reached)",
+                    max_alternatives,
+                )
+                trunc_meta = replace(
+                    csp_meta,
+                    status=CSPStatus.NO_FEASIBLE_CANDIDATE,
+                    plans_evaluated=1,
+                    candidates_truncated=True,
+                    explanation=explain_candidate_exhaustion(
+                        primary,
+                        goal,
+                        plans_evaluated=1,
+                        max_alternatives=max_alternatives,
+                    ),
+                )
+                return _augment_plan(primary, goal, trunc_meta)
             logger.warning("No alternative plans found")
+        elif truncated:
+            return _augment_plan(
+                primary, goal, replace(csp_meta, candidates_truncated=True)
+            )
         return _augment_plan(primary, goal, csp_meta)
 
     # Phase 3: CP-SAT multi-plan selection.  A feasible primary competes
@@ -370,18 +426,59 @@ def plan(
         return _augment_plan(
             best_plan,
             goal,
-            _selection_metadata(best_plan, goal, opt_meta, len(candidates)),
+            _selection_metadata(
+                best_plan,
+                goal,
+                opt_meta,
+                1 + len(alternatives),
+                candidates_truncated=truncated,
+            ),
         )
 
     if primary_feasible:
-        return _augment_plan(primary, goal, csp_meta)
-    # All alternatives infeasible — return primary with infeasible metadata
-    logger.warning("All alternative plans infeasible")
-    return _augment_plan(primary, goal, csp_meta)
+        return _augment_plan(
+            primary, goal, replace(csp_meta, candidates_truncated=truncated)
+        )
+    # None of the explored candidates satisfied the hard constraints.
+    total_evaluated = 1 + len(alternatives)
+    if truncated:
+        logger.warning(
+            "No feasible plan among %d candidates explored "
+            "(max_alternatives=%d reached)",
+            total_evaluated,
+            max_alternatives,
+        )
+        final_meta = replace(
+            csp_meta,
+            status=CSPStatus.NO_FEASIBLE_CANDIDATE,
+            solver_time_ms=csp_meta.solver_time_ms + opt_meta.solver_time_ms,
+            plans_evaluated=total_evaluated,
+            candidates_truncated=True,
+            explanation=explain_candidate_exhaustion(
+                primary,
+                goal,
+                plans_evaluated=total_evaluated,
+                max_alternatives=max_alternatives,
+            ),
+        )
+    else:
+        logger.warning("All %d candidate plans infeasible", total_evaluated)
+        final_meta = replace(
+            csp_meta,
+            solver_time_ms=csp_meta.solver_time_ms + opt_meta.solver_time_ms,
+            plans_evaluated=total_evaluated,
+            candidates_truncated=False,
+        )
+    return _augment_plan(primary, goal, final_meta)
 
 
 def _selection_metadata(
-    chosen: Plan, goal: GoalSpec, opt_meta: CSPMetadata, candidates: int
+    chosen: Plan,
+    goal: GoalSpec,
+    opt_meta: CSPMetadata,
+    candidates: int,
+    *,
+    candidates_truncated: bool = False,
 ) -> CSPMetadata:
     """Re-validate the selected plan so its metadata carries the full picture.
 
@@ -407,4 +504,5 @@ def _selection_metadata(
         objective_values=MappingProxyType(objective_values),
         resource_usage=full.resource_usage or opt_meta.resource_usage,
         plans_evaluated=candidates,
+        candidates_truncated=candidates_truncated,
     )

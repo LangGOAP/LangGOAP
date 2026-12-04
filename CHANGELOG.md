@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Behaviour change.** Graphs that relied on either skip now fail loudly:
   run them with `ainvoke` / `astart`, or give the guard a `check` (the sensor
   a `sense`) method.
+- The two-phase A* → CSP pipeline no longer reports `CSPStatus.INFEASIBLE`
+  when alternative enumeration stops at `max_alternatives` while unexplored
+  branches remain (#126). Added `CSPStatus.NO_FEASIBLE_CANDIDATE` and
+  `CSPMetadata.candidates_truncated` (JSON-serialized with backwards-compatible
+  default `False`), fixed `plans_evaluated` to count all candidates checked
+  across phases (`1 + len(alternatives)`), updated `no_plan_explanation` and
+  Mermaid/ASCII rendering to report how many candidates were explored and
+  advise raising `max_alternatives` instead of relaxing constraints, and
+  documented what two-phase selection guarantees. `CSPStatus.INFEASIBLE` is
+  preserved when the enumeration frontier is exhausted or `validate_plan`
+  rejects a single plan.
 
 ## [0.4.0] — 2026-11-24
 

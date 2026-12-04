@@ -242,6 +242,62 @@ def explain_infeasibility(
     )
 
 
+def _format_shortfall_facts(shortfalls: tuple[ResourceShortfall, ...]) -> list[str]:
+    """Describe violated bounds factually without advising constraint changes."""
+    facts: list[str] = []
+    for sf in shortfalls:
+        if sf.available_max is not None:
+            facts.append(
+                f"Resource '{sf.key}' uses {sf.required:.4g} vs hard limit "
+                f"{sf.available_max:.4g} (overrun: {sf.overrun:.4g})."
+            )
+        elif sf.available_min is not None:
+            facts.append(
+                f"Resource '{sf.key}' uses {sf.required:.4g} vs hard minimum "
+                f"{sf.available_min:.4g} (shortfall: {sf.overrun:.4g})."
+            )
+    return facts
+
+
+def explain_candidate_exhaustion(
+    plan: Plan,
+    goal: GoalSpec,
+    *,
+    plans_evaluated: int,
+    max_alternatives: int,
+) -> InfeasibilityExplanation:
+    """Build an honest explanation when alternative enumeration hit its cap.
+
+    Unlike :func:`explain_infeasibility`, this does not claim the goal is
+    globally infeasible or advise weakening constraints: it reports how many
+    candidates were checked and advises raising ``max_alternatives`` (while
+    still recording the primary plan's concrete resource shortfalls).
+    """
+    hard_constraints = [c for c in goal.constraints if c.level == "hard"]
+    totals = compute_resource_totals(plan.actions)
+    violated = tuple(c for c in hard_constraints if _is_violated(c, totals))
+    shortfalls = _build_shortfalls(totals, violated)
+
+    noun = "candidate" if plans_evaluated == 1 else "candidates"
+    parts = [
+        f"No plan among the {plans_evaluated} {noun} explored fits the goal's "
+        f"hard constraints (enumeration stopped at "
+        f"max_alternatives={max_alternatives}; a feasible plan may still exist). "
+        "Raise max_alternatives (e.g. via "
+        "TwoPhasePipelineStrategy(max_alternatives=...)) or set "
+        "GoalPolicy(on_infeasible='execute') to run the primary plan anyway."
+    ]
+    facts = _format_shortfall_facts(shortfalls)
+    if facts:
+        parts.append("Primary plan violation(s): " + " ".join(facts))
+
+    return InfeasibilityExplanation(
+        conflicting_constraints=violated,
+        resource_shortfalls=shortfalls,
+        suggestion=" ".join(parts),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class NoPlanExplanation:
     """Explanation of why A* could not find a valid plan.
