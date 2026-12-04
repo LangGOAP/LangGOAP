@@ -21,6 +21,8 @@ def _record(
     goal_hash: str = "g1",
     outcome: str = "success",
     actions: tuple[str, ...] = ("a", "b"),
+    failed_actions: tuple[str, ...] = (),
+    metadata: dict[str, Any] | None = None,
 ) -> ExecutionRecord:
     return ExecutionRecord(
         goal_hash=goal_hash,
@@ -31,6 +33,8 @@ def _record(
         outcome=outcome,
         replan_count=0,
         timestamp=datetime(2024, 1, 1, 12, 0, 0),
+        metadata=metadata or {},
+        failed_actions=failed_actions,
     )
 
 
@@ -41,10 +45,22 @@ class TestExecutionRecord:
             rec.outcome = "failed"  # type: ignore[misc]
 
     def test_serialization_roundtrip(self) -> None:
-        rec = _record()
+        rec = _record(failed_actions=("deploy",))
         data = rec.to_dict()
+        assert data["failed_actions"] == ["deploy"]
         restored = ExecutionRecord.from_dict(data)
         assert restored == rec
+
+    def test_from_dict_derives_failed_actions_from_legacy_metadata(self) -> None:
+        """Records persisted before ``failed_actions`` derive it from metadata."""
+        data = _record(
+            outcome="failed",
+            actions=("prep",),
+            metadata={"failed_attempts": [{"action": "deploy", "error": "down"}]},
+        ).to_dict()
+        data.pop("failed_actions")
+        restored = ExecutionRecord.from_dict(data)
+        assert restored.failed_actions == ("deploy",)
 
 
 class TestStoreExecutionHistorySync:
@@ -81,14 +97,44 @@ class TestStoreExecutionHistorySync:
         history = StoreExecutionHistory(store)
 
         history.record(_record(outcome="success", actions=("good",)))
-        history.record(_record(outcome="failed", actions=("bad", "also_bad")))
-        history.record(_record(outcome="failed", actions=("bad",)))
+        history.record(
+            _record(
+                outcome="failed",
+                actions=("prep",),
+                failed_actions=("bad", "also_bad"),
+            )
+        )
+        history.record(
+            _record(outcome="failed", actions=("prep",), failed_actions=("bad", "bad"))
+        )
 
         results = history.query_failures("bad")
         assert len(results) == 2
         for r in results:
             assert r.outcome == "failed"
-            assert "bad" in r.plan_actions
+            assert "bad" in r.failed_actions
+        assert history.query_failures("prep") == []
+
+    def test_query_failures_falls_back_to_metadata_failed_attempts(self) -> None:
+        store = InMemoryStore()
+        history = StoreExecutionHistory(store)
+
+        history.record(
+            _record(
+                outcome="failed",
+                actions=("prep",),
+                metadata={
+                    "failed_attempts": [
+                        {"action": "deploy", "error": "down"},
+                        {"action": "deploy", "error": "still down"},
+                    ]
+                },
+            )
+        )
+
+        results = history.query_failures("deploy")
+        assert len(results) == 1
+        assert history.query_failures("prep") == []
 
     def test_query_failures_unknown_action_returns_empty(self) -> None:
         store = InMemoryStore()
@@ -123,11 +169,15 @@ class TestStoreExecutionHistoryAsync:
     async def test_aquery_failures(self) -> None:
         store = InMemoryStore()
         history = StoreExecutionHistory(store)
-        await history.arecord(_record(outcome="failed", actions=("boom",)))
+        await history.arecord(
+            _record(outcome="failed", actions=("prep",), failed_actions=("boom",))
+        )
         await history.arecord(_record(outcome="success", actions=("boom",)))
         results = await history.aquery_failures("boom")
         assert len(results) == 1
         assert results[0].outcome == "failed"
+        assert "boom" in results[0].failed_actions
+        assert await history.aquery_failures("prep") == []
 
 
 class TestStoreNoSearch:

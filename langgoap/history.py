@@ -6,8 +6,9 @@ completion and answers two queries:
 
 * ``query_by_goal(goal_hash, limit)`` — most recent executions for a
   given goal
-* ``query_failures(action_name)`` — recent executions that ended in
-  ``"failed"`` and included ``action_name`` in the plan
+* ``query_failures(action_name)`` — recent executions in which
+  ``action_name`` failed (whether the run ended failed or recovered via
+  replanning)
 
 Both queries and their async counterparts use **only** ``store.get()``
 / ``store.aget()``.  ``BaseStore.search()`` is *deliberately not
@@ -20,7 +21,8 @@ The implementation instead maintains two reverse indexes:
 * goal index at ``("langgoap", "goal_index", goal_hash)`` → bounded
   newest-first list of execution UUIDs
 * failure index at ``("langgoap", "failure_index", action_name)`` →
-  same structure, populated only when ``outcome == "failed"``
+  same structure, populated for each distinct action that failed during
+  the run (``ActionResult.success is False``)
 
 Both indexes are bounded (``index_limit``, default 100) so their read
 cost stays constant and their write cost is a single ``get`` + single
@@ -100,6 +102,10 @@ class ExecutionRecord:
         metadata: Optional free-form dict for tracer-specific extras
             (token counts, provider, model name, etc.).  Never
             required by the indexing code.
+        failed_actions: Names of the steps that failed (``ActionResult.success``
+            is ``False``), in execution order, across every plan of the run
+            (issue #130).  Used by :class:`StoreExecutionHistory` to populate
+            the failure reverse-index.
     """
 
     goal_hash: str
@@ -111,6 +117,7 @@ class ExecutionRecord:
     replan_count: int
     timestamp: datetime
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    failed_actions: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise to a plain ``dict`` suitable for ``BaseStore.put``."""
@@ -124,11 +131,17 @@ class ExecutionRecord:
             "replan_count": self.replan_count,
             "timestamp": self.timestamp.isoformat(),
             "metadata": dict(self.metadata),
+            "failed_actions": list(self.failed_actions),
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ExecutionRecord:
         """Deserialise from the format produced by :meth:`to_dict`."""
+        metadata = dict(data.get("metadata", {}))
+        if "failed_actions" in data:
+            failed_actions = tuple(data["failed_actions"])
+        else:
+            failed_actions = _failed_actions_from_metadata(metadata)
         return cls(
             goal_hash=data["goal_hash"],
             goal_conditions=dict(data.get("goal_conditions", {})),
@@ -138,8 +151,35 @@ class ExecutionRecord:
             outcome=data["outcome"],
             replan_count=int(data.get("replan_count", 0)),
             timestamp=datetime.fromisoformat(data["timestamp"]),
-            metadata=dict(data.get("metadata", {})),
+            metadata=metadata,
+            failed_actions=failed_actions,
         )
+
+
+def _failed_actions_from_metadata(metadata: Mapping[str, Any]) -> tuple[str, ...]:
+    """Extract failed action names from ``metadata['failed_attempts']``, if present."""
+    raw = metadata.get("failed_attempts")
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    names: list[str] = []
+    for entry in raw:
+        if isinstance(entry, Mapping):
+            action = entry.get("action")
+            if isinstance(action, str) and action:
+                names.append(action)
+    return tuple(names)
+
+
+def _failed_actions_for_index(record: ExecutionRecord) -> tuple[str, ...]:
+    """Return distinct failed action names to index for ``record`` (#130).
+
+    Prefers the first-class :attr:`ExecutionRecord.failed_actions` field and
+    falls back to ``metadata['failed_attempts']`` for records constructed
+    directly without ``failed_actions``.  Never indexes ``plan_actions``
+    (which hold successful steps).
+    """
+    names = record.failed_actions or _failed_actions_from_metadata(record.metadata)
+    return tuple(dict.fromkeys(names))
 
 
 def _item_value(item: Any) -> Any:
@@ -204,9 +244,8 @@ class StoreExecutionHistory:
         execution_id = uuid.uuid4().hex
         self._store.put(_EXECUTIONS_NS, execution_id, record.to_dict())
         self._push_id(_GOAL_INDEX_NS, record.goal_hash, execution_id)
-        if record.outcome == "failed":
-            for action_name in record.plan_actions:
-                self._push_id(_FAILURE_INDEX_NS, action_name, execution_id)
+        for action_name in _failed_actions_for_index(record):
+            self._push_id(_FAILURE_INDEX_NS, action_name, execution_id)
 
     def query_by_goal(self, goal_hash: str, limit: int = 10) -> list[ExecutionRecord]:
         """Return up to ``limit`` most-recent records for ``goal_hash``."""
@@ -216,7 +255,7 @@ class StoreExecutionHistory:
     def query_failures(
         self, action_name: str, limit: int = 10
     ) -> list[ExecutionRecord]:
-        """Return up to ``limit`` most-recent failed runs that touched ``action_name``."""
+        """Return up to ``limit`` most-recent runs in which ``action_name`` failed."""
         ids = self._read_ids(_FAILURE_INDEX_NS, action_name)
         return self._fetch_records(ids, limit)
 
@@ -228,9 +267,8 @@ class StoreExecutionHistory:
         execution_id = uuid.uuid4().hex
         await self._store.aput(_EXECUTIONS_NS, execution_id, record.to_dict())
         await self._apush_id(_GOAL_INDEX_NS, record.goal_hash, execution_id)
-        if record.outcome == "failed":
-            for action_name in record.plan_actions:
-                await self._apush_id(_FAILURE_INDEX_NS, action_name, execution_id)
+        for action_name in _failed_actions_for_index(record):
+            await self._apush_id(_FAILURE_INDEX_NS, action_name, execution_id)
 
     async def aquery_by_goal(
         self, goal_hash: str, limit: int = 10

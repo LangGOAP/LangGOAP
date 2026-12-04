@@ -91,6 +91,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that read a sibling's write in the same wave now sees the value from before
   the wave. Declare the key in both actions' effects, or add a precondition,
   so they run in separate waves.
+- `StoreExecutionHistory` now indexes the actions that actually failed
+  (`ActionResult.success is False`) in its failure reverse-index instead of
+  `ExecutionRecord.plan_actions` (which only holds successful actions) (#130).
+  Added `ExecutionRecord.failed_actions` (with backwards-compatible fallback to
+  `metadata["failed_attempts"]` when reading legacy records), deduplicated
+  multiple retries of the same action per run, and indexed failed actions even
+  when a run later recovers via replanning.
 
 ## [0.4.0] — 2026-11-24
 
