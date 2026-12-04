@@ -147,10 +147,16 @@ class GoalPolicy:
         priority: Multi-goal scenarios use this to break ties when
             :class:`MultiGoal` chooses the next sub-goal.  Higher = more
             important.
-        max_replans: Maximum number of replanning cycles before the
-            observer gives up.  Guards against infinite replan loops
-            when an action keeps failing or the world state never
-            converges.  Set to ``0`` to disable the limit.
+        max_replans: Maximum number of failure-driven replanning cycles
+            before the observer gives up.  Scheduled replans
+            (``ReplanStrategy.EVERY_ACTION``) and favourable skip-ahead
+            deviations do not count against this cap (issues #127, #128).
+            Guards against infinite replan loops when an action keeps
+            failing or the world state never converges.  Set to ``0`` to
+            disable the limit.
+        max_favourable_replans: Optional cap on favourable-deviation
+            (skip-ahead) replans before the observer stops.  ``0`` (default)
+            means unlimited.
         on_infeasible: What the planner does when the best plan it can
             find violates a *hard* constraint (CSP status
             ``INFEASIBLE``).  ``"fail"`` (default) rejects the plan: the
@@ -171,12 +177,17 @@ class GoalPolicy:
     replan_strategy: ReplanStrategy = ReplanStrategy.ON_DEVIATION
     priority: int = 0
     max_replans: int = 10
+    max_favourable_replans: int = 0
     on_infeasible: Literal["fail", "execute"] = "fail"
     blacklist_fallback: bool = False
 
     def __post_init__(self) -> None:
         if self.max_replans < 0:
             raise ValueError("max_replans must be >= 0 (0 disables the limit)")
+        if self.max_favourable_replans < 0:
+            raise ValueError(
+                "max_favourable_replans must be >= 0 (0 disables the limit)"
+            )
         if self.on_infeasible not in ("fail", "execute"):
             raise ValueError(
                 "GoalPolicy.on_infeasible must be 'fail' or 'execute', "
@@ -189,6 +200,7 @@ class GoalPolicy:
             "replan_strategy": self.replan_strategy.value,
             "priority": self.priority,
             "max_replans": self.max_replans,
+            "max_favourable_replans": self.max_favourable_replans,
             "on_infeasible": self.on_infeasible,
             "blacklist_fallback": self.blacklist_fallback,
         }
@@ -202,6 +214,7 @@ class GoalPolicy:
             ),
             priority=int(data.get("priority", 0)),
             max_replans=int(data.get("max_replans", 10)),
+            max_favourable_replans=int(data.get("max_favourable_replans", 0)),
             on_infeasible=data.get("on_infeasible", "fail"),
             blacklist_fallback=bool(data.get("blacklist_fallback", False)),
         )

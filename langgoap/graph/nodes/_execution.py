@@ -536,6 +536,10 @@ def _blacklisting_counts(
     return merged
 
 
+GUARD_BLOCKED_ERROR_PREFIX = "guard_blocked"
+HUMAN_APPROVAL_DENIED_ERROR_PREFIX = "human_approval_denied"
+
+
 def _build_guard_block(
     action: ActionSpec,
     guard_results: list[GuardResult],
@@ -552,10 +556,14 @@ def _build_guard_block(
     transient flake, so retries would be wrong.
     """
     blocking = [r for r in guard_results if not r.passed]
-    reason = "; ".join(r.message for r in blocking) if blocking else "guard_blocked"
+    reason = (
+        "; ".join(r.message for r in blocking)
+        if blocking
+        else GUARD_BLOCKED_ERROR_PREFIX
+    )
     result = _build_failure(
         action,
-        RuntimeError(f"guard_blocked: {reason}"),
+        RuntimeError(f"{GUARD_BLOCKED_ERROR_PREFIX}: {reason}"),
         state_before,
         world_state,
     )
@@ -673,7 +681,7 @@ def _check_human_approval(
         reason = resume_value.get("reason", reason)
     result = _build_failure(
         action,
-        RuntimeError(f"human_approval_denied: {reason}"),
+        RuntimeError(f"{HUMAN_APPROVAL_DENIED_ERROR_PREFIX}: {reason}"),
         state_before,
         world_state,
     )
@@ -743,7 +751,7 @@ def _check_form_approval(
                 reason = resume_value.get("reason", reason)
             result = _build_failure(
                 action,
-                RuntimeError(f"human_approval_denied: {reason}"),
+                RuntimeError(f"{HUMAN_APPROVAL_DENIED_ERROR_PREFIX}: {reason}"),
                 state_before,
                 world_state,
             )

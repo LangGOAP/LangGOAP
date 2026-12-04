@@ -102,7 +102,25 @@ to get objects back. Two consequences follow:
 
 The observer compares the world state after each action with the
 planner's expected state and routes back to the planner on a failure or
-a deviation. A failed action is retried up to `ActionSpec.max_retries`
+a deviation. Each replan is classified with a `ReplanKind` —
+`failure`, `blacklist`, `denied` (guard block or operator denial),
+`unfavourable_deviation`, `plan_exhausted`, `favourable_deviation`
+(the world skipped ahead to a later expected state along the plan, or
+— when below `max_replans` — produced a strict suffix of the remaining
+plan even with another planning key changed), or `scheduled`
+(`ReplanStrategy.EVERY_ACTION` after a step that landed on its expected
+state). Only failure-driven kinds count toward `failure_replan_count`
+and `GoalPolicy.max_replans`; scheduled replans and favourable
+skip-aheads still increment `replan_count` and `replan_counts_by_kind`
+(and can be capped separately with `GoalPolicy(max_favourable_replans=...)`),
+so long healthy runs do not fail with `max_replans_exceeded`, while
+stalling actions that make no progress still trip `max_replans`.
+`replan_reason` keeps its existing strings (e.g. `"state_deviation"`),
+while the structured kind is stored in `replan_kind` and passed to
+tracers via `on_replan(..., kind=...)` / `aon_replan(..., kind=...)`
+(optional keyword argument).
+
+A failed action is retried up to `ActionSpec.max_retries`
 times (or per its `ActionQos` policy) and then blacklisted for the rest
 of the run; the planner excludes blacklisted actions and finds another
 path if one exists. When every remaining path needs a blacklisted
@@ -110,7 +128,8 @@ action the run ends with `status="no_plan"` and a `no_plan_explanation`
 that names the blacklisted actions and the knobs that would unblock the
 goal. `GoalPolicy(blacklist_fallback=True)` opts into the alternative:
 re-admit the failed actions and plan through them again, bounded by
-`max_replans`.
+`max_replans` (and when `max_replans=0`, stopping cleanly with `no_plan`
+if the retried fallback plan fails again rather than looping indefinitely).
 
 `RepairStrategy` reuses the already-executed prefix of the previous plan
 and re-plans the suffix; blacklisted actions and spent `can_rerun=False`

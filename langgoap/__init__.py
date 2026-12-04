@@ -212,6 +212,7 @@ from langgoap.types import (
     Maximize,
     Minimize,
     ObjectiveDirection,
+    ReplanKind,
     ReplanStrategy,
 )
 from langgoap.viz import (
@@ -384,6 +385,7 @@ __all__ = [
     "Maximize",
     "Minimize",
     "ObjectiveDirection",
+    "ReplanKind",
     "ReplanStrategy",
     # Visualization
     "render_mermaid",

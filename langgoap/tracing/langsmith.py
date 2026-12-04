@@ -378,7 +378,11 @@ class LangSmithTracer:
         )
 
     def on_replan(
-        self, reason: str, new_plan: Any, duration_ms: float | None = None
+        self,
+        reason: str,
+        new_plan: Any,
+        duration_ms: float | None = None,
+        kind: str | None = None,
     ) -> None:
         # The planner has fired on_plan_start already (which opened a
         # new root); this hook only updates that root's metadata with
@@ -386,16 +390,17 @@ class LangSmithTracer:
         # created here.
         if self._disabled or self._client is None or self._root_run_id is None:
             return
+        metadata: dict[str, Any] = {
+            "replan_reason": reason,
+            "plan": describe_plan(new_plan),
+        }
+        if kind is not None:
+            metadata["replan_kind"] = kind
         self._safe(
             "update_run",
             self._client.update_run,
             self._root_run_id,
-            extra={
-                "metadata": {
-                    "replan_reason": reason,
-                    "plan": describe_plan(new_plan),
-                }
-            },
+            extra={"metadata": metadata},
         )
 
     def on_goal_achieved(self, final_state: Any) -> None:
@@ -534,12 +539,18 @@ class LangSmithTracer:
         self.on_strategy_chosen(strategy_name)
 
     async def aon_replan(
-        self, reason: str, new_plan: Any, duration_ms: float | None = None
+        self,
+        reason: str,
+        new_plan: Any,
+        duration_ms: float | None = None,
+        kind: str | None = None,
     ) -> None:
         self.on_replan(
             reason,
             new_plan,
-            **supported_kwargs(self.on_replan, {"duration_ms": duration_ms}),
+            **supported_kwargs(
+                self.on_replan, {"duration_ms": duration_ms, "kind": kind}
+            ),
         )
 
     async def aon_goal_achieved(self, final_state: Any) -> None:

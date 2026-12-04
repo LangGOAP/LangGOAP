@@ -23,6 +23,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Behaviour change.** Graphs that relied on either skip now fail loudly:
   run them with `ainvoke` / `astart`, or give the guard a `check` (the sensor
   a `sense`) method.
+- Replan accounting now distinguishes failure-driven replans from scheduled
+  (`ReplanStrategy.EVERY_ACTION`) and favourable skip-ahead deviations via a
+  new `ReplanKind` enum (`failure`, `blacklist`, `denied`,
+  `unfavourable_deviation`, `plan_exhausted`, `favourable_deviation`,
+  `scheduled`) (#127, #128). Only failure-driven kinds increment
+  `failure_replan_count` and count against `GoalPolicy.max_replans`, while
+  `replan_count` and `replan_counts_by_kind` record all replans; stalling
+  actions under `EVERY_ACTION` are checked for deviations first so no-progress
+  loops still stop at `max_replans`. Favourable deviations can be capped
+  independently with `GoalPolicy(max_favourable_replans=...)` and are surfaced
+  via `replan_kind` and tracer hooks (`on_replan(..., kind=...)` /
+  `aon_replan(..., kind=...)`), while `replan_reason` keeps its existing values.
+- `GoalPolicy(max_replans=0, blacklist_fallback=True)` with a permanently
+  failing action now terminates cleanly with `status="no_plan"` if the
+  retried fallback plan fails again, instead of looping until
+  `GraphRecursionError` (#127).
 - An async-only condition resolver under the sync driver raises `TypeError`
   before any resolver runs, instead of being skipped (#170). This covers a
   resolver with only `aresolve`, an `async def resolve`, a

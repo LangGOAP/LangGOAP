@@ -324,7 +324,10 @@ STATE_DEFAULTS: Mapping[str, Any] = {
     "current_step": 0,
     "execution_history": [],
     "replan_count": 0,
+    "failure_replan_count": 0,
     "replan_reason": None,
+    "replan_kind": None,
+    "replan_counts_by_kind": {},
     "blacklisted_actions": [],
     "action_failure_counts": {},
     "current_subgoal_index": 0,
@@ -356,6 +359,14 @@ def rehydrate_state(state: Mapping[str, Any], actions: ActionsLike = None) -> Go
         out["plan"] = plan_from_state(out["plan"], actions)
     if "execution_history" in out:
         out["execution_history"] = history_from_state(out["execution_history"] or [])
+    if (
+        "failure_replan_count" not in out
+        and "replan_counts_by_kind" not in out
+        and out.get("replan_count", 0)
+    ):
+        # Legacy checkpoint or hand-built state dict that predates
+        # ``failure_replan_count``: preserve its replan count as failure-driven.
+        out["failure_replan_count"] = out["replan_count"]
     for key, default in state_defaults().items():
         out.setdefault(key, default)
     return cast(GoapState, out)
@@ -417,17 +428,34 @@ class GoapState(TypedDict, total=False):
     ``execution_history``
         Append-only log of :class:`ActionResult` records.
     ``replan_count``
-        How many times the planner has been invoked for the current
-        (sub-)goal. Reset to zero when a :class:`~langgoap.goals.MultiGoal`
-        advances between sequential sub-goals so each sub-goal receives
-        its own ``max_replans`` budget.
+        Total number of replans (all :class:`~langgoap.types.ReplanKind`
+        values combined, including ``scheduled`` and ``favourable_deviation``)
+        for the current (sub-)goal.  ``GoalPolicy.max_replans`` is enforced
+        against ``failure_replan_count``, not this total.  Reset to zero when
+        a :class:`~langgoap.goals.MultiGoal` advances between sequential
+        sub-goals.
+    ``failure_replan_count``
+        Number of failure-driven replans (``failure``, ``blacklist``,
+        ``denied``, ``unfavourable_deviation``, ``plan_exhausted``) for the
+        current (sub-)goal.  This is the counter enforced against
+        ``GoalPolicy.max_replans``.  Reset to zero on sequential
+        :class:`~langgoap.goals.MultiGoal` advance.
     ``replan_reason``
-        Why the last replan was triggered. One of ``"action_failed"``,
-        ``"state_deviation"``, ``"every_action_replan"``,
-        ``"plan_exhausted"``, ``"max_replans_exceeded"``, or
+        Why the last replan (or replan-limit stop) was triggered. One of
+        ``"action_failed"``, ``"state_deviation"``,
+        ``"every_action_replan"``, ``"plan_exhausted"``,
+        ``"max_replans_exceeded (<cap>)"``,
+        ``"max_favourable_replans_exceeded (<cap>)"``, or
         ``"subgoal_achieved"`` (only emitted when a
         :class:`~langgoap.goals.MultiGoal` advances between sequential
         sub-goals).
+    ``replan_kind``
+        Structured :class:`~langgoap.types.ReplanKind` value (string) for the
+        most recent replan, or ``None`` before any replan has occurred.
+    ``replan_counts_by_kind``
+        Per-kind replan counters mapping :class:`~langgoap.types.ReplanKind`
+        string values to counts for the current (sub-)goal.  Reset to ``{}``
+        on sequential :class:`~langgoap.goals.MultiGoal` advance.
     ``status``
         Current execution status.
     ``blacklisted_actions``
@@ -476,7 +504,10 @@ class GoapState(TypedDict, total=False):
     current_step: int
     execution_history: Sequence[ActionResult]
     replan_count: int
+    failure_replan_count: int
     replan_reason: str | None
+    replan_kind: str | None
+    replan_counts_by_kind: dict[str, int]
     status: str
     blacklisted_actions: list[str]
     action_failure_counts: dict[str, int]
@@ -581,7 +612,10 @@ class GoapStateChannels(TypedDict, total=False):
     current_step: int
     execution_history: Annotated[list[dict[str, Any]], _history_channel]
     replan_count: int
+    failure_replan_count: int
     replan_reason: str | None
+    replan_kind: str | None
+    replan_counts_by_kind: dict[str, int]
     status: str
     blacklisted_actions: list[str]
     action_failure_counts: dict[str, int]
