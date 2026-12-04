@@ -29,6 +29,7 @@ from langgoap.graph.builder import GoapGraph
 from langgoap.planner.utility import NirvanaGoal, UtilityStrategy, is_nirvana
 from langgoap.state import PlanningState
 from langgoap.types import ReplanStrategy
+from tests.parity import Driver
 
 # ---------------------------------------------------------------------------
 # Strategy in isolation
@@ -215,7 +216,7 @@ def _two_action_no_goal_actions() -> list[ActionSpec]:
 
 
 class TestUtilityLoop:
-    def test_nirvana_goal_runs_until_no_applicable_action(self) -> None:
+    def test_nirvana_goal_runs_until_no_applicable_action(self, driver: Driver) -> None:
         """Two actions, no concrete goal: both fire, then no applicable
         action remains → ``no_plan`` (the loop's natural way of saying
         STUCK without error)."""
@@ -224,7 +225,8 @@ class TestUtilityLoop:
             strategy=UtilityStrategy(),
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=NirvanaGoal(
                 policy=GoalPolicy(replan_strategy=ReplanStrategy.EVERY_ACTION)
             ),
@@ -238,7 +240,7 @@ class TestUtilityLoop:
         assert result["world_state"]["frog_name"] == "Kermit"
         assert result["world_state"]["person_name"] == "Kermit"
 
-    def test_completes_with_satisfiable_goal(self) -> None:
+    def test_completes_with_satisfiable_goal(self, driver: Driver) -> None:
         """Mirrors Embabel ``completes with single explicit
         satisfiable goal``: the utility planner picks the
         right action and the observer detects goal satisfaction."""
@@ -247,7 +249,8 @@ class TestUtilityLoop:
             strategy=UtilityStrategy(),
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(
                 conditions={"person_made": True},
                 policy=GoalPolicy(replan_strategy=ReplanStrategy.EVERY_ACTION),
@@ -319,7 +322,7 @@ class TestPersonalShopperStory:
             ),
         ]
 
-    def test_baseline_picks_high_utility_per_dollar(self) -> None:
+    def test_baseline_picks_high_utility_per_dollar(self, driver: Driver) -> None:
         """Without a sale, milk (10/4=2.5 net=6) wins over bread
         (8/3=2.67 net=5).  Net values: milk=10−4=6, bread=8−3=5,
         sale=0.5 (no precondition met → excluded)."""
@@ -327,7 +330,8 @@ class TestPersonalShopperStory:
             self._shopper_actions(),
             strategy=UtilityStrategy(),
         )
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(
                 conditions={"milk": True, "bread": True},
                 policy=GoalPolicy(replan_strategy=ReplanStrategy.EVERY_ACTION),
@@ -339,7 +343,7 @@ class TestPersonalShopperStory:
         # Higher net value first.
         assert executed == ["buy_milk", "buy_bread"]
 
-    def test_sale_disrupts_priority(self) -> None:
+    def test_sale_disrupts_priority(self, driver: Driver) -> None:
         """When a sale is on, the agent reaches for the sale item first
         even though it's pricier — net value 50−7=43 dwarfs milk (6)
         and bread (5)."""
@@ -347,7 +351,8 @@ class TestPersonalShopperStory:
             self._shopper_actions(),
             strategy=UtilityStrategy(),
         )
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=NirvanaGoal(
                 policy=GoalPolicy(replan_strategy=ReplanStrategy.EVERY_ACTION)
             ),

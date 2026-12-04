@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from langgoap import ActionSpec, GoalPolicy, GoalSpec, GoapGraph, ReplanStrategy
+from tests.parity import Driver
 
 # ---------------------------------------------------------------------------
 # Shared execute functions
@@ -118,11 +119,13 @@ _BASE_WS: dict[str, Any] = {
 class TestSupplyChainHappyPath:
     """Planner discovers the cheapest vendor + shipping combination."""
 
-    def test_prefers_preferred_vendor_and_standard_shipping(self) -> None:
+    def test_prefers_preferred_vendor_and_standard_shipping(
+        self, driver: Driver
+    ) -> None:
         """Cheapest path: preferred vendor(1) + negotiate(1) + PO(1) +
         standard(1) + confirm(1) = total cost 5."""
-        result = GoapGraph(actions=_supply_chain_actions()).invoke(
-            goal=_GOAL, world_state=_BASE_WS
+        result = driver.invoke(
+            GoapGraph(actions=_supply_chain_actions()), goal=_GOAL, world_state=_BASE_WS
         )
 
         assert result["status"] == "goal_achieved"
@@ -138,10 +141,10 @@ class TestSupplyChainHappyPath:
         assert "search_alternate_vendors" not in successful
         assert "arrange_express_shipping" not in successful
 
-    def test_vendor_name_flows_through_world_state(self) -> None:
+    def test_vendor_name_flows_through_world_state(self, driver: Driver) -> None:
         """Rich data (vendor name) propagates through the execution chain."""
-        result = GoapGraph(actions=_supply_chain_actions()).invoke(
-            goal=_GOAL, world_state=_BASE_WS
+        result = driver.invoke(
+            GoapGraph(actions=_supply_chain_actions()), goal=_GOAL, world_state=_BASE_WS
         )
         assert result["world_state"]["vendor_name"] == "Acme Supplies"
 
@@ -149,9 +152,10 @@ class TestSupplyChainHappyPath:
 class TestSupplyChainDisruptions:
     """Planner recovers from vendor and shipping failures."""
 
-    def test_preferred_vendor_out_of_stock_uses_alternate(self) -> None:
+    def test_preferred_vendor_out_of_stock_uses_alternate(self, driver: Driver) -> None:
         """Preferred vendor fails → planner replans through alternate."""
-        result = GoapGraph(actions=_supply_chain_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_supply_chain_actions()),
             goal=_GOAL,
             world_state={**_BASE_WS, "preferred_out_of_stock": True},
         )
@@ -163,9 +167,10 @@ class TestSupplyChainDisruptions:
         successful = [h.action_name for h in result["execution_history"] if h.success]
         assert "search_alternate_vendors" in successful
 
-    def test_standard_shipping_late_uses_express(self) -> None:
+    def test_standard_shipping_late_uses_express(self, driver: Driver) -> None:
         """Standard shipping fails → planner replans through express."""
-        result = GoapGraph(actions=_supply_chain_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_supply_chain_actions()),
             goal=_GOAL,
             world_state={**_BASE_WS, "standard_shipping_late": True},
         )
@@ -174,9 +179,10 @@ class TestSupplyChainDisruptions:
         assert result["replan_count"] >= 1
         assert result["world_state"]["shipping_method"] == "express"
 
-    def test_both_vendor_and_shipping_disrupted(self) -> None:
+    def test_both_vendor_and_shipping_disrupted(self, driver: Driver) -> None:
         """Vendor out of stock + standard shipping late → alternate + express."""
-        result = GoapGraph(actions=_supply_chain_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_supply_chain_actions()),
             goal=_GOAL,
             world_state={
                 **_BASE_WS,
@@ -190,9 +196,10 @@ class TestSupplyChainDisruptions:
         assert result["world_state"]["vendor_name"] == "Global Parts Co"
         assert result["world_state"]["shipping_method"] == "express"
 
-    def test_failure_details_in_execution_history(self) -> None:
+    def test_failure_details_in_execution_history(self, driver: Driver) -> None:
         """Failed actions appear in execution history with error messages."""
-        result = GoapGraph(actions=_supply_chain_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_supply_chain_actions()),
             goal=_GOAL,
             world_state={**_BASE_WS, "preferred_out_of_stock": True},
         )

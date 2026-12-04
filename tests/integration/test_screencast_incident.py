@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from langgoap import ActionSpec, GoalPolicy, GoalSpec, GoapGraph, ReplanStrategy
+from tests.parity import Driver
 
 # ---------------------------------------------------------------------------
 # Shared execute functions
@@ -121,10 +122,10 @@ _BASE_WS: dict[str, Any] = {
 class TestIncidentHappyPath:
     """Planner picks the cheapest recovery strategy when nothing fails."""
 
-    def test_prefers_restart_as_cheapest(self) -> None:
+    def test_prefers_restart_as_cheapest(self, driver: Driver) -> None:
         """Restart (cost=1) + notify (cost=1) = total 2, cheapest path."""
-        result = GoapGraph(actions=_incident_actions()).invoke(
-            goal=_GOAL, world_state=_BASE_WS
+        result = driver.invoke(
+            GoapGraph(actions=_incident_actions()), goal=_GOAL, world_state=_BASE_WS
         )
 
         assert result["status"] == "goal_achieved"
@@ -138,10 +139,10 @@ class TestIncidentHappyPath:
         assert "rollback_deployment" not in successful
         assert "failover_to_backup" not in successful
 
-    def test_recovery_method_in_world_state(self) -> None:
+    def test_recovery_method_in_world_state(self, driver: Driver) -> None:
         """The recovery method used is recorded in world state."""
-        result = GoapGraph(actions=_incident_actions()).invoke(
-            goal=_GOAL, world_state=_BASE_WS
+        result = driver.invoke(
+            GoapGraph(actions=_incident_actions()), goal=_GOAL, world_state=_BASE_WS
         )
         assert result["world_state"]["recovery_method"] == "restart"
 
@@ -149,9 +150,10 @@ class TestIncidentHappyPath:
 class TestIncidentEscalation:
     """Planner escalates through recovery strategies as cheaper ones fail."""
 
-    def test_restart_fails_escalates_to_rollback(self) -> None:
+    def test_restart_fails_escalates_to_rollback(self, driver: Driver) -> None:
         """Restart fails → planner escalates to rollback (next cheapest)."""
-        result = GoapGraph(actions=_incident_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_incident_actions()),
             goal=_GOAL,
             world_state={**_BASE_WS, "restart_ineffective": True},
         )
@@ -165,9 +167,10 @@ class TestIncidentEscalation:
         # Rollback or scale (both cost=2) should be used
         assert "rollback_deployment" in successful or "scale_horizontally" in successful
 
-    def test_restart_and_rollback_fail_uses_hotfix_path(self) -> None:
+    def test_restart_and_rollback_fail_uses_hotfix_path(self, driver: Driver) -> None:
         """Restart + rollback fail → planner routes through analyze → hotfix."""
-        result = GoapGraph(actions=_incident_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_incident_actions()),
             goal=_GOAL,
             world_state={
                 **_BASE_WS,
@@ -187,9 +190,10 @@ class TestIncidentEscalation:
             or "failover_to_backup" in successful
         )
 
-    def test_multiple_failures_still_reaches_goal(self) -> None:
+    def test_multiple_failures_still_reaches_goal(self, driver: Driver) -> None:
         """Restart + rollback + scaling fail → analyze → hotfix or failover."""
-        result = GoapGraph(actions=_incident_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_incident_actions()),
             goal=_GOAL,
             world_state={
                 **_BASE_WS,
@@ -208,9 +212,10 @@ class TestIncidentEscalation:
             "analyze_error_logs" in successful and "apply_hotfix" in successful
         ) or "failover_to_backup" in successful
 
-    def test_failure_details_tracked(self) -> None:
+    def test_failure_details_tracked(self, driver: Driver) -> None:
         """Failed recovery attempts appear in execution history."""
-        result = GoapGraph(actions=_incident_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_incident_actions()),
             goal=_GOAL,
             world_state={**_BASE_WS, "restart_ineffective": True},
         )
@@ -222,9 +227,10 @@ class TestIncidentEscalation:
             for f in failures
         )
 
-    def test_blacklisted_actions_reflect_failures(self) -> None:
+    def test_blacklisted_actions_reflect_failures(self, driver: Driver) -> None:
         """Failed actions are blacklisted so the planner skips them on replan."""
-        result = GoapGraph(actions=_incident_actions()).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=_incident_actions()),
             goal=_GOAL,
             world_state={**_BASE_WS, "restart_ineffective": True},
         )

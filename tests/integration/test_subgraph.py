@@ -15,6 +15,7 @@ from typing_extensions import TypedDict
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.integrations import GoapSubgraph, add_goap_subgraph
+from tests.parity import Driver
 
 
 def _actions() -> list[ActionSpec]:
@@ -44,32 +45,34 @@ class ParentState(TypedDict, total=False):
 
 
 class TestGoapSubgraphCompile:
-    def test_compile_returns_runnable_graph(self) -> None:
+    def test_compile_returns_runnable_graph(self, driver: Driver) -> None:
         sub = GoapSubgraph(
             actions=_actions(),
             goal=GoalSpec(conditions={"done": True}),
         )
         compiled = sub.compile()
         # It should accept the two-key contract
-        result = compiled.invoke(
+        result = driver.invoke_compiled(
+            compiled,
             {
                 "world_state": {},
                 "goal": GoalSpec(conditions={"done": True}),
-            }
+            },
         )
         assert result.get("status") == "goal_achieved"
 
-    def test_subgraph_internal_keys_do_not_leak(self) -> None:
+    def test_subgraph_internal_keys_do_not_leak(self, driver: Driver) -> None:
         sub = GoapSubgraph(
             actions=_actions(),
             goal=GoalSpec(conditions={"done": True}),
         )
         compiled = sub.compile()
-        result = compiled.invoke(
+        result = driver.invoke_compiled(
+            compiled,
             {
                 "world_state": {},
                 "goal": GoalSpec(conditions={"done": True}),
-            }
+            },
         )
         # The internal plan and current_step are still observable via the
         # compiled graph (GoapState schema), but when used inside a parent
@@ -79,7 +82,7 @@ class TestGoapSubgraphCompile:
 
 
 class TestAddGoapSubgraph:
-    def test_embeds_goap_subgraph_into_parent_graph(self) -> None:
+    def test_embeds_goap_subgraph_into_parent_graph(self, driver: Driver) -> None:
         parent_builder: StateGraph = StateGraph(ParentState)
 
         def entry(state: ParentState) -> dict[str, Any]:
@@ -104,14 +107,14 @@ class TestAddGoapSubgraph:
         parent_builder.add_edge("finish", END)
 
         compiled = parent_builder.compile()
-        result = compiled.invoke({"user_id": "u1"})
+        result = driver.invoke_compiled(compiled, {"user_id": "u1"})
 
         assert result["final_message"] == "goal achieved for u1"
         # Parent state should contain the sub-graph's result key.
         assert "plan_result" in result
         assert result["plan_result"].get("status") == "goal_achieved"
 
-    def test_parent_state_keys_preserved(self) -> None:
+    def test_parent_state_keys_preserved(self, driver: Driver) -> None:
         parent_builder: StateGraph = StateGraph(ParentState)
 
         def entry(state: ParentState) -> dict[str, Any]:
@@ -129,7 +132,7 @@ class TestAddGoapSubgraph:
         parent_builder.add_edge("goap_planner", END)
 
         compiled = parent_builder.compile()
-        result = compiled.invoke({"user_id": "u42"})
+        result = driver.invoke_compiled(compiled, {"user_id": "u42"})
         # user_id from the parent state should survive.
         assert result["user_id"] == "u42"
 
@@ -190,14 +193,15 @@ class TestSubgraphQuickstart:
     is exercised end-to-end on every CI run.
     """
 
-    def test_standalone_subgraph_runs_three_action_chain(self) -> None:
+    def test_standalone_subgraph_runs_three_action_chain(self, driver: Driver) -> None:
         sub = GoapSubgraph(actions=_quickstart_actions(), goal=_QUICKSTART_GOAL)
         compiled = sub.compile()
-        result = compiled.invoke(
+        result = driver.invoke_compiled(
+            compiled,
             {
                 "world_state": {"topic": "GOAP"},
                 "goal": _QUICKSTART_GOAL,
-            }
+            },
         )
 
         assert result["status"] == "goal_achieved"
@@ -208,7 +212,9 @@ class TestSubgraphQuickstart:
         assert ws["brief"] == "Brief on GOAP"
         assert ws["draft"] == "Article from: Brief on GOAP"
 
-    def test_embed_in_parent_stategraph_keeps_internals_sealed(self) -> None:
+    def test_embed_in_parent_stategraph_keeps_internals_sealed(
+        self, driver: Driver
+    ) -> None:
         class QuickstartParentState(TypedDict, total=False):
             user_id: str
             world_state: dict[str, Any]
@@ -243,7 +249,7 @@ class TestSubgraphQuickstart:
         parent_builder.add_edge("finish", END)
 
         compiled = parent_builder.compile()
-        result = compiled.invoke({"user_id": "u42"})
+        result = driver.invoke_compiled(compiled, {"user_id": "u42"})
 
         # Parent narrative threaded through the subgraph.
         assert result["final_message"].startswith("hi u42 - published at https://blog/")
@@ -262,7 +268,7 @@ class TestSubgraphQuickstart:
         assert "execution_history" in result["plan_result"]
         assert result["plan_result"]["status"] == "goal_achieved"
 
-    def test_custom_input_output_keys(self) -> None:
+    def test_custom_input_output_keys(self, driver: Driver) -> None:
         class CustomKeyState(TypedDict, total=False):
             biz_input: dict[str, Any]
             biz_output: dict[str, Any]
@@ -285,7 +291,7 @@ class TestSubgraphQuickstart:
         parent_builder.add_edge("goap", END)
 
         compiled = parent_builder.compile()
-        result = compiled.invoke({})
+        result = driver.invoke_compiled(compiled, {})
 
         assert "biz_output" in result
         assert result["biz_output"]["status"] == "goal_achieved"

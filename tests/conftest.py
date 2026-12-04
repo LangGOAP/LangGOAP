@@ -68,3 +68,16 @@ def make_plan(*actions: ActionSpec) -> Plan:
         expected_states=tuple(states),
         total_cost=sum(a.get_cost() for a in actions),
     )
+
+
+@pytest.fixture(params=["sync", "async"])
+def driver(request: pytest.FixtureRequest) -> Any:
+    """Run the test body once with the sync and once with the async driver (#134).
+
+    See :mod:`tests.parity`: ``driver.invoke(graph, goal, world)`` and
+    ``driver.run(graph, steps)`` dispatch to ``invoke`` / ``ainvoke`` and the
+    thread API's sync or async methods.
+    """
+    from tests.parity import Driver
+
+    return Driver(request.param)

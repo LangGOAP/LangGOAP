@@ -36,6 +36,7 @@ from langgoap import CSPStatus, GoapGraph
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.score import HardSoftScore
 from langgoap.state import PlanningState
+from tests.parity import Driver
 
 pytest.importorskip(
     "ortools", reason="project job scheduling tutorial exercises CP-SAT"
@@ -139,10 +140,11 @@ class TestProjectJobSchedulingPrimary:
         assert plan_obj.score.hard == 0.0
         assert plan_obj.score.soft == -PRIMARY_DURATION_HOURS
 
-    def test_graph_invocation_executes_plan(self) -> None:
+    def test_graph_invocation_executes_plan(self, driver: Driver) -> None:
         """End-to-end GoapGraph.invoke() reaches goal_achieved."""
         actions = project_job_scheduling_actions()
-        result = GoapGraph(actions=actions).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=actions),
             goal=project_job_scheduling_goal(),
             world_state=project_job_scheduling_start(),
         )

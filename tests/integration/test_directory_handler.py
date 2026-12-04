@@ -21,18 +21,20 @@ from tutorial_examples.directory_handler import (
 )
 
 from langgoap import GoalSpec, GoapGraph
+from tests.parity import Driver
 
 
 class TestDirectoryHandler:
     """Directory Handler: minimal GOAP loop with real filesystem actions."""
 
-    def test_full_pipeline_creates_workspace_and_token(self) -> None:
+    def test_full_pipeline_creates_workspace_and_token(self, driver: Driver) -> None:
         """Planner discovers create_workspace → create_token path."""
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp) / "goap_workspace"
             actions = directory_handler_actions(workspace)
 
-            result = GoapGraph(actions=actions).invoke(
+            result = driver.invoke(
+                GoapGraph(actions=actions),
                 goal=GoalSpec(
                     conditions={"workspace_exists": True, "token_exists": True}
                 ),
@@ -56,14 +58,17 @@ class TestDirectoryHandler:
             ]
             assert successful == ["create_workspace", "create_token"]
 
-    def test_workspace_already_exists_skips_create_workspace(self) -> None:
+    def test_workspace_already_exists_skips_create_workspace(
+        self, driver: Driver
+    ) -> None:
         """When the workspace exists, only create_token is needed."""
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp) / "goap_workspace"
             workspace.mkdir()  # pre-create the workspace
             actions = directory_handler_actions(workspace)
 
-            result = GoapGraph(actions=actions).invoke(
+            result = driver.invoke(
+                GoapGraph(actions=actions),
                 goal=GoalSpec(
                     conditions={"workspace_exists": True, "token_exists": True}
                 ),
@@ -78,7 +83,7 @@ class TestDirectoryHandler:
             ]
             assert successful == ["create_token"]
 
-    def test_goal_already_satisfied_executes_nothing(self) -> None:
+    def test_goal_already_satisfied_executes_nothing(self, driver: Driver) -> None:
         """Fully satisfied goal returns immediately with an empty plan."""
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp) / "goap_workspace"
@@ -86,7 +91,8 @@ class TestDirectoryHandler:
             (workspace / ".token").touch()
             actions = directory_handler_actions(workspace)
 
-            result = GoapGraph(actions=actions).invoke(
+            result = driver.invoke(
+                GoapGraph(actions=actions),
                 goal=GoalSpec(
                     conditions={"workspace_exists": True, "token_exists": True}
                 ),
@@ -99,13 +105,14 @@ class TestDirectoryHandler:
             ]
             assert successful == []
 
-    def test_partial_goal_workspace_only(self) -> None:
+    def test_partial_goal_workspace_only(self, driver: Driver) -> None:
         """Partial goal: plan stops after the workspace is created."""
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp) / "goap_workspace"
             actions = directory_handler_actions(workspace)
 
-            result = GoapGraph(actions=actions).invoke(
+            result = driver.invoke(
+                GoapGraph(actions=actions),
                 goal=GoalSpec(conditions={"workspace_exists": True}),
                 world_state=initial_world_state(workspace),
             )

@@ -88,6 +88,29 @@ and trivially-passing tests are not acceptable. Each featured
 notebook in `examples/tutorials/` maps 1:1 to an integration test
 under `tests/integration/`.
 
+### Run every scenario under both drivers
+
+`invoke` and `ainvoke` (and the thread API's `start` / `notify` /
+`resume` against `astart` / `anotify` / `aresume`) have separate code
+paths that have drifted before. A new test that runs a graph should run
+it both ways:
+
+- Take the `driver` fixture (from `tests/conftest.py`) and call
+  `driver.invoke(graph, goal, world_state)`,
+  `driver.invoke_compiled(compiled, state)` or
+  `driver.run(graph, steps)`, which runs a list of `Start`, `Notify`,
+  `Resume` and `Do` steps from `tests/parity.py`. The test runs once
+  per driver.
+- When the point is that the two drivers agree, use
+  `tests.parity.assert_drivers_agree`. It compares status, history,
+  world state, plan, replan count, blacklist, what each thread waits
+  for and the sequence of tracer events. Add runtime features to the
+  matrix in `tests/integration/test_driver_parity_matrix.py`.
+
+Run a single driver only when the behaviour itself is sync-only or
+async-only, such as an async-only guard refused under `invoke`, and
+say why in the test.
+
 ## Commit and PR title conventions
 
 LangGOAP uses [conventional commits](https://www.conventionalcommits.org/).
