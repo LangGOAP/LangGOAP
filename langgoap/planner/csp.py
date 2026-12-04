@@ -40,11 +40,24 @@ logger = logging.getLogger(__name__)
 
 
 class CSPStatus(str, enum.Enum):
-    """Status of a CSP solve attempt."""
+    """Status of a CSP solve attempt.
+
+    ``INFEASIBLE`` means either a single evaluated plan violates a hard
+    constraint (``validate_plan`` / ``schedule_plan``) or the pipeline
+    exhausted its candidate enumeration without hitting ``max_alternatives``
+    and found no feasible plan.
+
+    ``NO_FEASIBLE_CANDIDATE`` means the pipeline evaluated ``plans_evaluated``
+    candidates (the primary plan plus ``max_alternatives`` enumerated
+    alternatives), none satisfied the hard constraints, and enumeration
+    stopped because it hit ``max_alternatives`` while unexplored branches
+    remained — so a feasible plan may still exist outside the explored set.
+    """
 
     OPTIMAL = "optimal"
     FEASIBLE = "feasible"
     INFEASIBLE = "infeasible"
+    NO_FEASIBLE_CANDIDATE = "no_feasible_candidate"
     ERROR = "error"
     SKIPPED = "skipped"
 
@@ -152,6 +165,11 @@ class CSPMetadata:
         makespan: Total schedule duration (max end time), or ``None``
             if no scheduling was performed.
         plans_evaluated: Number of candidate plans evaluated.
+        candidates_truncated: ``True`` when alternative enumeration stopped
+            at ``max_alternatives`` while unexplored candidates remained.
+            When ``True``, neither optimality nor infeasibility is proven
+            across the full action catalog — only over the ``plans_evaluated``
+            candidates examined.
         scale_factor: Integer scaling factor used for CP-SAT (float → int).
         explanation: Explanation of why the plan is infeasible, or ``None``
             when the plan is feasible or when no explanation has been
@@ -167,6 +185,7 @@ class CSPMetadata:
     schedule: tuple[ScheduleEntry, ...] = ()
     makespan: timedelta | None = None
     plans_evaluated: int = 0
+    candidates_truncated: bool = False
     scale_factor: int = 1000
     explanation: Any = None
 
@@ -197,6 +216,7 @@ class CSPMetadata:
                 self.makespan.total_seconds() if self.makespan is not None else None
             ),
             "plans_evaluated": self.plans_evaluated,
+            "candidates_truncated": self.candidates_truncated,
             "scale_factor": self.scale_factor,
             "explanation": explanation,
         }
@@ -227,6 +247,7 @@ class CSPMetadata:
                 timedelta(seconds=float(makespan)) if makespan is not None else None
             ),
             plans_evaluated=int(data.get("plans_evaluated", 0)),
+            candidates_truncated=bool(data.get("candidates_truncated", False)),
             scale_factor=int(data.get("scale_factor", 1000)),
             explanation=explanation,
         )
@@ -245,6 +266,8 @@ class CSPMetadata:
             parts.append(f"makespan={self.makespan}")
         if self.plans_evaluated > 0:
             parts.append(f"plans_evaluated={self.plans_evaluated}")
+        if self.candidates_truncated:
+            parts.append("candidates_truncated=True")
         return f"CSPMetadata({', '.join(parts)})"
 
 
@@ -1027,7 +1050,10 @@ def _collect_feasible_plans(
     feasible: list[tuple["Plan", CSPMetadata]] = []
     for p in plans:
         meta = validate_plan(p, goal, scale=scale)
-        if meta.status != CSPStatus.INFEASIBLE:
+        if meta.status not in (
+            CSPStatus.INFEASIBLE,
+            CSPStatus.NO_FEASIBLE_CANDIDATE,
+        ):
             feasible.append((p, meta))
     return feasible
 

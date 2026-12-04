@@ -134,17 +134,31 @@ def _infeasible_no_plan_dict(plan: Plan, goal: GoalSpec) -> dict[str, Any]:
     """Build the ``no_plan_explanation`` payload for a rejected infeasible plan.
 
     Shaped like :meth:`~langgoap.planner.explain.NoPlanExplanation.to_dict`
-    (so ``NoPlanExplanation.from_dict`` still works) plus two extra keys:
-    ``infeasible_plan`` (the action names of the rejected plan) and
-    ``resource_shortfalls`` (one dict per violated hard constraint).
+    (so ``NoPlanExplanation.from_dict`` still works) plus extra keys:
+    ``infeasible_plan`` (the action names of the rejected plan),
+    ``resource_shortfalls`` (one dict per violated hard constraint),
+    ``csp_status``, ``plans_evaluated``, and ``candidates_truncated``.
     """
     csp = plan.metadata.csp
     shortfalls: list[dict[str, Any]] = []
-    suggestion = (
-        "The best plan found violates the goal's hard constraints (CSP status "
-        "infeasible). Relax a constraint, add cheaper actions, or set "
-        "GoalPolicy(on_infeasible='execute') to run it anyway."
+    truncated = csp is not None and (
+        csp.status == CSPStatus.NO_FEASIBLE_CANDIDATE or csp.candidates_truncated
     )
+    evaluated = csp.plans_evaluated if csp is not None else 1
+    if truncated:
+        noun = "candidate" if evaluated == 1 else "candidates"
+        suggestion = (
+            f"No plan among the {evaluated} {noun} explored fits the goal's "
+            "hard constraints. Raise max_alternatives (e.g. via "
+            "TwoPhasePipelineStrategy(max_alternatives=...)) or set "
+            "GoalPolicy(on_infeasible='execute') to run the primary plan anyway."
+        )
+    else:
+        suggestion = (
+            "The best plan found violates the goal's hard constraints (CSP status "
+            "infeasible). Relax a constraint, add cheaper actions, or set "
+            "GoalPolicy(on_infeasible='execute') to run it anyway."
+        )
     explanation = csp.explanation if csp is not None else None
     if explanation is not None:
         shortfalls = [
@@ -159,13 +173,18 @@ def _infeasible_no_plan_dict(plan: Plan, goal: GoalSpec) -> dict[str, Any]:
         ]
         if explanation.suggestion:
             suggestion = explanation.suggestion
-    return {
+    payload: dict[str, Any] = {
         "unreachable_conditions": [],
         "missing_preconditions": [],
         "suggestion": suggestion,
         "infeasible_plan": list(plan.action_names),
         "resource_shortfalls": shortfalls,
     }
+    if csp is not None:
+        payload["csp_status"] = csp.status.value
+        payload["plans_evaluated"] = csp.plans_evaluated
+        payload["candidates_truncated"] = csp.candidates_truncated
+    return payload
 
 
 # Per-task overrides consulted by the planning core.  ``acall`` sets them
@@ -416,14 +435,23 @@ class GoapPlanner:
         csp = result.metadata.csp
         if (
             csp is not None
-            and csp.status == CSPStatus.INFEASIBLE
+            and csp.status in (CSPStatus.INFEASIBLE, CSPStatus.NO_FEASIBLE_CANDIDATE)
             and goal.policy.on_infeasible == "fail"
         ):
-            logger.warning(
-                "Rejecting plan %s: it violates a hard constraint "
-                "(CSP infeasible) and GoalPolicy.on_infeasible='fail'",
-                result.action_names,
-            )
+            if csp.status == CSPStatus.NO_FEASIBLE_CANDIDATE:
+                logger.warning(
+                    "Rejecting plan %s: no feasible plan among %d candidates "
+                    "explored (CSP status %s) and GoalPolicy.on_infeasible='fail'",
+                    result.action_names,
+                    csp.plans_evaluated,
+                    csp.status.value,
+                )
+            else:
+                logger.warning(
+                    "Rejecting plan %s: it violates a hard constraint "
+                    "(CSP infeasible) and GoalPolicy.on_infeasible='fail'",
+                    result.action_names,
+                )
             return None, _infeasible_no_plan_dict(result, goal)
         return result, None
 

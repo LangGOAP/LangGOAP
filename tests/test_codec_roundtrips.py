@@ -146,6 +146,7 @@ class TestPlanMetadata:
             ),
             makespan=timedelta(minutes=5),
             plans_evaluated=4,
+            candidates_truncated=True,
             scale_factor=100,
             explanation=InfeasibilityExplanation(
                 conflicting_constraints=(ConstraintSpec(key="cost_usd", max=10.0),),
@@ -168,6 +169,7 @@ class TestPlanMetadata:
         assert restored.schedule == csp.schedule
         assert restored.makespan == timedelta(minutes=5)
         assert restored.plans_evaluated == 4
+        assert restored.candidates_truncated is True
         assert restored.scale_factor == 100
         assert restored.explanation == csp.explanation
 

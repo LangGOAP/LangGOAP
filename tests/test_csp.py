@@ -40,6 +40,7 @@ class TestCSPStatus:
         assert CSPStatus.OPTIMAL == "optimal"
         assert CSPStatus.FEASIBLE == "feasible"
         assert CSPStatus.INFEASIBLE == "infeasible"
+        assert CSPStatus.NO_FEASIBLE_CANDIDATE == "no_feasible_candidate"
         assert CSPStatus.ERROR == "error"
         assert CSPStatus.SKIPPED == "skipped"
 

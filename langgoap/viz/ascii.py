@@ -84,9 +84,19 @@ def _format_shortfall(sf: ResourceShortfall) -> str | None:
     return None
 
 
-def _render_infeasibility_block(explanation: InfeasibilityExplanation) -> list[str]:
+def _render_infeasibility_block(
+    explanation: InfeasibilityExplanation,
+    *,
+    csp: CSPMetadata | None = None,
+) -> list[str]:
     """Emit the infeasibility-explanation section."""
-    out = ["", "Infeasibility Explanation:"]
+    from langgoap.planner.csp import CSPStatus
+
+    if csp is not None and csp.status == CSPStatus.NO_FEASIBLE_CANDIDATE:
+        header = f"Candidate Exhaustion ({csp.plans_evaluated} explored):"
+    else:
+        header = "Infeasibility Explanation:"
+    out = ["", header]
     if explanation.conflicting_constraints:
         out.append("  Conflicting constraints:")
         for c in explanation.conflicting_constraints:
@@ -148,7 +158,7 @@ def render_ascii(
         lines.extend(_render_resources_block(csp))
 
     if csp is not None and csp.explanation is not None:
-        lines.extend(_render_infeasibility_block(csp.explanation))
+        lines.extend(_render_infeasibility_block(csp.explanation, csp=csp))
 
     return "\n".join(lines) + "\n"
 

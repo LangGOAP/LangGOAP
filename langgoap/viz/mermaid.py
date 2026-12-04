@@ -97,7 +97,7 @@ def render_mermaid(
         lines.extend(_emit_resource_summary(csp))
 
     if csp is not None and csp.explanation is not None and node_ids:
-        lines.extend(_emit_infeasibility_note(csp.explanation, node_ids[0]))
+        lines.extend(_emit_infeasibility_note(csp, csp.explanation, node_ids[0]))
 
     return "\n".join(lines) + "\n"
 
@@ -185,10 +185,16 @@ def _emit_resource_summary(csp: CSPMetadata) -> list[str]:
 
 
 def _emit_infeasibility_note(
-    explanation: InfeasibilityExplanation, anchor_id: str
+    csp: CSPMetadata, explanation: InfeasibilityExplanation, anchor_id: str
 ) -> list[str]:
     """Emit a Mermaid note anchored to the first action describing infeasibility."""
-    note_lines = ["INFEASIBLE PLAN"]
+    from langgoap.planner.csp import CSPStatus
+
+    if csp.status == CSPStatus.NO_FEASIBLE_CANDIDATE:
+        header = f"NO FEASIBLE CANDIDATE ({csp.plans_evaluated} explored)"
+    else:
+        header = "INFEASIBLE PLAN"
+    note_lines = [header]
     for sf in explanation.resource_shortfalls:
         if sf.available_max is not None:
             note_lines.append(

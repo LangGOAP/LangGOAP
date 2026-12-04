@@ -156,4 +156,23 @@ class TestCloudBalancingInfeasible:
         )
         assert plan_obj is not None
         assert plan_obj.metadata.csp is not None
-        assert plan_obj.metadata.csp.status == CSPStatus.INFEASIBLE
+        # Default max_alternatives=8 explores 9 of the 16 placements, so the
+        # pipeline honestly reports candidate exhaustion rather than claiming
+        # global infeasibility (issue #126).
+        assert plan_obj.metadata.csp.status == CSPStatus.NO_FEASIBLE_CANDIDATE
+        assert plan_obj.metadata.csp.plans_evaluated == 9
+        assert plan_obj.metadata.csp.candidates_truncated is True
+
+        # Raising max_alternatives past the 15 alternatives exhausts the
+        # frontier and yields INFEASIBLE.
+        exhaustive = pipeline_plan(
+            PlanningState.from_dict(cloud_balancing_start()),
+            goal,
+            actions,
+            max_alternatives=20,
+        )
+        assert exhaustive is not None
+        assert exhaustive.metadata.csp is not None
+        assert exhaustive.metadata.csp.status == CSPStatus.INFEASIBLE
+        assert exhaustive.metadata.csp.plans_evaluated == 16
+        assert exhaustive.metadata.csp.candidates_truncated is False

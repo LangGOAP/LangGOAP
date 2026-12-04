@@ -143,12 +143,35 @@ plan against alternative plans and lets CP-SAT pick the best one, with
 total cost as a strict tie-breaker. Alternatives come from excluding
 actions of the A\* plan breadth-first, one swap away, then two, up to
 `max_alternatives` (8 by default), so that budget bounds how far the
-comparison reaches. Plan-quality `metrics` are arbitrary
-Python callables that CP-SAT cannot express; they re-score the chosen
-plan but do not drive selection. When the only plan is `INFEASIBLE` the
-run ends with `no_plan` and an explanation listing the plan and its
-per-resource shortfalls; `GoalPolicy(on_infeasible="execute")` runs it
-anyway and reports the status in `plan.metadata.csp`.
+comparison reaches.
+
+**What selection guarantees.** Because A\* ignores `ActionSpec.resources`,
+the two-phase pipeline guarantees feasibility and optimality *only over
+the `plans_evaluated` candidates it actually inspected* (the primary plan
+plus up to `max_alternatives` breadth-first alternatives). Whenever
+enumeration stops at `max_alternatives` while unexplored branches remain,
+`CSPMetadata.candidates_truncated` is `True`:
+
+- If a feasible candidate was found under preferences, it is optimal among
+  the `plans_evaluated` candidates compared, not necessarily across the
+  entire action catalog.
+- If none of the explored candidates satisfied the hard constraints and
+  enumeration was truncated at `max_alternatives`, the status is
+  `CSPStatus.NO_FEASIBLE_CANDIDATE` (not `CSPStatus.INFEASIBLE`) and
+  `no_plan_explanation` reports the count of candidates explored and
+  advises raising `max_alternatives` (for example via
+  `TwoPhasePipelineStrategy(max_alternatives=...)`), since a feasible plan
+  may still exist outside the explored set.
+- `CSPStatus.INFEASIBLE` is reported when the enumeration frontier itself
+  is exhausted (or when `validate_plan` rejects a single plan).
+
+Plan-quality `metrics` are arbitrary Python callables that CP-SAT cannot
+express; they re-score the chosen plan but do not drive selection. Both
+`CSPStatus.INFEASIBLE` and `CSPStatus.NO_FEASIBLE_CANDIDATE` end the run
+with `no_plan` by default (listing the primary plan, `plans_evaluated`,
+`candidates_truncated`, and per-resource shortfalls);
+`GoalPolicy(on_infeasible="execute")` runs the primary plan anyway and
+preserves the status in `plan.metadata.csp`.
 
 The CP-SAT layer supports:
 
