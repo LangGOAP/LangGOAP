@@ -103,6 +103,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that read a sibling's write in the same wave now sees the value from before
   the wave. Declare the key in both actions' effects, or add a precondition,
   so they run in separate waves.
+- Thread API (`GoapGraph.start` / `astart` / `waiting` / `awaiting`):
+  - `start()` / `astart()` on a `thread_id` that already has checkpoints now
+    raises `ValueError` instead of silently inheriting the prior run's plan,
+    history, and `replan_count`. Pass `fresh=True` to reset plan, status,
+    execution history, blacklists, failure counts, and `replan_count` for a
+    clean run on the same thread (#133).
+  - The internal `_known` paused-thread cache is now validated against the
+    checkpointer's latest `checkpoint_id`, bounded as an LRU cache (default
+    1024 threads), and evicted on terminal status, so sibling `GoapGraph`
+    instances sharing a checkpointer never serve stale interrupts and
+    long-lived servers do not leak entries (#133).
+
+  **Behaviour change.** Code that previously called `start()` / `astart()`
+  repeatedly on the same `thread_id` must pass `fresh=True` (or use `resume()`
+  / `notify()` to continue an existing thread).
 - `StoreExecutionHistory` now indexes the actions that actually failed
   (`ActionResult.success is False`) in its failure reverse-index instead of
   `ExecutionRecord.plan_actions` (which only holds successful actions) (#130).

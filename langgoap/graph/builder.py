@@ -7,9 +7,10 @@ and observer nodes wired together for the GOAP execution loop.
 from __future__ import annotations
 
 import inspect
+import logging
 import random
 import threading
-from collections import deque
+from collections import OrderedDict, deque
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -44,6 +45,7 @@ from langgoap.graph.nodes._execution import (
     _validate_history_state,
 )
 from langgoap.graph.state import (
+    _HISTORY_RESET_SENTINEL,
     GoapResult,
     GoapStateChannels,
     goal_to_state,
@@ -61,6 +63,13 @@ if TYPE_CHECKING:
     from langgoap.planner.strategy import PlanningStrategy
     from langgoap.stuck import StuckHandler
     from langgoap.termination import TerminationPolicy
+
+logger = logging.getLogger(__name__)
+
+# Maximum number of paused threads retained in ``GoapGraph._known``.
+# Evicted threads remain paused in the checkpointer and are still served
+# transparently by ``waiting()`` / ``notify()`` / ``resume()``.
+_DEFAULT_MAX_KNOWN_THREADS = 1024
 
 
 class GoapGraph:
@@ -269,7 +278,15 @@ class GoapGraph:
         self._by_name: dict[str, ActionSpec] = {
             action.name: action for action in actions
         }
-        self._known: dict[str, tuple[dict[str, Any] | None, GoapResult]] = {}
+        # Bounded LRU cache of paused threads keyed by thread_id ->
+        # (checkpoint_id, pending_interrupt, last_result).  Validated against
+        # the checkpointer's latest checkpoint_id so sibling GoapGraphs sharing
+        # a checkpointer never serve stale interrupts (#133); LRU-evicted
+        # paused threads remain served transparently from the checkpointer.
+        self._known: OrderedDict[
+            str, tuple[str | None, dict[str, Any] | None, GoapResult]
+        ] = OrderedDict()
+        self._max_known_threads: int = _DEFAULT_MAX_KNOWN_THREADS
         self._guards = guards
         self._resolvers = resolvers
         self._record_expansions = record_expansions
@@ -455,6 +472,55 @@ class GoapGraph:
                 return interrupt_payload(pending)
         return None
 
+    def _fresh_initial_state(
+        self,
+        goal: GoalSpec | MultiGoal | dict[str, Any],
+        world_state: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Initial state that resets every channel on an existing thread (#133)."""
+        return {
+            **self.initial_state(goal, world_state),
+            "plan": None,
+            "status": "",
+            "wall_clock_started_at": None,
+            "execution_history": [_HISTORY_RESET_SENTINEL],
+        }
+
+    def _checkpoint_id_sync(self, thread_id: str) -> str | None:
+        """Latest checkpoint id for *thread_id*, or ``None`` if no checkpoint exists."""
+        cp = self.compiled.checkpointer
+        if cp is not None and hasattr(cp, "get_tuple"):
+            tup = cp.get_tuple(self._thread_config(thread_id))
+            if tup is None:
+                return None
+            return tup.checkpoint.get("id")
+        snap = self.compiled.get_state(self._thread_config(thread_id))
+        return snap.config.get("configurable", {}).get("checkpoint_id")
+
+    async def _checkpoint_id_async(self, thread_id: str) -> str | None:
+        """Async :meth:`_checkpoint_id_sync`."""
+        cp = self.compiled.checkpointer
+        if cp is not None and hasattr(cp, "aget_tuple"):
+            tup = await cp.aget_tuple(self._thread_config(thread_id))
+            if tup is None:
+                return None
+            return tup.checkpoint.get("id")
+        snap = await self.compiled.aget_state(self._thread_config(thread_id))
+        return snap.config.get("configurable", {}).get("checkpoint_id")
+
+    def _get_known(
+        self, thread_id: str
+    ) -> tuple[str | None, dict[str, Any] | None, GoapResult] | None:
+        with self._lock:
+            entry = self._known.get(thread_id)
+            if entry is not None:
+                self._known.move_to_end(thread_id)
+            return entry
+
+    def _forget(self, thread_id: str) -> None:
+        with self._lock:
+            self._known.pop(thread_id, None)
+
     def waiting(self, thread_id: str) -> dict[str, Any] | None:
         """What the thread is paused on: its interrupt payload, or ``None``.
 
@@ -463,10 +529,22 @@ class GoapGraph:
         ``"goap_action_form"``.  An ``interrupt()`` an action raised itself is
         returned as is when it is a dict, else under ``"value"``.  ``None``
         means the thread is unknown, finished, or not paused on an interrupt.
+
+        Note:
+            Even on a ``_known`` cache hit, this validates the latest
+            ``checkpoint_id`` against the checkpointer (one metadata read, no
+            state deserialisation) so sibling :class:`GoapGraph` instances
+            sharing a checkpointer never serve stale interrupts.  Threads
+            evicted from the bounded cache are still served from the
+            checkpointer.
         """
-        known = self._known.get(thread_id)
+        known = self._get_known(thread_id)
         if known is not None:
-            return known[0]
+            cached_cp_id, pending, _ = known
+            current_cp_id = self._checkpoint_id_sync(thread_id)
+            if cached_cp_id is not None and current_cp_id == cached_cp_id:
+                return pending
+            self._forget(thread_id)
         return self._pending_interrupt(
             self.compiled.get_state(self._thread_config(thread_id))
         )
@@ -497,9 +575,13 @@ class GoapGraph:
 
     async def awaiting(self, thread_id: str) -> dict[str, Any] | None:
         """Async :meth:`waiting`, for checkpointers that are async-only."""
-        known = self._known.get(thread_id)
+        known = self._get_known(thread_id)
         if known is not None:
-            return known[0]
+            cached_cp_id, pending, _ = known
+            current_cp_id = await self._checkpoint_id_async(thread_id)
+            if cached_cp_id is not None and current_cp_id == cached_cp_id:
+                return pending
+            self._forget(thread_id)
         return self._pending_interrupt(
             await self.compiled.aget_state(self._thread_config(thread_id))
         )
@@ -528,6 +610,7 @@ class GoapGraph:
         *,
         thread_id: str,
         goal: GoalSpec | MultiGoal | Mapping[str, Any] | None = None,
+        fresh: bool = False,
     ) -> GoapResult | None:
         """Plan and run a thread until the goal, a wait, a question or a failure.
 
@@ -535,15 +618,34 @@ class GoapGraph:
             world_state: What no sensor can derive (see :meth:`initial_state`).
             thread_id: The thread to run; the checkpointer keeps its state.
             goal: Overrides the graph's default ``goal`` for this thread.
+            fresh: When ``False`` (default), calling :meth:`start` on a
+                ``thread_id`` that already has checkpoints raises
+                :class:`ValueError`.  Pass ``fresh=True`` to reset plan,
+                status, history, blacklists and ``replan_count`` and start a
+                clean run on the same thread (#133).
 
         Returns:
             The state where the run stopped, typed as for :meth:`invoke` (an
             ``"__interrupt__"`` entry is present when it paused), or ``None``
             when the call was made during another run and has been queued:
             ``on_stop`` receives the state then.
+
+        Raises:
+            ValueError: If *thread_id* already exists in the checkpointer and
+                ``fresh`` is ``False``.
         """
-        graph_input = self.initial_state(self._resolve_goal(goal), world_state)
-        return self._post(thread_id, "start", graph_input)
+        resolved_goal = self._resolve_goal(goal)
+        if not fresh and self._checkpoint_id_sync(thread_id) is not None:
+            raise ValueError(
+                f"Thread {thread_id!r} already exists; use resume() or notify() "
+                f"to continue it, or pass fresh=True to start a clean run."
+            )
+        graph_input = (
+            self._fresh_initial_state(resolved_goal, world_state)
+            if fresh
+            else self.initial_state(resolved_goal, world_state)
+        )
+        return self._post(thread_id, "start", (graph_input, fresh))
 
     def notify(self, thread_id: str, event: Any = None) -> GoapResult | None:
         """Something happened: a thread paused in a wait looks again.
@@ -581,25 +683,34 @@ class GoapGraph:
                 return None
             return self._mailbox.popleft()
 
-    def _remember(self, thread_id: str, state: GoapResult) -> None:
+    def _remember(
+        self,
+        thread_id: str,
+        state: GoapResult,
+        checkpoint_id: str | None = None,
+    ) -> None:
         """Keep what the thread is paused on and its state; forget a finished thread."""
         pending = state.interrupt
-        if pending is None:
-            self._known.pop(thread_id, None)
-        else:
-            self._known[thread_id] = (pending, state)
+        with self._lock:
+            if pending is None:
+                self._known.pop(thread_id, None)
+                return
+            self._known[thread_id] = (checkpoint_id, pending, state)
+            self._known.move_to_end(thread_id)
+            while len(self._known) > self._max_known_threads:
+                self._known.popitem(last=False)
 
     def _wait_to_look_at(
         self, thread_id: str, pending: dict[str, Any] | None
     ) -> tuple[ActionSpec, GoapResult] | None:
         """The wait action and the last state of a known thread paused in a wait."""
-        known = self._known.get(thread_id)
+        known = self._get_known(thread_id)
         if known is None or pending is None or pending.get("type") != WAIT_INTERRUPT:
             return None
         action = self._by_name.get(str(pending.get("action")))
         if action is None or not action.is_wait:
             return None
-        return action, known[1]
+        return action, known[2]
 
     @staticmethod
     def _looked(
@@ -627,8 +738,8 @@ class GoapGraph:
 
     def _look_sync(
         self, thread_id: str, pending: dict[str, Any] | None
-    ) -> tuple[bool, Any]:
-        """Look before waking: ``(looked, value)``.
+    ) -> tuple[bool, Any, GoapResult | None]:
+        """Look before waking: ``(looked, value, cached_state)``.
 
         ``looked`` is False when the thread is not a known wait (the caller falls
         back to a plain resume).  Otherwise ``value`` is ``None`` when nothing
@@ -636,27 +747,27 @@ class GoapGraph:
         """
         found = self._wait_to_look_at(thread_id, pending)
         if found is None:
-            return False, None
+            return False, None, None
         action, state = found
         base = state["world_state"]
         world_state = dict(base)
         sensed = self._observation.look_sync(action, world_state)
         fresh = self._observation.changed(action, world_state, sensed)
-        return True, self._looked(base, world_state, sensed, fresh)
+        return True, self._looked(base, world_state, sensed, fresh), state
 
     async def _look_async(
         self, thread_id: str, pending: dict[str, Any] | None
-    ) -> tuple[bool, Any]:
+    ) -> tuple[bool, Any, GoapResult | None]:
         """Async :meth:`_look_sync`."""
         found = self._wait_to_look_at(thread_id, pending)
         if found is None:
-            return False, None
+            return False, None, None
         action, state = found
         base = state["world_state"]
         world_state = dict(base)
         sensed = await self._observation.look_async(action, world_state)
         fresh = self._observation.changed(action, world_state, sensed)
-        return True, self._looked(base, world_state, sensed, fresh)
+        return True, self._looked(base, world_state, sensed, fresh), state
 
     def _post(self, thread_id: str, kind: str, payload: Any) -> GoapResult | None:
         """Run now, or queue behind the run in progress.
@@ -672,16 +783,33 @@ class GoapGraph:
         try:
             while (call := self._next_call()) is not None:
                 thread, call_kind, call_payload, result = call
-                pending = None if call_kind == "start" else self.waiting(thread)
-                looked, value = (
+                if call_kind == "start":
+                    start_input, fresh = call_payload
+                    if not fresh and self._checkpoint_id_sync(thread) is not None:
+                        msg = (
+                            f"Thread {thread!r} already exists; use resume() or "
+                            f"notify() to continue it, or pass fresh=True to start "
+                            f"a clean run."
+                        )
+                        if result is slot:
+                            raise ValueError(msg)
+                        logger.warning("Skipping queued start(): %s", msg)
+                        continue
+                    if fresh:
+                        self._forget(thread)
+                    pending = None
+                    call_payload = start_input
+                else:
+                    pending = self.waiting(thread)
+                looked, value, cached_state = (
                     self._look_sync(thread, pending)
                     if call_kind == "notify"
-                    else (False, None)
+                    else (False, None, None)
                 )
                 if (
-                    looked and value is None
+                    looked and value is None and cached_state is not None
                 ):  # nothing changed: the thread stays as it is
-                    state = self._known[thread][1]
+                    state = cached_state
                 else:
                     graph_input = (
                         value
@@ -693,7 +821,12 @@ class GoapGraph:
                     state = self.rehydrate(
                         self.compiled.invoke(graph_input, self._thread_config(thread))
                     )
-                    self._remember(thread, state)
+                    cp_id = (
+                        self._checkpoint_id_sync(thread)
+                        if state.interrupt is not None
+                        else None
+                    )
+                    self._remember(thread, state, cp_id)
                 result[0] = state
                 if self._on_stop is not None:
                     self._on_stop(thread, state)
@@ -709,10 +842,21 @@ class GoapGraph:
         *,
         thread_id: str,
         goal: GoalSpec | MultiGoal | Mapping[str, Any] | None = None,
+        fresh: bool = False,
     ) -> GoapResult | None:
         """Async :meth:`start`."""
-        graph_input = self.initial_state(self._resolve_goal(goal), world_state)
-        return await self._apost(thread_id, "start", graph_input)
+        resolved_goal = self._resolve_goal(goal)
+        if not fresh and (await self._checkpoint_id_async(thread_id)) is not None:
+            raise ValueError(
+                f"Thread {thread_id!r} already exists; use aresume() or anotify() "
+                f"to continue it, or pass fresh=True to start a clean run."
+            )
+        graph_input = (
+            self._fresh_initial_state(resolved_goal, world_state)
+            if fresh
+            else self.initial_state(resolved_goal, world_state)
+        )
+        return await self._apost(thread_id, "start", (graph_input, fresh))
 
     async def anotify(self, thread_id: str, event: Any = None) -> GoapResult | None:
         """Async :meth:`notify`."""
@@ -732,16 +876,36 @@ class GoapGraph:
         try:
             while (call := self._next_call()) is not None:
                 thread, call_kind, call_payload, result = call
-                pending = None if call_kind == "start" else await self.awaiting(thread)
-                looked, value = (
+                if call_kind == "start":
+                    start_input, fresh = call_payload
+                    if (
+                        not fresh
+                        and (await self._checkpoint_id_async(thread)) is not None
+                    ):
+                        msg = (
+                            f"Thread {thread!r} already exists; use aresume() or "
+                            f"anotify() to continue it, or pass fresh=True to start "
+                            f"a clean run."
+                        )
+                        if result is slot:
+                            raise ValueError(msg)
+                        logger.warning("Skipping queued astart(): %s", msg)
+                        continue
+                    if fresh:
+                        self._forget(thread)
+                    pending = None
+                    call_payload = start_input
+                else:
+                    pending = await self.awaiting(thread)
+                looked, value, cached_state = (
                     await self._look_async(thread, pending)
                     if call_kind == "notify"
-                    else (False, None)
+                    else (False, None, None)
                 )
                 if (
-                    looked and value is None
+                    looked and value is None and cached_state is not None
                 ):  # nothing changed: the thread stays as it is
-                    state = self._known[thread][1]
+                    state = cached_state
                 else:
                     graph_input = (
                         value
@@ -755,7 +919,12 @@ class GoapGraph:
                             graph_input, self._thread_config(thread)
                         )
                     )
-                    self._remember(thread, state)
+                    cp_id = (
+                        await self._checkpoint_id_async(thread)
+                        if state.interrupt is not None
+                        else None
+                    )
+                    self._remember(thread, state, cp_id)
                 result[0] = state
                 if self._on_stop is not None:
                     stopped = self._on_stop(thread, state)
