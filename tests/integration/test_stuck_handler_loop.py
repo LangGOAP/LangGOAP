@@ -38,6 +38,7 @@ from langgoap.stuck import (
     StuckHandlingResultCode,
 )
 from tests.conftest import make_action as _action
+from tests.parity import Driver
 
 
 def _actions() -> list[Any]:
@@ -62,7 +63,7 @@ def _publish_goal() -> GoalSpec:
 
 
 class TestStuckHandlerResult:
-    def test_replan_with_state_updates_resolves_planning(self) -> None:
+    def test_replan_with_state_updates_resolves_planning(self, driver: Driver) -> None:
         """A handler that fills in the missing ``license_acquired`` flag
         unblocks planning on the immediate retry."""
 
@@ -76,7 +77,8 @@ class TestStuckHandlerResult:
         )
         graph = GoapGraph(_actions(), stuck_handlers=[license_handler])
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_publish_goal(),
             world_state={},  # no license_acquired — first plan will fail
         )
@@ -85,7 +87,7 @@ class TestStuckHandlerResult:
         assert result["world_state"]["published"] is True
         assert result["world_state"]["license_acquired"] is True
 
-    def test_no_resolution_surfaces_no_plan(self) -> None:
+    def test_no_resolution_surfaces_no_plan(self, driver: Driver) -> None:
         """If every handler returns NO_RESOLUTION the planner emits the
         same no_plan response as before stuck handling existed."""
 
@@ -97,14 +99,15 @@ class TestStuckHandlerResult:
         )
         graph = GoapGraph(_actions(), stuck_handlers=[no_op_handler])
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_publish_goal(),
             world_state={},
         )
 
         assert result["status"] == "no_plan"
 
-    def test_replan_with_new_goal_relaxes_target(self) -> None:
+    def test_replan_with_new_goal_relaxes_target(self, driver: Driver) -> None:
         """A handler can return a relaxed ``new_goal`` that the planner
         substitutes into the next planning attempt."""
 
@@ -121,7 +124,8 @@ class TestStuckHandlerResult:
         )
         graph = GoapGraph(_actions(), stuck_handlers=[relax_handler])
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_publish_goal(),
             world_state={},
         )
@@ -140,7 +144,7 @@ class TestStuckHandlerResult:
 
 
 class TestMulticastStuckHandler:
-    def test_returns_first_replan_result_short_circuiting(self) -> None:
+    def test_returns_first_replan_result_short_circuiting(self, driver: Driver) -> None:
         """When the first handler returns REPLAN, downstream handlers must
         not be consulted (mirrors Embabel test
         ``should return first successful resolution``)."""
@@ -166,7 +170,8 @@ class TestMulticastStuckHandler:
         multicast = MulticastStuckHandler([h1, h2])
         graph = GoapGraph(_actions(), stuck_handlers=[multicast])
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_publish_goal(),
             world_state={},
         )
@@ -174,7 +179,7 @@ class TestMulticastStuckHandler:
         assert result["status"] == "goal_achieved"
         assert h2_called[0] is False
 
-    def test_tries_handlers_in_order_until_replan(self) -> None:
+    def test_tries_handlers_in_order_until_replan(self, driver: Driver) -> None:
         """Mirrors Embabel test ``should try all handlers in order until success``."""
         call_order: list[str] = []
 
@@ -205,7 +210,8 @@ class TestMulticastStuckHandler:
         multicast = MulticastStuckHandler([h1, h2, h3])
         graph = GoapGraph(_actions(), stuck_handlers=[multicast])
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_publish_goal(),
             world_state={},
         )
@@ -245,7 +251,7 @@ class TestMulticastStuckHandler:
         assert result.code is StuckHandlingResultCode.NO_RESOLUTION
         assert result.handler_name is None
 
-    def test_handler_exception_is_caught_as_no_resolution(self) -> None:
+    def test_handler_exception_is_caught_as_no_resolution(self, driver: Driver) -> None:
         """LangGOAP-specific: an exception in one handler must not crash
         the multicast — observability/resilience invariant matching the
         tracer-never-raises rule."""
@@ -266,7 +272,8 @@ class TestMulticastStuckHandler:
         multicast = MulticastStuckHandler([h1, h2])
         graph = GoapGraph(_actions(), stuck_handlers=[multicast])
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_publish_goal(),
             world_state={},
         )
@@ -280,7 +287,7 @@ class TestMulticastStuckHandler:
 
 
 class TestStuckIterationBudget:
-    def test_max_stuck_iterations_caps_retries(self) -> None:
+    def test_max_stuck_iterations_caps_retries(self, driver: Driver) -> None:
         """A handler that returns REPLAN with no useful updates cannot
         cause an infinite loop — ``max_stuck_iterations`` must apply."""
         attempts = [0]
@@ -300,7 +307,8 @@ class TestStuckIterationBudget:
             max_stuck_iterations=3,
         )
 
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=_publish_goal(),
             world_state={},
         )

@@ -12,6 +12,7 @@ from typing import Any
 from langgoap import ConstraintSpec, CSPStatus, GoalSpec, Maximize, Minimize
 from langgoap.graph.builder import GoapGraph
 from tests.conftest import make_action
+from tests.parity import Driver
 
 # ---------------------------------------------------------------------------
 # Test actions
@@ -86,7 +87,7 @@ def _timed_pipeline_actions() -> list[Any]:
 
 
 class TestGoapLoopWithConstraints:
-    def test_within_budget_succeeds(self) -> None:
+    def test_within_budget_succeeds(self, driver: Driver) -> None:
         """Plan within budget constraints achieves the goal."""
         actions = _budget_actions()
         goal = GoalSpec(
@@ -94,10 +95,12 @@ class TestGoapLoopWithConstraints:
             constraints=(ConstraintSpec(key="cost_usd", max=100),),
         )
         graph = GoapGraph(actions=actions)
-        result = graph.compile().invoke({"goal": goal, "world_state": {}})
+        result = driver.invoke_compiled(
+            graph.compile(), {"goal": goal, "world_state": {}}
+        )
         assert result["status"] == "goal_achieved"
 
-    def test_exceeds_budget_finds_alternative(self) -> None:
+    def test_exceeds_budget_finds_alternative(self, driver: Driver) -> None:
         """When A* picks the expensive path, CSP finds the cheap alternative."""
         actions = _budget_actions()
         goal = GoalSpec(
@@ -106,7 +109,9 @@ class TestGoapLoopWithConstraints:
             objectives={"cost_usd": Minimize},
         )
         graph = GoapGraph(actions=actions)
-        result = graph.compile().invoke({"goal": goal, "world_state": {}})
+        result = driver.invoke_compiled(
+            graph.compile(), {"goal": goal, "world_state": {}}
+        )
         assert result["status"] == "goal_achieved"
         # Verify the plan has CSP metadata showing a feasible selection
         plan_obj = graph.rehydrate(result)["plan"]
@@ -114,7 +119,7 @@ class TestGoapLoopWithConstraints:
         assert plan_obj.metadata.csp is not None, "CSP metadata must be attached"
         assert plan_obj.metadata.csp.status in (CSPStatus.OPTIMAL, CSPStatus.FEASIBLE)
 
-    def test_no_feasible_plan(self) -> None:
+    def test_no_feasible_plan(self, driver: Driver) -> None:
         """When the only plan violates a hard constraint the run ends as no_plan.
 
         Hard constraints are enforced by default (``GoalPolicy.on_infeasible
@@ -135,7 +140,9 @@ class TestGoapLoopWithConstraints:
             constraints=(ConstraintSpec(key="cost_usd", max=10),),
         )
         graph = GoapGraph(actions=actions)
-        result = graph.compile().invoke({"goal": goal, "world_state": {}})
+        result = driver.invoke_compiled(
+            graph.compile(), {"goal": goal, "world_state": {}}
+        )
         assert result["status"] == "no_plan"
         assert result.get("plan") is None
         assert result["execution_history"] == []
@@ -143,7 +150,7 @@ class TestGoapLoopWithConstraints:
         assert expl["infeasible_plan"] == ["only_path"]
         assert expl["resource_shortfalls"][0]["key"] == "cost_usd"
 
-    def test_infeasible_plan_executes_when_policy_opts_in(self) -> None:
+    def test_infeasible_plan_executes_when_policy_opts_in(self, driver: Driver) -> None:
         """``on_infeasible="execute"`` keeps the pre-0.2 advisory behaviour.
 
         The plan marked INFEASIBLE is still handed to the executor; the
@@ -167,7 +174,9 @@ class TestGoapLoopWithConstraints:
             policy=GoalPolicy(on_infeasible="execute"),
         )
         graph = GoapGraph(actions=actions)
-        result = graph.compile().invoke({"goal": goal, "world_state": {}})
+        result = driver.invoke_compiled(
+            graph.compile(), {"goal": goal, "world_state": {}}
+        )
         assert result["status"] == "goal_achieved"
         plan_obj = graph.rehydrate(result)["plan"]
         assert plan_obj is not None, "graph must expose the executed plan"
@@ -181,7 +190,7 @@ class TestGoapLoopWithConstraints:
 
 
 class TestGoapLoopWithObjectives:
-    def test_minimizes_cost(self) -> None:
+    def test_minimizes_cost(self, driver: Driver) -> None:
         """With MINIMIZE cost objective, prefers the cheaper path."""
         actions = _budget_actions()
         goal = GoalSpec(
@@ -190,10 +199,12 @@ class TestGoapLoopWithObjectives:
             objectives={"cost_usd": Minimize},
         )
         graph = GoapGraph(actions=actions)
-        result = graph.compile().invoke({"goal": goal, "world_state": {}})
+        result = driver.invoke_compiled(
+            graph.compile(), {"goal": goal, "world_state": {}}
+        )
         assert result["status"] == "goal_achieved"
 
-    def test_maximizes_quality(self) -> None:
+    def test_maximizes_quality(self, driver: Driver) -> None:
         """With MAXIMIZE quality objective, prefers the higher-quality path."""
         actions = _quality_actions()
         goal = GoalSpec(
@@ -202,7 +213,9 @@ class TestGoapLoopWithObjectives:
             objectives={"quality": Maximize},
         )
         graph = GoapGraph(actions=actions)
-        result = graph.compile().invoke({"goal": goal, "world_state": {}})
+        result = driver.invoke_compiled(
+            graph.compile(), {"goal": goal, "world_state": {}}
+        )
         assert result["status"] == "goal_achieved"
 
 
@@ -212,7 +225,7 @@ class TestGoapLoopWithObjectives:
 
 
 class TestGoapLoopWithScheduling:
-    def test_schedule_metadata_present(self) -> None:
+    def test_schedule_metadata_present(self, driver: Driver) -> None:
         """Plans with timed actions include schedule metadata."""
         actions = _timed_pipeline_actions()
         goal = GoalSpec(
@@ -220,7 +233,9 @@ class TestGoapLoopWithScheduling:
             constraints=(ConstraintSpec(key="cost", max=100),),
         )
         graph = GoapGraph(actions=actions)
-        result = graph.compile().invoke({"goal": goal, "world_state": {}})
+        result = driver.invoke_compiled(
+            graph.compile(), {"goal": goal, "world_state": {}}
+        )
         assert result["status"] == "goal_achieved"
         plan_obj = graph.rehydrate(result)["plan"]
         assert plan_obj is not None, "graph must expose the executed plan"
@@ -229,7 +244,7 @@ class TestGoapLoopWithScheduling:
         assert len(csp.schedule) > 0
         assert csp.makespan is not None
 
-    def test_sequential_pipeline_makespan(self) -> None:
+    def test_sequential_pipeline_makespan(self, driver: Driver) -> None:
         """Linear pipeline makespan equals the sum of all durations.
 
         The timed pipeline is sequential (strict dependency chain), so
@@ -241,7 +256,9 @@ class TestGoapLoopWithScheduling:
             constraints=(ConstraintSpec(key="cost", max=100),),
         )
         graph = GoapGraph(actions=actions)
-        result = graph.compile().invoke({"goal": goal, "world_state": {}})
+        result = driver.invoke_compiled(
+            graph.compile(), {"goal": goal, "world_state": {}}
+        )
         assert result["status"] == "goal_achieved"
         plan_obj = graph.rehydrate(result)["plan"]
         assert plan_obj is not None, "graph must expose the executed plan"

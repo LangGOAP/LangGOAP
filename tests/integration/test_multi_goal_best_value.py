@@ -26,6 +26,7 @@ from langgoap.graph.builder import GoapGraph
 from langgoap.planner.types import Plan
 from langgoap.state import PlanningState
 from tests.conftest import make_action as _action
+from tests.parity import Driver
 
 
 def _three_goal_actions() -> list[ActionSpec]:
@@ -76,7 +77,7 @@ class TestPlanNetValue:
 
 
 class TestBestValueMode:
-    def test_picks_goal_with_highest_net_value(self) -> None:
+    def test_picks_goal_with_highest_net_value(self, driver: Driver) -> None:
         """Three goals: values (10, 5, 2), costs (8, 2, 0.5).
         Net values: 2, 3, 1.5. Goal B wins (highest net value 3.0)."""
         goals = MultiGoal(
@@ -89,7 +90,7 @@ class TestBestValueMode:
         )
         graph = GoapGraph(_three_goal_actions())
 
-        result = graph.invoke(goal=goals, world_state={})
+        result = driver.invoke(graph, goal=goals, world_state={})
 
         assert result["status"] == "goal_achieved"
         # Net values: A=10-8=2, B=5-2=3, C=2-0.5=1.5 → B wins.
@@ -97,7 +98,9 @@ class TestBestValueMode:
         assert result["world_state"].get("goal_a") is not True
         assert result["world_state"].get("goal_c") is not True
 
-    def test_picks_high_value_goal_even_when_others_are_cheaper(self) -> None:
+    def test_picks_high_value_goal_even_when_others_are_cheaper(
+        self, driver: Driver
+    ) -> None:
         """Best-value diverges from any-mode (cheapest-cost) selection."""
         goals = MultiGoal(
             goals=(
@@ -110,13 +113,13 @@ class TestBestValueMode:
         )
         graph = GoapGraph(_three_goal_actions())
 
-        result = graph.invoke(goal=goals, world_state={})
+        result = driver.invoke(graph, goal=goals, world_state={})
 
         assert result["status"] == "goal_achieved"
         # A: 100-8=92. C: 1-0.5=0.5. A wins.
         assert result["world_state"].get("goal_a") is True
 
-    def test_falls_back_to_lowest_cost_on_value_tie(self) -> None:
+    def test_falls_back_to_lowest_cost_on_value_tie(self, driver: Driver) -> None:
         """When net values are equal the existing _is_better_plan
         tiebreak (lower cost) wins for stability."""
         goals = MultiGoal(
@@ -130,13 +133,13 @@ class TestBestValueMode:
         )
         graph = GoapGraph(_three_goal_actions())
 
-        result = graph.invoke(goal=goals, world_state={})
+        result = driver.invoke(graph, goal=goals, world_state={})
 
         assert result["status"] == "goal_achieved"
         # Tied on net value; lower cost wins → B.
         assert result["world_state"].get("goal_b") is True
 
-    def test_callable_value_resolved_at_planning_time(self) -> None:
+    def test_callable_value_resolved_at_planning_time(self, driver: Driver) -> None:
         """Callable values are resolved against the plan's expected end
         state so context-aware utilities (peak hours, deadlines, etc.)
         work end-to-end."""
@@ -154,11 +157,11 @@ class TestBestValueMode:
         graph = GoapGraph(_three_goal_actions())
 
         # Off-peak: A's net value = 1 - 8 = -7; C's = 3 - 0.5 = 2.5 → C wins.
-        result = graph.invoke(goal=goals, world_state={})
+        result = driver.invoke(graph, goal=goals, world_state={})
         assert result["world_state"].get("goal_c") is True
 
         # Peak: A's net value = 50 - 8 = 42; C's = 2.5 → A wins.
-        result = graph.invoke(goal=goals, world_state={"is_peak_hour": True})
+        result = driver.invoke(graph, goal=goals, world_state={"is_peak_hour": True})
         assert result["world_state"].get("goal_a") is True
 
 
@@ -172,7 +175,7 @@ class TestBackwardsCompat:
         goal = GoalSpec(conditions={"x": True})
         assert goal.value == 1.0
 
-    def test_any_mode_unchanged_picks_lowest_cost(self) -> None:
+    def test_any_mode_unchanged_picks_lowest_cost(self, driver: Driver) -> None:
         """Existing 'any' mode must still select lowest cost regardless
         of value — only 'best_value' uses net-value selection."""
         goals = MultiGoal(
@@ -186,7 +189,7 @@ class TestBackwardsCompat:
         )
         graph = GoapGraph(_three_goal_actions())
 
-        result = graph.invoke(goal=goals, world_state={})
+        result = driver.invoke(graph, goal=goals, world_state={})
 
         assert result["status"] == "goal_achieved"
         # any-mode picks cheapest plan (C, cost 0.5) regardless of value.

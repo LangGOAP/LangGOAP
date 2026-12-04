@@ -28,6 +28,7 @@ from langgoap import ConstraintSpec, CSPStatus, GoalSpec, GoapGraph
 from langgoap.goals import ObjectiveDirection
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.state import PlanningState
+from tests.parity import Driver
 
 
 class TestCloudBalancingFeasible:
@@ -104,10 +105,11 @@ class TestCloudBalancingFeasible:
                 usage_by_key.get(f"net_{server.name}", 0.0) <= server.network
             ), f"network overflow on {server.name}"
 
-    def test_graph_invocation_executes_plan(self) -> None:
+    def test_graph_invocation_executes_plan(self, driver: Driver) -> None:
         """End-to-end GoapGraph.invoke() reaches goal_achieved."""
         actions = cloud_balancing_actions()
-        result = GoapGraph(actions=actions).invoke(
+        result = driver.invoke(
+            GoapGraph(actions=actions),
             goal=cloud_balancing_goal(),
             world_state=cloud_balancing_start(),
         )

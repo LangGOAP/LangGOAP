@@ -19,6 +19,7 @@ from tutorial_examples.hungry_agent import (
 
 from langgoap import GoalInterpreter, GoapGraph, InterpretedGoal
 from tests.conftest import FakeStructuredModel
+from tests.parity import Driver
 
 
 def _fake_llm() -> FakeStructuredModel:
@@ -34,7 +35,7 @@ def _fake_llm() -> FakeStructuredModel:
 class TestHungryAgent:
     """Hungry agent: NL intake + cost-driven action selection."""
 
-    def test_snack_available_picks_cheapest_eat_and_sleep(self) -> None:
+    def test_snack_available_picks_cheapest_eat_and_sleep(self, driver: Driver) -> None:
         """With a snack on hand, eat_snack (1) beats cook_meal (3) and delivery (5)."""
         actions = hungry_agent_actions()
         state = hungry_agent_start(has_snack=True, has_ingredients=True)
@@ -43,7 +44,7 @@ class TestHungryAgent:
         interpreter = GoalInterpreter(llm=llm, actions=actions)
         goal = interpreter.interpret("I'm tired and hungry, figure it out")
 
-        result = GoapGraph(actions=actions).invoke(goal=goal, world_state=state)
+        result = driver.invoke(GoapGraph(actions=actions), goal=goal, world_state=state)
 
         assert result["status"] == "goal_achieved"
         assert result["world_state"]["hungry"] is False
@@ -52,14 +53,15 @@ class TestHungryAgent:
         successful = [h.action_name for h in result["execution_history"] if h.success]
         assert set(successful) == {"eat_snack", "sleep"}
 
-    def test_no_snack_but_ingredients_picks_cook_meal(self) -> None:
+    def test_no_snack_but_ingredients_picks_cook_meal(self, driver: Driver) -> None:
         """Without a snack, cook_meal (3) is cheaper than order_delivery (5)."""
         actions = hungry_agent_actions()
         state = hungry_agent_start(has_snack=False, has_ingredients=True)
 
         llm = _fake_llm()
         graph = GoapGraph(actions=actions)
-        result = graph.invoke_nl(
+        result = driver.invoke_nl(
+            graph,
             "I'm tired and hungry, figure it out",
             llm=llm,
             world_state=state,
@@ -70,14 +72,15 @@ class TestHungryAgent:
         successful = [h.action_name for h in result["execution_history"] if h.success]
         assert set(successful) == {"cook_meal", "sleep"}
 
-    def test_nothing_at_home_falls_back_to_delivery(self) -> None:
+    def test_nothing_at_home_falls_back_to_delivery(self, driver: Driver) -> None:
         """With no snack and no ingredients, delivery is the only path."""
         actions = hungry_agent_actions()
         state = hungry_agent_start(has_snack=False, has_ingredients=False)
 
         llm = _fake_llm()
         graph = GoapGraph(actions=actions)
-        result = graph.invoke_nl(
+        result = driver.invoke_nl(
+            graph,
             "I'm tired and hungry, figure it out",
             llm=llm,
             world_state=state,

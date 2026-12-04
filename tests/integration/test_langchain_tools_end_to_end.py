@@ -18,6 +18,7 @@ from langgoap.integrations import (
     create_goap_agent,
     goapify_tool,
 )
+from tests.parity import Driver
 
 
 @tool
@@ -72,7 +73,7 @@ def _wired_actions() -> list[ActionSpec]:
 
 
 class TestLayerA_PrebuiltAgent:
-    def test_prebuilt_agent_runs_full_pipeline(self) -> None:
+    def test_prebuilt_agent_runs_full_pipeline(self, driver: Driver) -> None:
         agent = create_goap_agent(
             tools=[
                 fetch_user_profile,
@@ -101,11 +102,12 @@ class TestLayerA_PrebuiltAgent:
                 "send_email": {"cost_usd": 0.02},
             },
         )
-        result = agent.invoke(
+        result = driver.invoke_compiled(
+            agent,
             {
                 "world_state": {},
                 "goal": GoalSpec(conditions={"email_sent": True}),
-            }
+            },
         )
         assert result["status"] == "goal_achieved"
         names = plan_from_state(result["plan"]).action_names
@@ -116,10 +118,11 @@ class TestLayerA_PrebuiltAgent:
 
 
 class TestLayerB_GoapifyTool:
-    def test_goapified_actions_plug_into_goap_graph(self) -> None:
+    def test_goapified_actions_plug_into_goap_graph(self, driver: Driver) -> None:
         actions = _wired_actions()
         graph = GoapGraph(actions=actions)
-        result = graph.invoke(
+        result = driver.invoke(
+            graph,
             goal=GoalSpec(conditions={"email_sent": True}),
             world_state={},
         )
@@ -127,16 +130,17 @@ class TestLayerB_GoapifyTool:
 
 
 class TestLayerC_GoapSubgraph:
-    def test_subgraph_compiles_and_runs(self) -> None:
+    def test_subgraph_compiles_and_runs(self, driver: Driver) -> None:
         sub = GoapSubgraph(
             actions=_wired_actions(),
             goal=GoalSpec(conditions={"email_sent": True}),
         )
         compiled = sub.compile()
-        result = compiled.invoke(
+        result = driver.invoke_compiled(
+            compiled,
             {
                 "world_state": {},
                 "goal": GoalSpec(conditions={"email_sent": True}),
-            }
+            },
         )
         assert result.get("status") == "goal_achieved"

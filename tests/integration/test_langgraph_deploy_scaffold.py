@@ -24,6 +24,7 @@ from click.testing import CliRunner
 
 from langgoap.cli.main import cli
 from langgoap.integrations.langgraph_deploy import scaffold_deployment
+from tests.parity import Driver
 
 
 def _scaffold_minimal(out_dir: Path) -> Path:
@@ -248,7 +249,9 @@ class TestRoundTripWithRealFactory:
     compiled LangGraph that we can invoke.
     """
 
-    def test_generated_graph_module_loads_and_invokes(self, tmp_path: Path) -> None:
+    def test_generated_graph_module_loads_and_invokes(
+        self, tmp_path: Path, driver: Driver
+    ) -> None:
         # 1. Set up a fake user module on disk.
         pkg_dir = tmp_path / "fake_agent"
         pkg_dir.mkdir()
@@ -283,11 +286,12 @@ class TestRoundTripWithRealFactory:
             assert isinstance(graph, CompiledStateGraph)
             from langgoap import GoalSpec
 
-            result = graph.invoke(
+            result = driver.invoke_compiled(
+                graph,
                 {
                     "goal": GoalSpec(conditions={"done": True}),
                     "world_state": {},
-                }
+                },
             )
             assert result["status"] == "goal_achieved"
         finally:
