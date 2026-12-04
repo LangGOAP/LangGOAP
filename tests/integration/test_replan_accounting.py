@@ -2,13 +2,16 @@
 
 Covers:
 - Scheduled replans (``ReplanStrategy.EVERY_ACTION``) do not consume
-  ``GoalPolicy.max_replans`` (#127).
+  ``GoalPolicy.max_replans`` when actions make expected progress (#127),
+  while stalling (no-progress) actions under ``EVERY_ACTION`` are classified
+  as unfavourable deviations and still stop at ``max_replans``.
 - ``GoalPolicy(max_replans=0, blacklist_fallback=True)`` with a permanently
   failing action terminates cleanly instead of looping until
   ``GraphRecursionError`` (#127).
 - Favourable deviations (skip-ahead where the world reaches a later expected
   state or the new plan is a suffix of the remaining old plan) do not consume
-  ``GoalPolicy.max_replans`` (#128).
+  ``GoalPolicy.max_replans`` (#128) while keeping ``replan_reason ==
+  "state_deviation"``.
 - Failure-driven kinds (``failure``, ``blacklist``, ``denied``,
   ``unfavourable_deviation``) still count against ``max_replans``.
 - Optional ``GoalPolicy.max_favourable_replans`` caps favourable-deviation loops.
@@ -19,8 +22,10 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
+import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
@@ -38,6 +43,21 @@ from langgoap import (
     ReplanStrategy,
     rehydrate_state,
 )
+
+DRIVERS = ["sync", "async"]
+
+
+def _run(
+    graph: GoapGraph,
+    goal: GoalSpec,
+    ws: dict[str, Any],
+    driver: str,
+    *,
+    config: dict[str, Any] | None = None,
+) -> Any:
+    if driver == "sync":
+        return graph.invoke(goal, dict(ws), config=config)
+    return asyncio.run(graph.ainvoke(goal, dict(ws), config=config))
 
 
 def _linear_chain(n: int) -> tuple[list[ActionSpec], dict[str, Any]]:
@@ -121,15 +141,20 @@ class _LegacyTwoArgTracer(NullTracer):
 class TestIssue127ScheduledReplans:
     """ReplanStrategy.EVERY_ACTION must not exhaust max_replans on healthy runs."""
 
-    def test_every_action_12_step_plan_succeeds_sync(self) -> None:
+    @pytest.mark.parametrize("driver", DRIVERS)
+    def test_every_action_12_step_plan_succeeds(self, driver: str) -> None:
         acts, ws = _linear_chain(12)
         tracer = _ReplanRecorder()
         goal = GoalSpec(
             conditions={"k11": True},
             policy=GoalPolicy(replan_strategy=ReplanStrategy.EVERY_ACTION),
         )
-        r = GoapGraph(acts, tracer=tracer).invoke(
-            goal, ws, config={"recursion_limit": 200}
+        r = _run(
+            GoapGraph(acts, tracer=tracer),
+            goal,
+            ws,
+            driver,
+            config={"recursion_limit": 200},
         )
         assert r["status"] == "goal_achieved"
         assert len(r.actions) == 12
@@ -140,23 +165,10 @@ class TestIssue127ScheduledReplans:
         assert len(tracer.events) == 11
         assert all(kind == ReplanKind.SCHEDULED.value for _, kind, _ in tracer.events)
 
-    async def test_every_action_12_step_plan_succeeds_async(self) -> None:
-        acts, ws = _linear_chain(12)
-        tracer = _ReplanRecorder()
-        goal = GoalSpec(
-            conditions={"k11": True},
-            policy=GoalPolicy(replan_strategy=ReplanStrategy.EVERY_ACTION),
-        )
-        r = await GoapGraph(acts, tracer=tracer).ainvoke(
-            goal, ws, config={"recursion_limit": 200}
-        )
-        assert r["status"] == "goal_achieved"
-        assert len(r.actions) == 12
-        assert r["failure_replan_count"] == 0
-        assert r["replan_counts_by_kind"] == {ReplanKind.SCHEDULED.value: 11}
-        assert all(kind == ReplanKind.SCHEDULED.value for _, kind, _ in tracer.events)
-
-    def test_failures_under_every_action_still_hit_max_replans(self) -> None:
+    @pytest.mark.parametrize("driver", DRIVERS)
+    def test_failures_under_every_action_still_hit_max_replans(
+        self, driver: str
+    ) -> None:
         def boom(ws: dict[str, Any]) -> dict[str, Any]:
             raise RuntimeError("boom")
 
@@ -169,16 +181,52 @@ class TestIssue127ScheduledReplans:
                 replan_strategy=ReplanStrategy.EVERY_ACTION, max_replans=3
             ),
         )
-        r = GoapGraph([bad]).invoke(goal, {"done": False})
+        r = _run(GoapGraph([bad]), goal, {"done": False}, driver)
         assert r["status"] == "failed"
         assert "max_replans_exceeded" in (r["replan_reason"] or "")
         assert r["failure_replan_count"] == 3
+
+    @pytest.mark.parametrize("driver", DRIVERS)
+    def test_no_progress_under_every_action_stops_at_max_replans(
+        self, driver: str
+    ) -> None:
+        """An action that succeeds without changing the world deviates from its
+        expected state and must count against max_replans even under EVERY_ACTION."""
+        world = {"done": False}
+        poke = ActionSpec(
+            "poke", {"done": False}, {"done": True}, execute=lambda ws: None
+        )
+        goal = GoalSpec(
+            conditions={"done": True},
+            policy=GoalPolicy(
+                replan_strategy=ReplanStrategy.EVERY_ACTION, max_replans=5
+            ),
+        )
+        tracer = _ReplanRecorder()
+        g = GoapGraph(
+            [poke],
+            sensors=[lambda ws: dict(world)],
+            effects="observed",
+            tracer=tracer,
+        )
+        r = _run(g, goal, world, driver, config={"recursion_limit": 120})
+        assert r["status"] == "failed"
+        assert r["replan_reason"] == "max_replans_exceeded (5)"
+        assert r["failure_replan_count"] == 5
+        assert r["replan_counts_by_kind"] == {
+            ReplanKind.UNFAVOURABLE_DEVIATION.value: 5
+        }
+        assert all(
+            kind == ReplanKind.UNFAVOURABLE_DEVIATION.value
+            for _, kind, _ in tracer.events
+        )
 
 
 class TestIssue127BlacklistFallbackUnlimitedReplans:
     """blacklist_fallback=True + max_replans=0 must terminate cleanly."""
 
-    def test_always_failing_action_terminates_sync(self) -> None:
+    @pytest.mark.parametrize("driver", DRIVERS)
+    def test_always_failing_action_terminates(self, driver: str) -> None:
         def boom(ws: dict[str, Any]) -> dict[str, Any]:
             raise RuntimeError("x")
 
@@ -187,30 +235,20 @@ class TestIssue127BlacklistFallbackUnlimitedReplans:
             conditions={"done": True},
             policy=GoalPolicy(max_replans=0, blacklist_fallback=True),
         )
-        r = GoapGraph([bad]).invoke(
-            goal, {"done": False}, config={"recursion_limit": 60}
+        r = _run(
+            GoapGraph([bad]),
+            goal,
+            {"done": False},
+            driver,
+            config={"recursion_limit": 60},
         )
         assert r["status"] == "no_plan"
         assert "bad" in r["blacklisted_actions"]
         assert r["no_plan_explanation"] is not None
 
-    async def test_always_failing_action_terminates_async(self) -> None:
-        def boom(ws: dict[str, Any]) -> dict[str, Any]:
-            raise RuntimeError("x")
-
-        bad = ActionSpec("bad", {"done": False}, {"done": True}, execute=boom)
-        goal = GoalSpec(
-            conditions={"done": True},
-            policy=GoalPolicy(max_replans=0, blacklist_fallback=True),
-        )
-        r = await GoapGraph([bad]).ainvoke(
-            goal, {"done": False}, config={"recursion_limit": 60}
-        )
-        assert r["status"] == "no_plan"
-        assert "bad" in r["blacklisted_actions"]
-
+    @pytest.mark.parametrize("driver", DRIVERS)
     def test_transient_single_failure_still_recovers_with_max_replans_zero(
-        self,
+        self, driver: str
     ) -> None:
         attempts = {"n": 0}
 
@@ -225,8 +263,12 @@ class TestIssue127BlacklistFallbackUnlimitedReplans:
             conditions={"done": True},
             policy=GoalPolicy(max_replans=0, blacklist_fallback=True),
         )
-        r = GoapGraph([act]).invoke(
-            goal, {"done": False}, config={"recursion_limit": 60}
+        r = _run(
+            GoapGraph([act]),
+            goal,
+            {"done": False},
+            driver,
+            config={"recursion_limit": 60},
         )
         assert r["status"] == "goal_achieved"
         assert attempts["n"] == 2
@@ -235,7 +277,8 @@ class TestIssue127BlacklistFallbackUnlimitedReplans:
 class TestIssue128FavourableDeviations:
     """Good news (skip-ahead) must not burn GoalPolicy.max_replans."""
 
-    def test_skip_ahead_26_steps_succeeds_sync(self) -> None:
+    @pytest.mark.parametrize("driver", DRIVERS)
+    def test_skip_ahead_26_steps_succeeds(self, driver: str) -> None:
         acts, ws, sensors = _skip_ahead_setup(26)
         tracer = _ReplanRecorder()
         legacy = _LegacyTwoArgTracer()
@@ -245,9 +288,11 @@ class TestIssue128FavourableDeviations:
             effects="observed",
             tracer=MultiTracer([tracer, legacy]),
         )
-        r = g.invoke(
+        r = _run(
+            g,
             GoalSpec(conditions={"k25": True}),
             ws,
+            driver,
             config={"recursion_limit": 500},
         )
         assert r["status"] == "goal_achieved"
@@ -256,33 +301,20 @@ class TestIssue128FavourableDeviations:
         assert r["replan_count"] == 12
         assert r["replan_kind"] == ReplanKind.FAVOURABLE_DEVIATION.value
         assert r["replan_counts_by_kind"] == {ReplanKind.FAVOURABLE_DEVIATION.value: 12}
-        assert "favourable_deviation" in (r["replan_reason"] or "")
+        # replan_reason keeps its backwards-compatible value; kind carries the detail.
+        assert r["replan_reason"] == "state_deviation"
         assert len(tracer.events) == 12
         assert all(
-            kind == ReplanKind.FAVOURABLE_DEVIATION.value
-            for _, kind, _ in tracer.events
+            reason == "state_deviation"
+            and kind == ReplanKind.FAVOURABLE_DEVIATION.value
+            for reason, kind, _ in tracer.events
         )
-        assert len(legacy.reasons) == 12
+        assert legacy.reasons == ["state_deviation"] * 12
 
-    async def test_skip_ahead_26_steps_succeeds_async(self) -> None:
-        acts, ws, sensors = _skip_ahead_setup(26)
-        tracer = _ReplanRecorder()
-        g = GoapGraph(acts, sensors=sensors, effects="observed", tracer=tracer)
-        r = await g.ainvoke(
-            GoalSpec(conditions={"k25": True}),
-            ws,
-            config={"recursion_limit": 500},
-        )
-        assert r["status"] == "goal_achieved"
-        assert all(r["world_state"][f"k{i}"] is True for i in range(26))
-        assert r["failure_replan_count"] == 0
-        assert r["replan_counts_by_kind"] == {ReplanKind.FAVOURABLE_DEVIATION.value: 12}
-        assert all(
-            kind == ReplanKind.FAVOURABLE_DEVIATION.value
-            for _, kind, _ in tracer.events
-        )
-
-    def test_suffix_skip_ahead_with_extra_planning_key_is_favourable(self) -> None:
+    @pytest.mark.parametrize("driver", DRIVERS)
+    def test_suffix_skip_ahead_with_extra_planning_key_is_favourable(
+        self, driver: str
+    ) -> None:
         """Even if another planning key changed alongside the skip-ahead,
         when the new plan is a strict suffix of the old remaining plan it is
         classified as a favourable deviation."""
@@ -317,21 +349,27 @@ class TestIssue128FavourableDeviations:
         ]
 
         g = GoapGraph(acts, sensors=[lambda ws: dict(world)], effects="observed")
-        r = g.invoke(
+        r = _run(
+            g,
             GoalSpec(
                 conditions={f"k{n - 1}": True},
                 policy=GoalPolicy(max_replans=2),
             ),
-            dict(world),
+            world,
+            driver,
             config={"recursion_limit": 200},
         )
         assert r["status"] == "goal_achieved"
         assert r["failure_replan_count"] == 0
+        assert r["replan_reason"] == "state_deviation"
         assert (
             r["replan_counts_by_kind"].get(ReplanKind.FAVOURABLE_DEVIATION.value) == 6
         )
 
-    def test_unfavourable_deviation_still_counts_against_max_replans(self) -> None:
+    @pytest.mark.parametrize("driver", DRIVERS)
+    def test_unfavourable_deviation_still_counts_against_max_replans(
+        self, driver: str
+    ) -> None:
         world: dict[str, Any] = {"done": False}
         acts = [
             ActionSpec(
@@ -349,9 +387,11 @@ class TestIssue128FavourableDeviations:
             effects="observed",
             tracer=tracer,
         )
-        r = g.invoke(
+        r = _run(
+            g,
             GoalSpec(conditions={"done": True}, policy=GoalPolicy(max_replans=3)),
-            dict(world),
+            world,
+            driver,
         )
         assert r["status"] == "failed"
         assert "max_replans_exceeded" in (r["replan_reason"] or "")
@@ -364,15 +404,20 @@ class TestIssue128FavourableDeviations:
             for _, kind, _ in tracer.events
         )
 
-    def test_optional_max_favourable_replans_caps_skip_ahead_runs(self) -> None:
+    @pytest.mark.parametrize("driver", DRIVERS)
+    def test_optional_max_favourable_replans_caps_skip_ahead_runs(
+        self, driver: str
+    ) -> None:
         acts, ws, sensors = _skip_ahead_setup(26)
         g = GoapGraph(acts, sensors=sensors, effects="observed")
-        r = g.invoke(
+        r = _run(
+            g,
             GoalSpec(
                 conditions={"k25": True},
                 policy=GoalPolicy(max_replans=10, max_favourable_replans=3),
             ),
             ws,
+            driver,
             config={"recursion_limit": 200},
         )
         assert r["status"] == "failed"
@@ -384,7 +429,8 @@ class TestIssue128FavourableDeviations:
 class TestReplanKindsClassificationAndPersistence:
     """Verify failure, blacklist, denied kinds and checkpoint persistence."""
 
-    def test_failure_then_blacklist_kinds_distinguished(self) -> None:
+    @pytest.mark.parametrize("driver", DRIVERS)
+    def test_failure_then_blacklist_kinds_distinguished(self, driver: str) -> None:
         attempts = {"n": 0}
 
         def fail_twice(ws: dict[str, Any]) -> dict[str, Any]:
@@ -407,8 +453,11 @@ class TestReplanKindsClassificationAndPersistence:
             execute=lambda ws: {"done": True},
         )
         tracer = _ReplanRecorder()
-        r = GoapGraph([a, b], tracer=tracer).invoke(
-            GoalSpec(conditions={"done": True}), {}
+        r = _run(
+            GoapGraph([a, b], tracer=tracer),
+            GoalSpec(conditions={"done": True}),
+            {},
+            driver,
         )
         assert r["status"] == "goal_achieved"
         assert r["failure_replan_count"] == 2
@@ -421,7 +470,8 @@ class TestReplanKindsClassificationAndPersistence:
             ReplanKind.BLACKLIST.value: 1,
         }
 
-    def test_guard_block_and_human_denial_recorded_as_denied(self) -> None:
+    @pytest.mark.parametrize("driver", DRIVERS)
+    def test_guard_block_recorded_as_denied(self, driver: str) -> None:
         a = ActionSpec("risky", {}, {"done": True}, cost=1.0)
         b = ActionSpec("safe", {}, {"done": True}, cost=5.0)
         guard = FunctionalGuard(
@@ -433,29 +483,45 @@ class TestReplanKindsClassificationAndPersistence:
             ),
         )
         tracer = _ReplanRecorder()
-        r = GoapGraph([a, b], guards=[guard], tracer=tracer).invoke(
-            GoalSpec(conditions={"done": True}), {}
+        r = _run(
+            GoapGraph([a, b], guards=[guard], tracer=tracer),
+            GoalSpec(conditions={"done": True}),
+            {},
+            driver,
         )
         assert r["status"] == "goal_achieved"
         assert [kind for _, kind, _ in tracer.events] == [ReplanKind.DENIED.value]
         assert r["replan_counts_by_kind"] == {ReplanKind.DENIED.value: 1}
         assert r["failure_replan_count"] == 1
 
-        # Human approval denial through checkpoint resume also classifies as DENIED
+    @pytest.mark.parametrize("driver", DRIVERS)
+    def test_human_denial_recorded_as_denied(self, driver: str) -> None:
         a_hitl = ActionSpec(
             "risky", {}, {"done": True}, cost=1.0, require_human_approval=True
         )
-        tracer2 = _ReplanRecorder()
-        g = GoapGraph([a_hitl, b], tracer=tracer2)
+        b = ActionSpec("safe", {}, {"done": True}, cost=5.0)
+        tracer = _ReplanRecorder()
+        g = GoapGraph([a_hitl, b], tracer=tracer)
         compiled = g.compile(checkpointer=InMemorySaver())
-        cfg = {"configurable": {"thread_id": "t-deny-kind"}}
+        cfg = {"configurable": {"thread_id": f"t-deny-kind-{driver}"}}
         goal = GoalSpec(conditions={"done": True})
-        compiled.invoke(g.initial_state(goal, {}), config=cfg)
-        raw = compiled.invoke(
-            Command(resume={"approved": False, "reason": "too risky"}), config=cfg
-        )
+        if driver == "sync":
+            compiled.invoke(g.initial_state(goal, {}), config=cfg)
+            raw = compiled.invoke(
+                Command(resume={"approved": False, "reason": "too risky"}), config=cfg
+            )
+        else:
+
+            async def _run_hitl() -> dict[str, Any]:
+                await compiled.ainvoke(g.initial_state(goal, {}), config=cfg)
+                return await compiled.ainvoke(
+                    Command(resume={"approved": False, "reason": "too risky"}),
+                    config=cfg,
+                )
+
+            raw = asyncio.run(_run_hitl())
         restored = rehydrate_state(raw, [a_hitl, b])
         assert restored["status"] == "goal_achieved"
         assert restored["replan_kind"] == ReplanKind.DENIED.value
         assert restored["replan_counts_by_kind"] == {ReplanKind.DENIED.value: 1}
-        assert [kind for _, kind, _ in tracer2.events] == [ReplanKind.DENIED.value]
+        assert [kind for _, kind, _ in tracer.events] == [ReplanKind.DENIED.value]

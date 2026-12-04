@@ -15,6 +15,7 @@ from langgoap.conditions import (
     resolve_conditions,
 )
 from langgoap.goals import GoalSpec, MultiGoal
+from langgoap.graph.nodes._execution import HUMAN_APPROVAL_DENIED_ERROR_PREFIX
 from langgoap.graph.nodes._helpers import (
     _is_better_plan,
     _planning_keys,
@@ -70,7 +71,7 @@ def _any_mode_no_plan_dict(
     return payload
 
 
-_DENIAL_PREFIX = "human_approval_denied"
+_DENIAL_PREFIX = HUMAN_APPROVAL_DENIED_ERROR_PREFIX
 
 
 def _denial_reasons(state: GoapState, blacklisted: list[str]) -> dict[str, str]:
@@ -241,8 +242,6 @@ def _resolve_replan_kind(state: GoapState) -> ReplanKind:
         return ReplanKind.SCHEDULED
     if reason == "plan_exhausted":
         return ReplanKind.PLAN_EXHAUSTED
-    if reason.startswith("state_deviation:favourable"):
-        return ReplanKind.FAVOURABLE_DEVIATION
     if reason == "state_deviation":
         return ReplanKind.UNFAVOURABLE_DEVIATION
     return ReplanKind.FAILURE
@@ -766,7 +765,6 @@ class GoapPlanner:
         replan_kind: ReplanKind | None = (
             _resolve_replan_kind(state) if was_replan else None
         )
-        replan_reason_update: str | None = None
         if was_replan:
             logger.debug(
                 "Replanning (replan #%d), reason=%s, kind=%s, world_state=%s",
@@ -913,7 +911,11 @@ class GoapPlanner:
 
         # Upgrade a deviation to favourable when the newly computed plan is a
         # strict suffix of the remaining old plan (skip-ahead even if an extra
-        # planning key also changed; issue #128).
+        # planning key also changed; issue #128).  Note: the observer enforces
+        # ``max_replans`` before routing here, so this planner-side upgrade
+        # applies whenever ``failure_replan_count < max_replans`` (or
+        # ``max_replans == 0``); exact skip-aheads matching a later expected
+        # state are classified in the observer before the cap is checked.
         if (
             was_replan
             and result is not None
@@ -923,7 +925,6 @@ class GoapPlanner:
             remaining = existing_plan.action_names[state.get("current_step", 0) :]
             if _is_strict_suffix(result.action_names, remaining):
                 replan_kind = ReplanKind.FAVOURABLE_DEVIATION
-                replan_reason_update = f"state_deviation:{replan_kind.value}"
 
         if was_replan and replan_kind is not None:
             replan_count += 1
@@ -1000,8 +1001,6 @@ class GoapPlanner:
         }
         if replan_kind is not None:
             updates["replan_kind"] = replan_kind.value
-        if replan_reason_update is not None:
-            updates["replan_reason"] = replan_reason_update
         if used_blacklisted:
             # Clear the blacklist so the opt-in fallback does not fire on
             # every subsequent replan, but keep ``action_failure_counts``:

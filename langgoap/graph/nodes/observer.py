@@ -20,6 +20,10 @@ from langgraph.types import Command
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec, MultiGoal
+from langgoap.graph.nodes._execution import (
+    GUARD_BLOCKED_ERROR_PREFIX,
+    HUMAN_APPROVAL_DENIED_ERROR_PREFIX,
+)
 from langgoap.graph.nodes._helpers import _planning_keys, logger
 from langgoap.graph.state import ActionResult, GoapState, rehydrate_state
 from langgoap.history import (
@@ -32,7 +36,10 @@ from langgoap.state import PlanningState
 from langgoap.tracing import NullTracer, PlanningTracer, SafeTracerProxy
 from langgoap.types import ReplanKind, ReplanStrategy
 
-_DENIAL_ERROR_PREFIXES = ("guard_blocked", "human_approval_denied")
+_DENIAL_ERROR_PREFIXES = (
+    GUARD_BLOCKED_ERROR_PREFIX,
+    HUMAN_APPROVAL_DENIED_ERROR_PREFIX,
+)
 
 
 def _get_last_failed_result(state: GoapState) -> ActionResult | None:
@@ -418,6 +425,25 @@ class GoapObserver:
         if status == "action_failed":
             return self._route_action_failed(goal, state, never)
 
+        # Check for state deviations before EVERY_ACTION's scheduled replan:
+        # a step that lands on its expected state under EVERY_ACTION is a
+        # scheduled replan (uncounted), whereas a step that stalled or drifted
+        # is a real deviation (favourable or unfavourable) so stalling actions
+        # are still bounded by max_replans.
+        if (
+            not never
+            and plan_obj is not None
+            and current_step > 0
+            and current_step <= len(plan_obj.expected_states)
+            and goal.policy.replan_strategy
+            in (ReplanStrategy.ON_DEVIATION, ReplanStrategy.EVERY_ACTION)
+        ):
+            deviation_cmd = self._route_deviation_check(
+                goal, state, plan_obj, world_state, current_step
+            )
+            if deviation_cmd is not None:
+                return deviation_cmd
+
         if goal.policy.replan_strategy == ReplanStrategy.EVERY_ACTION:
             return Command(
                 goto="planner",
@@ -426,19 +452,6 @@ class GoapObserver:
                     "replan_kind": ReplanKind.SCHEDULED.value,
                 },
             )
-
-        if (
-            not never
-            and plan_obj is not None
-            and current_step > 0
-            and current_step <= len(plan_obj.expected_states)
-            and goal.policy.replan_strategy == ReplanStrategy.ON_DEVIATION
-        ):
-            deviation_cmd = self._route_deviation_check(
-                goal, state, plan_obj, world_state, current_step
-            )
-            if deviation_cmd is not None:
-                return deviation_cmd
 
         if plan_obj is not None and current_step < len(plan_obj):
             return Command(goto="executor")
@@ -538,25 +551,25 @@ class GoapObserver:
         if planning_state != expected:
             # Check if the world skipped ahead to a later expected state along
             # the current plan (issue #128).  A deviation that also carries an
-            # extra key change is re-checked in GoapPlanner once the new plan
-            # is computed (strict suffix of the remaining old plan).
+            # extra planning-key change is re-checked in GoapPlanner once the
+            # new plan is computed (strict suffix of the remaining old plan),
+            # provided failure_replan_count has not already reached max_replans.
             ahead = any(
                 planning_state == PlanningState.from_dict(future.to_dict(), keys=pkeys)
                 for future in plan_obj.expected_states[current_step:]
             )
-            if ahead:
-                kind = ReplanKind.FAVOURABLE_DEVIATION
-                reason = f"state_deviation:{kind.value}"
-            else:
-                kind = ReplanKind.UNFAVOURABLE_DEVIATION
-                reason = "state_deviation"
+            kind = (
+                ReplanKind.FAVOURABLE_DEVIATION
+                if ahead
+                else ReplanKind.UNFAVOURABLE_DEVIATION
+            )
             limit_cmd = _route_replan_limit(goal, state, kind)
             if limit_cmd is not None:
                 return limit_cmd
             return Command(
                 goto="planner",
                 update={
-                    "replan_reason": reason,
+                    "replan_reason": "state_deviation",
                     "replan_kind": kind.value,
                 },
             )

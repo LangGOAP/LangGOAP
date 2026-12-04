@@ -428,17 +428,34 @@ class GoapState(TypedDict, total=False):
     ``execution_history``
         Append-only log of :class:`ActionResult` records.
     ``replan_count``
-        How many times the planner has been invoked for the current
-        (sub-)goal. Reset to zero when a :class:`~langgoap.goals.MultiGoal`
-        advances between sequential sub-goals so each sub-goal receives
-        its own ``max_replans`` budget.
+        Total number of replans (all :class:`~langgoap.types.ReplanKind`
+        values combined, including ``scheduled`` and ``favourable_deviation``)
+        for the current (sub-)goal.  ``GoalPolicy.max_replans`` is enforced
+        against ``failure_replan_count``, not this total.  Reset to zero when
+        a :class:`~langgoap.goals.MultiGoal` advances between sequential
+        sub-goals.
+    ``failure_replan_count``
+        Number of failure-driven replans (``failure``, ``blacklist``,
+        ``denied``, ``unfavourable_deviation``, ``plan_exhausted``) for the
+        current (sub-)goal.  This is the counter enforced against
+        ``GoalPolicy.max_replans``.  Reset to zero on sequential
+        :class:`~langgoap.goals.MultiGoal` advance.
     ``replan_reason``
-        Why the last replan was triggered. One of ``"action_failed"``,
-        ``"state_deviation"``, ``"every_action_replan"``,
-        ``"plan_exhausted"``, ``"max_replans_exceeded"``, or
+        Why the last replan (or replan-limit stop) was triggered. One of
+        ``"action_failed"``, ``"state_deviation"``,
+        ``"every_action_replan"``, ``"plan_exhausted"``,
+        ``"max_replans_exceeded (<cap>)"``,
+        ``"max_favourable_replans_exceeded (<cap>)"``, or
         ``"subgoal_achieved"`` (only emitted when a
         :class:`~langgoap.goals.MultiGoal` advances between sequential
         sub-goals).
+    ``replan_kind``
+        Structured :class:`~langgoap.types.ReplanKind` value (string) for the
+        most recent replan, or ``None`` before any replan has occurred.
+    ``replan_counts_by_kind``
+        Per-kind replan counters mapping :class:`~langgoap.types.ReplanKind`
+        string values to counts for the current (sub-)goal.  Reset to ``{}``
+        on sequential :class:`~langgoap.goals.MultiGoal` advance.
     ``status``
         Current execution status.
     ``blacklisted_actions``

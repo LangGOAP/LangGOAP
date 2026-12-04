@@ -29,11 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unfavourable_deviation`, `plan_exhausted`, `favourable_deviation`,
   `scheduled`) (#127, #128). Only failure-driven kinds increment
   `failure_replan_count` and count against `GoalPolicy.max_replans`, while
-  `replan_count` and `replan_counts_by_kind` record all replans; favourable
-  deviations can be capped independently with
-  `GoalPolicy(max_favourable_replans=...)` and are surfaced in
-  `replan_reason` and tracer hooks (`on_replan(..., kind=...)` /
-  `aon_replan(..., kind=...)`).
+  `replan_count` and `replan_counts_by_kind` record all replans; stalling
+  actions under `EVERY_ACTION` are checked for deviations first so no-progress
+  loops still stop at `max_replans`. Favourable deviations can be capped
+  independently with `GoalPolicy(max_favourable_replans=...)` and are surfaced
+  via `replan_kind` and tracer hooks (`on_replan(..., kind=...)` /
+  `aon_replan(..., kind=...)`), while `replan_reason` keeps its existing values.
 - `GoalPolicy(max_replans=0, blacklist_fallback=True)` with a permanently
   failing action now terminates cleanly with `status="no_plan"` if the
   retried fallback plan fails again, instead of looping until
