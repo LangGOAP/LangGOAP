@@ -136,7 +136,9 @@ class GoapGraph:
             both drivers every member of a wave sees the world state from
             the start of the wave; actions declaring the same effect key
             run in separate waves, and two members returning different
-            values for one key raise ``InvalidUpdateError``.
+            values for one key raise ``InvalidUpdateError``.  When members
+            fail, each is recorded and counted against its own
+            ``max_retries``; the first in plan order is the one reported.
         history_state: What each ``ActionResult`` in ``execution_history``
             keeps of the world state.  ``"full"`` (default) stores complete
             before/after snapshots; ``"delta"`` stores only the keys an action

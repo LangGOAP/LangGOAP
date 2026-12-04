@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GoapGraph(strategy=MCTSStrategy(), tracer=t, record_expansions=True)`
   reported no search events to `t` under either driver. The bound copy shares
   the tree kept for reuse; a strategy built with its own tracer keeps it.
+- When several members of a parallel wave fail, every failure is recorded
+  in `execution_history` and counted against that action's own
+  `max_retries` (#177). Only the first failure in plan order was kept, so
+  the others ran again, unrecorded, before they were blacklisted; a
+  guard-blocked sibling was offered to its guard a second time. The first
+  failure in plan order is still the one the wave reports, and it is the
+  wave's last record.
 - Guards fail closed (#125). A guard that raises, or returns something other
   than a `GuardResult`, now blocks the action instead of being recorded as a
   `WARN`; previously the guarded action ran. A guard that is only advisory

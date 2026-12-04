@@ -10,7 +10,9 @@ Both drivers give a wave the same meaning (#129):
 * every member runs against the world state as it was at the start of the
   wave and never sees a sibling's writes;
 * every member runs, even when a sibling fails; the first failure in plan
-  order is reported and the completed siblings are kept (#16);
+  order is reported and the completed siblings are kept (#16).  Every
+  member that failed is recorded in ``execution_history`` and spends its
+  own retry budget (#177); the reported failure is the wave's last record;
 * actions whose declared effects touch the same key never share a wave, and
   two members that return different values for one key raise
   :class:`~langgraph.errors.InvalidUpdateError`, as LangGraph does for two
@@ -23,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import random
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping, Sequence
 
 from langgraph.errors import (
     ErrorCode,
@@ -174,14 +176,15 @@ def _merge_wave(
     members: list[tuple[ActionSpec, dict[str, Any]]],
     *,
     always_observe: Iterable[str],
-) -> tuple[dict[str, Any], list[ActionResult], dict[str, Any] | None]:
+) -> tuple[dict[str, Any], list[ActionResult], list[tuple[ActionSpec, dict[str, Any]]]]:
     """Merge a wave's results, in plan order, into the wave-start state.
 
     Each member's *delta* is merged, never its full snapshot: a sibling's
     stale copy of a key must not overwrite another sibling's change.
 
     Returns:
-        ``(merged_world, completed_history, first_failure)``.
+        ``(merged_world, completed_history, failures)``, with ``failures``
+        every failed member and its result, in plan order.
 
     Raises:
         InvalidUpdateError: Two successful members wrote different values to
@@ -190,14 +193,13 @@ def _merge_wave(
     """
     merged = dict(world_state)
     completed: list[ActionResult] = []
-    failure: dict[str, Any] | None = None
+    failures: list[tuple[ActionSpec, dict[str, Any]]] = []
     writers: dict[str, tuple[str, Any]] = {}
     shared_readings = set(always_observe)
     for action, result in members:
         delta = _delta(world_state, result.get("world_state", world_state))
         if result.get("status") == "action_failed":
-            if failure is None:
-                failure = result  # first failure in plan order wins
+            failures.append((action, result))
             # A failure's world_state is its pre-execution snapshot, which
             # carries a typed-form answer the HITL gate merged; keep it so the
             # operator is not asked again (#75).
@@ -229,7 +231,35 @@ def _merge_wave(
             writers[key] = (action.name, value)
             merged[key] = value
         completed.extend(result.get("execution_history", []))
-    return merged, completed, failure
+    return merged, completed, failures
+
+
+def _count_sibling_failures(
+    siblings: list[tuple[ActionSpec, dict[str, Any]]],
+    *,
+    failure_counts: Mapping[str, int],
+    blacklisted: Sequence[str],
+) -> tuple[dict[str, int], list[str]]:
+    """Spend each sibling failure's retry budget (#177).
+
+    The wave's reported failure is counted by the observer, as a sequential
+    step's is; the other members that failed in the same wave are counted
+    here, each against its own ``max_retries``.  A policy decision (guard
+    block, human denial) already carries its blacklisting count.
+    """
+    counts = dict(failure_counts)
+    blacklist = list(blacklisted)
+    for action, result in siblings:
+        decided = result.get("action_failure_counts")
+        if decided is not None and action.name in decided:
+            # A block decides "at least max_retries + 1"; never lower a
+            # count that is already past it (e.g. under blacklist_fallback).
+            counts[action.name] = max(counts.get(action.name, 0), decided[action.name])
+        else:
+            counts[action.name] = counts.get(action.name, 0) + 1
+        if counts[action.name] > action.max_retries and action.name not in blacklist:
+            blacklist.append(action.name)
+    return counts, blacklist
 
 
 class ParallelGoapExecutor:
@@ -378,7 +408,7 @@ class ParallelGoapExecutor:
             members.append(
                 (action, self._run_member_sync(state, world_state, action, idx))
             )
-        return self._finish_wave(world_state, group, members)
+        return self._finish_wave(state, world_state, group, members)
 
     def _run_member_sync(
         self,
@@ -449,18 +479,44 @@ class ParallelGoapExecutor:
 
     def _finish_wave(
         self,
+        state: GoapState,
         world_state: dict[str, Any],
         group: list[int],
         members: list[tuple[ActionSpec, dict[str, Any]]],
     ) -> dict[str, Any]:
         """Merge a wave's member results into the node's update (both drivers)."""
-        merged_world, completed, failure = _merge_wave(
+        merged_world, completed, failures = _merge_wave(
             world_state, members, always_observe=self._observation.always_observe
         )
-        if failure is not None:
+        if failures:
             # Abort the wave but keep what the other members did, so the
-            # planner does not run them again (issue #16).
-            return _abort_wave(failure, world_state=merged_world, completed=completed)
+            # planner does not run them again (issue #16).  The first failure
+            # in plan order is the one the wave reports; every other member
+            # that failed is recorded before it and spends its own retry
+            # budget (#177), so the reported failure stays the last failed
+            # record, where the observer reads it.
+            (_, reported), siblings = failures[0], failures[1:]
+            out = _abort_wave(
+                reported,
+                world_state=merged_world,
+                completed=completed
+                + [
+                    record
+                    for _, result in siblings
+                    for record in result.get("execution_history", [])
+                ],
+            )
+            if siblings:
+                counts, blacklist = _count_sibling_failures(
+                    siblings,
+                    failure_counts=reported.get(
+                        "action_failure_counts", state.get("action_failure_counts", {})
+                    ),
+                    blacklisted=state.get("blacklisted_actions", []),
+                )
+                out["action_failure_counts"] = counts
+                out["blacklisted_actions"] = blacklist
+            return out
         return {
             "world_state": merged_world,
             "current_step": max(group) + 1,
@@ -510,7 +566,7 @@ class ParallelGoapExecutor:
                 for action, idx in zip(actions, group)
             )
         )
-        return self._finish_wave(world_state, group, list(zip(actions, results)))
+        return self._finish_wave(state, world_state, group, list(zip(actions, results)))
 
     async def _run_member_async(
         self,
