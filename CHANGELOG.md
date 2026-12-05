@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ActionSpec.wait(..., wakes_on=...)` (#122): the event kinds that can end
+  a wait, or a predicate on the event. A notify whose event the wait does
+  not listen to runs no `on_resume`, no sensor and no graph, and leaves the
+  thread as it is; the executor applies the same filter to a
+  `Command(resume=event)` sent to the compiled graph. An event without a
+  kind, a notify without an event, and a wait without `wakes_on` are looked
+  at as before. Also accepted by `goap_action` and `GoapAction`.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
