@@ -10,6 +10,7 @@ from datetime import timedelta
 from types import MappingProxyType
 from typing import Any, Callable, Iterable, cast
 
+from langgoap._strict_costs import evaluate_cost
 from langgoap._worker import run_in_worker
 from langgoap.qos import ActionQos
 from langgoap.state import require_hashable_values
@@ -60,6 +61,11 @@ class ActionSpec:
             state keys the callable may produce.  Must be ``None`` for
             static effects.
         cost: Static cost or callable that computes cost from world state.
+            A cost function should read the state it is given, not the
+            world: read live data (traffic, prices) with a sensor that writes
+            it into the world state, and list the keys read in
+            ``cost_keys``.  ``GoapGraph(strict_costs=True)`` enforces this
+            (#139).
         cost_keys: For a cost function, the state keys it reads (``()`` when
             it reads nothing the search changes). The planner then asks it
             once per distinct value of those keys in a planning call, keeps
@@ -421,9 +427,13 @@ class ActionSpec:
         return self.effects  # type: ignore[return-value]
 
     def get_cost(self, world_state: dict[str, Any] | None = None) -> float:
-        """Resolve the cost, calling the cost function if dynamic."""
+        """Resolve the cost, calling the cost function if dynamic.
+
+        Inside :func:`~langgoap.planner.costs.strict_costs` the function sees a
+        read-only state and is checked for determinism (#139).
+        """
         if callable(self.cost):
-            return self.cost(world_state or {})
+            return cast(float, evaluate_cost(self, world_state or {}))
         return self.cost
 
     def has_effects(self) -> bool:
