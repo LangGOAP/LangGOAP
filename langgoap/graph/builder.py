@@ -23,12 +23,13 @@ from typing import (
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig, RunnableLambda
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Checkpointer, Command
 
-from langgoap.actions import ActionSpec, ensure_unique_action_names
+from langgoap.actions import ActionSpec, ensure_unique_action_names, wait_wakes_on
 from langgoap.conditions import AsyncConditionResolver, ConditionResolver
 from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.graph.nodes import (
@@ -70,6 +71,24 @@ logger = logging.getLogger(__name__)
 # Evicted threads remain paused in the checkpointer and are still served
 # transparently by ``waiting()`` / ``notify()`` / ``resume()``.
 _DEFAULT_MAX_KNOWN_THREADS = 1024
+
+
+def _broadcast_keys(keys: Iterable[str] | None) -> frozenset[str] | None:
+    if isinstance(keys, str):
+        raise TypeError(
+            f"notify_all keys must be an iterable of state keys, not a string; "
+            f"did you mean keys=({keys!r},)?"
+        )
+    return None if keys is None else frozenset(keys)
+
+
+def _root_thread_id(config: Mapping[str, Any]) -> str | None:
+    """The thread id of a root-graph checkpoint; ``None`` for a subgraph's."""
+    configurable = config.get("configurable", {})
+    if configurable.get("checkpoint_ns"):
+        return None
+    thread_id = configurable.get("thread_id")
+    return str(thread_id) if thread_id is not None else None
 
 
 class GoapGraph:
@@ -191,8 +210,10 @@ class GoapGraph:
         graph.notify("o-1", event)          # wakes a wait; never answers a question
         graph.resume(True, thread_id="o-1") # answers a question; never ends a wait
         graph.waiting("o-1")                # the interrupt payload, or None
+        graph.notify_all(event, keys=["weather"])  # every wait that could end
 
-    ``astart``, ``anotify``, ``aresume`` and ``awaiting`` are the async forms.
+    ``astart``, ``anotify``, ``anotify_all``, ``aresume`` and ``awaiting`` are
+    the async forms.
     The calls may come from several OS threads; runs are still serialised.
     """
 
@@ -653,9 +674,73 @@ class GoapGraph:
         The wait asks the sensors and ends only if one of its keys changed, so
         notifying too often is harmless.  A thread that is unknown, finished,
         or paused on a question is left alone and ``None`` is returned.
-        ``event`` is the resume value; waits ignore it.
+        ``event`` is the resume value.  A wait declared with ``wakes_on``
+        ignores an event it does not listen to without asking the sensors
+        (#122); other waits ignore the event.
         """
         return self._post(thread_id, "notify", event)
+
+    def notify_all(
+        self, event: Any = None, *, keys: Iterable[str] | None = None
+    ) -> dict[str, GoapResult | None]:
+        """Broadcast a world change to the waiting threads it can affect (#166).
+
+        Finds the threads paused in a wait (in the checkpointer, so threads
+        another :class:`GoapGraph` or process started are included) and
+        notifies each one whose wait could end:
+
+        * with ``keys``, its watched keys (effect keys, ``observe`` and the
+          graph's ``always_observe``) include one of them; and
+        * its ``wakes_on`` (#122) accepts ``event``.
+
+        The others are not sensed and not run.  With neither filter every
+        waiting thread is notified, as calling :meth:`notify` on each would.
+        Threads run one after another.
+
+        Returns:
+            The threads notified, each mapped to what :meth:`notify` returned
+            for it.  Listing the threads reads every checkpoint the
+            checkpointer holds, so on a large store prefer :meth:`notify`
+            with the thread ids the application already knows.
+        """
+        watched = _broadcast_keys(keys)
+        notified: dict[str, GoapResult | None] = {}
+        for thread_id in self._thread_ids_sync():
+            if self._may_wake(self.waiting(thread_id), event, watched):
+                notified[thread_id] = self.notify(thread_id, event)
+        return notified
+
+    def _thread_ids_sync(self) -> list[str]:
+        """Every thread with a checkpoint, then any only this object knows of."""
+        seen = dict.fromkeys(
+            _root_thread_id(tup.config) for tup in self._saver().list(None)
+        )
+        with self._lock:
+            seen.update(dict.fromkeys(self._known))
+        return [t for t in seen if t is not None]
+
+    def _saver(self) -> BaseCheckpointSaver:
+        """The checkpointer :attr:`compiled` was built with (always a saver)."""
+        saver = self.compiled.checkpointer
+        if not isinstance(saver, BaseCheckpointSaver):
+            raise TypeError(f"the thread API needs a checkpointer, got {saver!r}")
+        return saver
+
+    def _may_wake(
+        self,
+        pending: dict[str, Any] | None,
+        event: Any,
+        keys: frozenset[str] | None,
+    ) -> bool:
+        """Whether a thread paused on *pending* is in a wait *event* / *keys* can end."""
+        if pending is None or pending.get("type") != WAIT_INTERRUPT:
+            return False
+        action = self._by_name.get(str(pending.get("action")))
+        if action is None or not action.is_wait:
+            return False
+        if keys is not None and keys.isdisjoint(self._observation.keys(action)):
+            return False
+        return wait_wakes_on(action, event)
 
     def resume(self, value: Any, *, thread_id: str) -> GoapResult | None:
         """Answer the question the thread is paused on (an approval, a form).
@@ -737,18 +822,21 @@ class GoapGraph:
         )
 
     def _look_sync(
-        self, thread_id: str, pending: dict[str, Any] | None
+        self, thread_id: str, pending: dict[str, Any] | None, event: Any = None
     ) -> tuple[bool, Any, GoapResult | None]:
         """Look before waking: ``(looked, value, cached_state)``.
 
         ``looked`` is False when the thread is not a known wait (the caller falls
         back to a plain resume).  Otherwise ``value`` is ``None`` when nothing
         changed, so the graph need not run, or the resume value to run it with.
+        An event the wait does not listen to changes nothing without a look (#122).
         """
         found = self._wait_to_look_at(thread_id, pending)
         if found is None:
             return False, None, None
         action, state = found
+        if not wait_wakes_on(action, event):
+            return True, None, state
         base = state["world_state"]
         world_state = dict(base)
         sensed = self._observation.look_sync(action, world_state)
@@ -756,13 +844,15 @@ class GoapGraph:
         return True, self._looked(base, world_state, sensed, fresh), state
 
     async def _look_async(
-        self, thread_id: str, pending: dict[str, Any] | None
+        self, thread_id: str, pending: dict[str, Any] | None, event: Any = None
     ) -> tuple[bool, Any, GoapResult | None]:
         """Async :meth:`_look_sync`."""
         found = self._wait_to_look_at(thread_id, pending)
         if found is None:
             return False, None, None
         action, state = found
+        if not wait_wakes_on(action, event):
+            return True, None, state
         base = state["world_state"]
         world_state = dict(base)
         sensed = await self._observation.look_async(action, world_state)
@@ -802,7 +892,7 @@ class GoapGraph:
                 else:
                     pending = self.waiting(thread)
                 looked, value, cached_state = (
-                    self._look_sync(thread, pending)
+                    self._look_sync(thread, pending, call_payload)
                     if call_kind == "notify"
                     else (False, None, None)
                 )
@@ -862,6 +952,26 @@ class GoapGraph:
         """Async :meth:`notify`."""
         return await self._apost(thread_id, "notify", event)
 
+    async def anotify_all(
+        self, event: Any = None, *, keys: Iterable[str] | None = None
+    ) -> dict[str, GoapResult | None]:
+        """Async :meth:`notify_all`."""
+        watched = _broadcast_keys(keys)
+        notified: dict[str, GoapResult | None] = {}
+        for thread_id in await self._thread_ids_async():
+            if self._may_wake(await self.awaiting(thread_id), event, watched):
+                notified[thread_id] = await self.anotify(thread_id, event)
+        return notified
+
+    async def _thread_ids_async(self) -> list[str]:
+        """Async :meth:`_thread_ids_sync`."""
+        seen = dict.fromkeys(
+            [_root_thread_id(tup.config) async for tup in self._saver().alist(None)]
+        )
+        with self._lock:
+            seen.update(dict.fromkeys(self._known))
+        return [t for t in seen if t is not None]
+
     async def aresume(self, value: Any, *, thread_id: str) -> GoapResult | None:
         """Async :meth:`resume`."""
         return await self._apost(thread_id, "resume", value)
@@ -898,7 +1008,7 @@ class GoapGraph:
                 else:
                     pending = await self.awaiting(thread)
                 looked, value, cached_state = (
-                    await self._look_async(thread, pending)
+                    await self._look_async(thread, pending, call_payload)
                     if call_kind == "notify"
                     else (False, None, None)
                 )
