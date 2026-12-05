@@ -22,6 +22,7 @@ from __future__ import annotations
 from langgoap.tracing._context import current_thread_id
 from langgoap.tracing._protocol import PlanningTracer
 from langgoap.tracing._safe_proxy import SafeTracerProxy
+from langgoap.tracing.decision_log import DecisionLogTracer
 from langgoap.tracing.langsmith import LangSmithTracer
 from langgoap.tracing.logging import LoggingTracer
 from langgoap.tracing.multi import MultiTracer
@@ -35,6 +36,7 @@ __all__ = [
     "MultiTracer",
     "LangSmithTracer",
     "OpenTelemetryTracer",
+    "DecisionLogTracer",
     "SafeTracerProxy",
     "current_thread_id",
 ]

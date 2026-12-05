@@ -17,6 +17,7 @@ from langgraph.types import interrupt
 from langgoap._sansio import Batch, Steps, drive_async, drive_sync
 from langgoap._worker import run_in_worker
 from langgoap.actions import ActionContractError, ActionSpec, ensure_unique_action_names
+from langgoap.callbacks import LLM_ROLE_METADATA_KEY, llm_role
 from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.graph.nodes._execution import (
     OBSERVATION_REQUESTS,
@@ -504,7 +505,8 @@ def answer_sync(runner: StepRunner, request: Any) -> Any:
         execute = request.action.execute
         if execute is None:
             return None
-        return call_with_injections(execute, request.world_state)
+        with llm_role(action_llm_role(request.action)):
+            return call_with_injections(execute, request.world_state)
     if isinstance(request, _Sleep):
         return time.sleep(request.seconds)
     if isinstance(request, _Runnable):
@@ -533,7 +535,8 @@ async def answer_async(runner: StepRunner, request: Any) -> Any:
     if isinstance(request, OBSERVATION_REQUESTS):
         return await runner._observation.answer_async(request)
     if isinstance(request, _Attempt):
-        return await async_execute_action(request.action, request.world_state)
+        with llm_role(action_llm_role(request.action)):
+            return await async_execute_action(request.action, request.world_state)
     if isinstance(request, _Sleep):
         return await asyncio.sleep(request.seconds)
     if isinstance(request, _Runnable):
@@ -847,6 +850,12 @@ def _assume_done(
     declared = action.get_effects(world_state)
     world_state.update(declared)
     world_state.update(outcome.get("sensed") or {})
+
+
+def action_llm_role(action: ActionSpec) -> str | None:
+    """The role an action declares for its model calls (``metadata["llm_role"]``)."""
+    role = (action.metadata or {}).get(LLM_ROLE_METADATA_KEY)
+    return None if role is None else str(role)
 
 
 async def async_execute_action(action: ActionSpec, world_state: dict[str, Any]) -> Any:

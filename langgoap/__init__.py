@@ -42,7 +42,12 @@ from langgoap.calibration import (
     EmpiricalTransitionModel,
     build_snapshot,
 )
-from langgoap.callbacks import DEFAULT_COST_PER_1K_TOKENS, CostAccumulator
+from langgoap.callbacks import (
+    DEFAULT_COST_PER_1K_TOKENS,
+    CostAccumulator,
+    current_llm_role,
+    llm_role,
+)
 from langgoap.conditions import (
     AsyncConditionResolver,
     ConditionResolver,
@@ -218,6 +223,7 @@ from langgoap.termination import (
     TerminationPolicy,
 )
 from langgoap.tracing import (
+    DecisionLogTracer,
     LangSmithTracer,
     LoggingTracer,
     MultiTracer,
@@ -369,6 +375,8 @@ __all__ = [
     "run_guards_sync",
     # LLM cost / token accounting
     "CostAccumulator",
+    "llm_role",
+    "current_llm_role",
     "DEFAULT_COST_PER_1K_TOKENS",
     # Action QoS / retry policy
     "ActionQos",
@@ -433,6 +441,7 @@ __all__ = [
     "MultiTracer",
     "LangSmithTracer",
     "OpenTelemetryTracer",
+    "DecisionLogTracer",
     "current_thread_id",
     # Stream events
     "GoapStreamEvent",
