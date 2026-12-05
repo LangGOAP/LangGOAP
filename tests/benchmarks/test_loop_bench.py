@@ -179,3 +179,35 @@ def test_bench_loop_multigoal_any(benchmark: object) -> None:
     result = benchmark(graph.invoke, goal=goal, world_state={})  # type: ignore[call-arg]
     assert result["status"] == "goal_achieved"
     assert result["world_state"].get("quick_done") is True
+
+
+# ---------------------------------------------------------------------------
+# Checkpointed runs: the recorded steps behind at-most-once actions (#141)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("checkpointed", [False, True])
+def test_bench_loop_10_steps_checkpointed(
+    benchmark: object, checkpointed: bool
+) -> None:
+    """A 10-step plan with and without a checkpointer.
+
+    With one, each action records its admission (guards, ``on_action_start``,
+    the intent) as a LangGraph task, so a resume does not repeat it.  Without
+    one nothing is recorded.  The difference is the per-action cost of that
+    record on trivial actions.
+    """
+    from itertools import count
+
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    graph, goal, ws = _chain_graph(10)
+    compiled = graph.compile(checkpointer=InMemorySaver() if checkpointed else None)
+    threads = count()
+
+    def run() -> dict:
+        config = {"configurable": {"thread_id": f"t{next(threads)}"}}
+        return compiled.invoke(graph.initial_state(goal, ws), config)
+
+    result = benchmark(run)  # type: ignore[operator]
+    assert result["status"] == "goal_achieved"

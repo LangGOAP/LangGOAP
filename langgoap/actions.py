@@ -109,6 +109,19 @@ class ActionSpec:
         on_resume: For a wait, a callable ``(world_state) -> None`` (sync or
             async) run after every resume, before the sensors are asked.
         wait_payload: For a wait, extra entries for its interrupt payload.
+        idempotent: ``True`` when running the action twice has the effect of
+            running it once (it passes :func:`~langgoap.current_idempotency_key`
+            to a provider that dedupes, say).  A run resumed into the action
+            after a crash or an interrupt re-runs it without reconciling.
+            An ``ActionQos(idempotent=True)`` counts too.
+        reconcile: ``(world_state) -> "done" | "not_done" | "unknown"`` (sync
+            or async): asked when a run resumes into this action and nothing
+            recorded its result (issue #141).  ``"done"`` applies the declared
+            effects without running it again, ``"not_done"`` runs it,
+            ``"unknown"`` asks a human with a ``{"type": "reconcile"}``
+            interrupt.  Without one, the sensors are asked whether the
+            declared effects already hold; if no sensor reports them the
+            action runs again, as before.
     """
 
     name: str = ""
@@ -142,6 +155,9 @@ class ActionSpec:
     is_wait: bool = False
     on_resume: Callable[..., Any] | None = None
     wait_payload: Mapping[str, Any] | None = None
+    # At-most-once execution (issue #141)
+    idempotent: bool = False
+    reconcile: Callable[..., Any] | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -154,6 +170,12 @@ class ActionSpec:
                     "functools.partial has no name to default to)."
                 )
             object.__setattr__(self, "name", derived)
+        if self.reconcile is not None and not callable(self.reconcile):
+            raise TypeError(
+                f"ActionSpec({self.name!r}): reconcile must be a callable "
+                "(world_state) -> 'done' | 'not_done' | 'unknown', got "
+                f"{self.reconcile!r}"
+            )
         if isinstance(self.observe, str):
             raise TypeError(
                 "ActionSpec.observe must be an iterable of state keys, not a "
@@ -276,6 +298,7 @@ class ActionSpec:
             "qos": self.qos.to_dict() if self.qos is not None else None,
             "can_rerun": self.can_rerun,
             "read_only": self.read_only,
+            "idempotent": self.idempotent,
             "utility": (
                 None if self.utility is None or callable(self.utility) else self.utility
             ),
@@ -323,6 +346,7 @@ class ActionSpec:
             qos=ActionQos.from_dict(qos) if qos is not None else None,
             can_rerun=bool(data.get("can_rerun", True)),
             read_only=bool(data.get("read_only", False)),
+            idempotent=bool(data.get("idempotent", False)),
             utility=data.get("utility"),
             require_human_approval=bool(data.get("require_human_approval", False)),
             human_input_key=data.get("human_input_key"),
@@ -536,6 +560,8 @@ def goap_action(
     is_wait: bool = False,
     on_resume: Callable[..., Any] | None = None,
     wait_payload: Mapping[str, Any] | None = None,
+    idempotent: bool = False,
+    reconcile: Callable[..., Any] | None = None,
 ) -> Callable[[Callable[..., Any]], ActionSpec]:
     """Decorator that converts a function into an ActionSpec.
 
@@ -607,6 +633,8 @@ def goap_action(
             is_wait=is_wait,
             on_resume=on_resume,
             wait_payload=wait_payload,
+            idempotent=idempotent,
+            reconcile=reconcile,
         )
 
     return wrapper
@@ -647,6 +675,8 @@ class GoapAction:
     qos: ActionQos | None = None
     can_rerun: bool = True
     read_only: bool = False
+    #: Running it twice is harmless; see ``ActionSpec.idempotent``.
+    idempotent: bool = False
     utility: float | CostFunction | None = None
     require_human_approval: bool | type = False
     human_input_key: str | None = None
@@ -694,6 +724,12 @@ class GoapAction:
         the sensors are asked.  Override it; may be ``async``."""
         return None
 
+    def reconcile(self, state: dict[str, Any]) -> Any:
+        """Did an interrupted run of this action complete?  Override it to
+        answer ``"done"``, ``"not_done"`` or ``"unknown"``; may be ``async``.
+        See ``ActionSpec.reconcile``."""
+        return None
+
     def validate_effects(
         self, pre_state: dict[str, Any], post_state: dict[str, Any]
     ) -> bool:
@@ -735,6 +771,9 @@ class GoapAction:
         custom_on_resume = None
         if self.is_wait and type(self).on_resume is not GoapAction.on_resume:
             custom_on_resume = self.on_resume
+        custom_reconcile = (
+            self.reconcile if type(self).reconcile is not GoapAction.reconcile else None
+        )
 
         # The default cost() is the constant 1.0: hand the planner the number,
         # not a callable, so class-based actions keep its heuristic (#118).
@@ -773,4 +812,6 @@ class GoapAction:
             is_wait=self.is_wait,
             on_resume=custom_on_resume,
             wait_payload=self.wait_payload,
+            idempotent=self.idempotent,
+            reconcile=custom_reconcile,
         )

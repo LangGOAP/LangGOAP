@@ -52,22 +52,29 @@ def _apply_result(
         world_state.update(raw_result)
         return True
     if raw_result is not None:
-        # ``None`` is the documented "apply the declared effects" return;
-        # anything else is almost certainly a mistake (a tool returning a
-        # string, a forgotten dict wrapper) and used to vanish silently (#64).
-        logger.warning(
-            "Action %r execute() returned %s, not a dict; ignoring the value "
-            "and applying the declared effects. Return a dict to update "
-            "world_state, or None to apply the declared effects.",
-            action.name,
-            type(raw_result).__name__,
-        )
+        warn_non_dict_return(action, raw_result)
     if transition_model is not None:
         sample_rng = rng if rng is not None else random.Random()
         world_state.update(transition_model.sample(world_state, action, sample_rng))
         return False
     world_state.update(action.get_effects(world_state))
     return False
+
+
+def warn_non_dict_return(action: ActionSpec, raw_result: Any) -> None:
+    """Report an ``execute`` that returned neither a dict nor ``None``.
+
+    ``None`` is the documented "apply the declared effects" return; anything
+    else is almost certainly a mistake (a tool returning a string, a
+    forgotten dict wrapper) and used to vanish silently (#64).
+    """
+    logger.warning(
+        "Action %r execute() returned %s, not a dict; ignoring the value "
+        "and applying the declared effects. Return a dict to update "
+        "world_state, or None to apply the declared effects.",
+        action.name,
+        type(raw_result).__name__,
+    )
 
 
 EffectsMode = Literal["declared", "merged", "observed"]
