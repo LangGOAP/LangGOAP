@@ -466,9 +466,19 @@ key, estimate distances and explain a missing plan in terms of the
 predicate (`wait_minutes >= 20`). Inside a predicate equality is strict:
 `Eq(True)` does not match `1`. Effects still set values. Conditions over
 several keys, or anything an equality-and-comparison algebra cannot say,
-still belong in a sensor or a condition resolver. See
-`docs/design/condition-predicates.md` for the later phases (closed-world
-goals, numeric effects, strict plain equality).
+still belong in a sensor or a condition resolver.
+
+Conditions are open-world: a key that was never set matches no value, so
+`{"error": None}` does not hold for a state without `error`. Pass
+`closed_world=True` to a `GoalSpec` or an `ActionSpec` to read a missing
+key as `None` for its own conditions: `{"error": None}` then holds when
+`error` was never set, and `Absent()` also holds when it is set to `None`.
+The conditions are rewritten into the open-world form when the goal or
+action is built, so `goal.conditions` shows exactly what the planner checks
+(`{"error": AnyOf(Eq(None), Absent())}`).
+
+See `docs/design/condition-predicates.md` for the later phases (numeric
+effects, strict plain equality).
 
 ## Sensors, guards and condition resolvers
 

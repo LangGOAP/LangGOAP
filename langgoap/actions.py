@@ -11,7 +11,12 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterable, cast
 
 from langgoap._worker import run_in_worker
-from langgoap.predicates import Predicate, decode_conditions, encode_conditions
+from langgoap.predicates import (
+    Predicate,
+    closed_world_conditions,
+    decode_conditions,
+    encode_conditions,
+)
 from langgoap.qos import ActionQos
 from langgoap.state import require_hashable_values
 from langgoap.types import CostFunction
@@ -143,6 +148,8 @@ class ActionSpec:
     is_wait: bool = False
     on_resume: Callable[..., Any] | None = None
     wait_payload: Mapping[str, Any] | None = None
+    # Read a missing key as None for the preconditions (#157, phase 2).
+    closed_world: bool = False
     # Whether a precondition is a predicate (#157); A* reads it per search.
     _has_predicates: bool = field(init=False, default=False, repr=False, compare=False)
 
@@ -186,7 +193,13 @@ class ActionSpec:
                 "apply to a wait; build the action with ActionSpec.wait(...)."
             )
         # preconditions is always a Mapping; wrap for immutability.
-        if not isinstance(self.preconditions, MappingProxyType):
+        if self.closed_world:
+            object.__setattr__(
+                self,
+                "preconditions",
+                MappingProxyType(closed_world_conditions(self.preconditions)),
+            )
+        elif not isinstance(self.preconditions, MappingProxyType):
             object.__setattr__(
                 self, "preconditions", MappingProxyType(dict(self.preconditions))
             )
@@ -306,6 +319,7 @@ class ActionSpec:
             "wait_payload": (
                 dict(self.wait_payload) if self.wait_payload is not None else None
             ),
+            "closed_world": self.closed_world,
         }
 
     @classmethod
@@ -347,6 +361,7 @@ class ActionSpec:
             observe=tuple(data.get("observe") or ()),
             is_wait=bool(data.get("is_wait", False)),
             wait_payload=data.get("wait_payload"),
+            closed_world=bool(data.get("closed_world", False)),
         )
 
     @classmethod
@@ -551,6 +566,7 @@ def goap_action(
     is_wait: bool = False,
     on_resume: Callable[..., Any] | None = None,
     wait_payload: Mapping[str, Any] | None = None,
+    closed_world: bool = False,
 ) -> Callable[[Callable[..., Any]], ActionSpec]:
     """Decorator that converts a function into an ActionSpec.
 
@@ -622,6 +638,7 @@ def goap_action(
             is_wait=is_wait,
             on_resume=on_resume,
             wait_payload=wait_payload,
+            closed_world=closed_world,
         )
 
     return wrapper
@@ -678,6 +695,7 @@ class GoapAction:
     is_wait: bool = False
     #: Extra entries for a wait's interrupt payload.
     wait_payload: dict[str, Any] | None = None
+    closed_world: bool = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -788,4 +806,5 @@ class GoapAction:
             is_wait=self.is_wait,
             on_resume=custom_on_resume,
             wait_payload=self.wait_payload,
+            closed_world=self.closed_world,
         )
