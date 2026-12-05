@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `langgoap mcp` (#160, extra `langgoap[mcp]`): an MCP server with
+  `langgoap_lint`, `langgoap_plan_dry_run` (plan without executing) and
+  `langgoap_explain`, so a coding assistant can check the catalogs it
+  writes. Catalogs and goals are `module:variable` references (goals may
+  also be an object of conditions); each call re-executes the referenced
+  module from source, so edits are seen. stdio by default,
+  `--transport streamable-http` to serve over HTTP. The tool bodies are
+  plain functions in `langgoap.integrations.mcp`.
 - `validate_domain(actions, goal=None, world_state=None, *, tool_maps=None)`
   and `langgoap lint` (#151): static checks for duplicate names,
   unreachable goal keys, unknown per-tool map keys, unproducible
