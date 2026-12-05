@@ -58,6 +58,7 @@ from langgoap.graph.nodes import (
     ParallelGoapExecutor,
     async_execute_action,
 )
+from langgoap.graph.options import GoapOptions
 from langgoap.graph.state import (
     ActionResult,
     GoapResult,
@@ -82,6 +83,7 @@ from langgoap.history import (
     compute_goal_hash,
 )
 from langgoap.integrations import (
+    ActionOverrides,
     EffectValidator,
     GoapSubgraph,
     add_goap_subgraph,
@@ -255,6 +257,8 @@ __all__ = [
     # Integrations (low-code LangGraph on-ramp)
     "EffectValidator",
     "create_goap_agent",
+    "ActionOverrides",
+    "GoapOptions",
     "create_goap_tool",
     "create_goap_subagent",
     "format_goap_result",

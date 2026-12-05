@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `GoapOptions` (#148): one frozen value with every `GoapGraph` option,
+  accepted by `GoapGraph(options=...)`, `create_goap_agent`, `GoapSubgraph`,
+  `add_goap_subgraph` and the DeepAgents bridges, which also take the same
+  names as keywords. Every on-ramp forwards it along one path, so the
+  options they used to drop (`effect_mode`, `goal`, `checkpointer`,
+  `on_stop`, `max_actions`, `always_observe`) now arrive, and a misspelt
+  option raises the same `TypeError` everywhere. Keywords override the
+  options object by one rule on every on-ramp (those differing from their
+  default win), and the deprecated `effects=` mode keyword is accepted,
+  with a warning, by all of them, `graph_kwargs=` included.
+  `GoapSubgraph` / `add_goap_subgraph` reject a `checkpointer` option,
+  since a sub-graph uses its parent's; pass `compile(checkpointer=...)` to
+  run one standalone.
+- `ActionOverrides` (#148): `create_goap_agent(tools, goal, actions={"search":
+  ActionOverrides(preconditions=..., effects=..., cost=...)})`. A name that
+  is not one of the tools raises `ValueError`.
+- `create_goap_agent`'s goal is the graph's default: `agent.invoke({"world_state":
+  ...})` runs it, and a `GoapGraph(goal=...)` compiled graph does the same.
+- Errors that say what to do (#148): a raw LangChain tool given to
+  `GoapGraph` says to wrap it with `goapify_tool`; `GoalSpec("a")` names
+  the mapping it needs; a zero-argument `@goap_action` is rejected when
+  it is defined.
+
+### Deprecated
+
+- `GoapGraph(effects=...)` is now `effect_mode=` (same values);
+  `create_goap_agent`'s 15 per-tool maps (`effects=`, `costs=`, ...) give
+  way to `actions=` with `ActionOverrides`; the DeepAgents bridges'
+  `graph_kwargs=` to `options=`. Each still works, with a
+  `DeprecationWarning`, for one minor release. Unlike before, a per-tool
+  map naming an unknown tool raises.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as

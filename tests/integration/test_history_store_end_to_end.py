@@ -233,7 +233,7 @@ class TestFailureIndexAccuracy:
             GoapGraph(
                 acts,
                 sensors=[lambda ws: dict(world)],
-                effects="observed",
+                effect_mode="observed",
                 history=history,
             ),
             goal,

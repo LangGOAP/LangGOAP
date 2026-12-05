@@ -35,6 +35,7 @@ stored in ``world_state[result_key]`` at execution time while the
 
 from __future__ import annotations
 
+from dataclasses import dataclass, fields
 from datetime import timedelta
 from typing import Any, Callable
 
@@ -96,6 +97,37 @@ def _strict_runner(tool: BaseTool) -> BaseTool:
             update={"handle_tool_error": False, "handle_validation_error": False}
         )
     return tool
+
+
+@dataclass(frozen=True, kw_only=True)
+class ActionOverrides:
+    """What a LangChain tool means to the planner, for :func:`create_goap_agent`.
+
+    The fields are :func:`goapify_tool`'s keyword arguments, with the same
+    defaults; ``create_goap_agent(tools, goal, actions={"search":
+    ActionOverrides(effects={"found": True}, cost=2)})`` replaces the
+    per-tool ``effects={...}``, ``costs={...}``, ... maps (#148).
+    """
+
+    preconditions: dict[str, Any] | None = None
+    effects: dict[str, Any] | None = None
+    cost: float = 1.0
+    resources: dict[str, float] | None = None
+    duration: timedelta | None = None
+    max_retries: int = 0
+    effect_validator: EffectValidator | None = None
+    result_key: str | None = None
+    qos: ActionQos | None = None
+    require_human_approval: bool | type = False
+    human_input_key: str | None = None
+    can_rerun: bool = True
+    read_only: bool = False
+    utility: float | CostFunction | None = None
+    metadata: dict[str, Any] | None = None
+
+    def as_kwargs(self) -> dict[str, Any]:
+        """The overrides as :func:`goapify_tool` keyword arguments."""
+        return {f.name: getattr(self, f.name) for f in fields(self)}
 
 
 def goapify_tool(
@@ -263,4 +295,4 @@ def goapify_tool(
     )
 
 
-__all__ = ["goapify_tool", "EffectValidator"]
+__all__ = ["ActionOverrides", "goapify_tool", "EffectValidator"]

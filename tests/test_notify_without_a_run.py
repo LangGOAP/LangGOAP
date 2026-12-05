@@ -68,7 +68,7 @@ def _graph(
         ],
         goal=GOAL,
         sensors=[world.sense],
-        effects="observed",
+        effect_mode="observed",
         checkpointer=saver,
         **kw,
     )

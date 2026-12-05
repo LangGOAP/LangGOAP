@@ -26,7 +26,7 @@ can pick it up.
 ```python
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
-from langgoap import create_goap_agent, rehydrate_state
+from langgoap import ActionOverrides, create_goap_agent, rehydrate_state
 
 # A small counter so the demo can simulate the cheap writer flaking out
 # on its first N invocations.  Flip `fail_fast_n_times` to 1 to see the
@@ -65,30 +65,28 @@ agent = create_goap_agent(
     tools=[research_topic, write_article_fast, write_article_premium, publish_article],
     goal="Publish an article about GOAP for LangGraph",
     llm=ChatOpenAI(model="gpt-4o-mini", temperature=0),
-    # Preconditions/effects keep the planner honest — never LLM-inferred.
-    preconditions={
-        "write_article_fast":    {"have_brief": True},
-        "write_article_premium": {"have_brief": True},
-        "publish_article":       {"have_draft": True},
-    },
-    effects={
-        "research_topic":        {"have_brief": True},
-        "write_article_fast":    {"have_draft": True},
-        "write_article_premium": {"have_draft": True},
-        "publish_article":       {"published":  True},
-    },
-    # A* minimizes total cost. Omitted tools default to cost=1.0.
-    costs={
-        "research_topic":        1.0,
-        "write_article_fast":    1.0,
-        "write_article_premium": 5.0,
-        "publish_article":       1.0,
-    },
-    # Wire each tool's return value into the next tool's input.
-    result_keys={
-        "research_topic":        "brief",
-        "write_article_fast":    "draft",
-        "write_article_premium": "draft",
+    # What each tool needs and does keeps the planner honest — never LLM-inferred.
+    # A* minimizes total cost (tools default to cost=1.0); result_key wires a
+    # tool's return value into the next tool's input.
+    actions={
+        "research_topic": ActionOverrides(
+            effects={"have_brief": True}, result_key="brief"
+        ),
+        "write_article_fast": ActionOverrides(
+            preconditions={"have_brief": True},
+            effects={"have_draft": True},
+            cost=1.0,
+            result_key="draft",
+        ),
+        "write_article_premium": ActionOverrides(
+            preconditions={"have_brief": True},
+            effects={"have_draft": True},
+            cost=5.0,
+            result_key="draft",
+        ),
+        "publish_article": ActionOverrides(
+            preconditions={"have_draft": True}, effects={"published": True}
+        ),
     },
 )
 

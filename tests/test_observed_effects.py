@@ -1,6 +1,6 @@
 """Observed effects: after an action, the sensors say what happened (issue #96).
 
-With ``effects="observed"`` the executor assumes the declared effects, asks the
+With ``effect_mode="observed"`` the executor assumes the declared effects, asks the
 sensors, and lets what they report for the action's keys win.  An action no
 longer has to re-read its own facts and return them.
 """
@@ -32,7 +32,9 @@ class Platform:
 
 
 def _graph(platform: Platform, actions: list[ActionSpec], **options: Any) -> GoapGraph:
-    return GoapGraph(actions, sensors=[platform.sense], effects="observed", **options)
+    return GoapGraph(
+        actions, sensors=[platform.sense], effect_mode="observed", **options
+    )
 
 
 class TestObservedEffects:
@@ -112,7 +114,7 @@ class TestObservedEffects:
                 {"kitchen": "cooking", "accepted_delay": True},
             )
         ]
-        graph = GoapGraph(actions, sensors=[sense], effects="observed")
+        graph = GoapGraph(actions, sensors=[sense], effect_mode="observed")
         result = graph.invoke(GoalSpec(conditions={"kitchen": "cooking"}))
         assert result["status"] == "goal_achieved"
         assert result["world_state"]["accepted_delay"] is True
@@ -134,7 +136,7 @@ class TestObservedEffects:
                 execute=lambda ws: {"note": "by hand"},
             )
         ]
-        graph = GoapGraph(actions, sensors=[sense], effects="observed")
+        graph = GoapGraph(actions, sensors=[sense], effect_mode="observed")
         result = graph.invoke(GoalSpec(conditions={"done": True}), {"note": ""})
         assert result["world_state"]["note"] == "by hand"
         assert seen[-1]["note"] == "by hand"
@@ -180,11 +182,11 @@ class TestDeclaredIsStillTheDefault:
 
     def test_observed_without_sensors_is_refused(self) -> None:
         with pytest.raises(ValueError, match="sensors"):
-            GoapGraph([ActionSpec("a", {}, {"x": True})], effects="observed")
+            GoapGraph([ActionSpec("a", {}, {"x": True})], effect_mode="observed")
 
     def test_unknown_mode_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="effects"):
-            GoapGraph([ActionSpec("a", {}, {"x": True})], effects="guessed")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="effect_mode"):
+            GoapGraph([ActionSpec("a", {}, {"x": True})], effect_mode="guessed")  # type: ignore[arg-type]
 
 
 class TestObserveField:

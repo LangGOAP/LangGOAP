@@ -108,7 +108,7 @@ def build(platform: Platform, tracer: Decisions) -> GoapGraph:
             platform.sense,
             lambda ws: {"settled": ws["courier"] or ws["refunded"]},
         ],
-        effects="observed",
+        effect_mode="observed",
         tracer=tracer,
         max_actions=20,
     )

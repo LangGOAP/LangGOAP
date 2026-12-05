@@ -168,9 +168,14 @@ class TestGoapGraphOption:
         assert actual_cost("delta") == actual_cost("full") == 7.0
 
     def test_on_ramps_accept_the_option(self) -> None:
-        for fn in (create_goap_agent, add_goap_subgraph, GoapSubgraph.__init__):
-            assert "history_state" in inspect.signature(fn).parameters, fn
+        # Since #148 the on-ramps take every GoapGraph option through
+        # GoapOptions / keyword sugar, so check that it arrives, not the
+        # signature.
         sub = GoapSubgraph(
             [make_action("s", eff={"a": True})], GOAL, history_state="delta"
         )
-        assert sub.graph is not None
+        assert sub.graph._history_state == "delta"
+        with pytest.raises(TypeError, match="history_stat"):
+            GoapSubgraph([make_action("s", eff={"a": True})], GOAL, history_stat="x")
+        for fn in (create_goap_agent, add_goap_subgraph, GoapSubgraph.__init__):
+            assert "options" in inspect.signature(fn).parameters, fn
