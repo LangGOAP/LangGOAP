@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.metadata
 
+import pytest
+
 import langgoap
 
 
@@ -46,8 +48,16 @@ class TestPublicAPI:
             "async_execute_action",
             "EffectValidator",
         }
-        missing = expected - set(langgoap.__all__)
+        # Since #159 they live in their modules, not the top level; the
+        # top-level name still resolves (with a warning) for one release.
+        from langgoap._moved import MOVED
+
+        missing = {n for n in expected if n not in MOVED and n not in langgoap.__all__}
         assert not missing, sorted(missing)
+        for name in expected - set(langgoap.__all__):
+            module, _, attribute = MOVED[name].partition(":")
+            home = importlib.import_module(module)
+            assert getattr(home, attribute or name) is not None, name
 
     def test_planner_subpackage_reexports_its_public_types(self) -> None:
         import langgoap.planner as planner
@@ -69,8 +79,9 @@ class TestPublicAPI:
             "assert_expected_matches_declared",
         }
         assert expected <= set(planner.__all__)
-        for name in expected:
-            assert getattr(planner, name) is getattr(langgoap, name)
+        with pytest.warns(DeprecationWarning):
+            for name in expected:
+                assert getattr(planner, name) is getattr(langgoap, name)
 
     def test_integrations_export_effect_validator(self) -> None:
         import langgoap.integrations as integrations

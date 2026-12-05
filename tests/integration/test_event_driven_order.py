@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from langgoap import ActionSpec, GoapGraph, NullTracer
-from langgoap.tracing import current_thread_id
+from langgoap import ActionSpec, GoapGraph
+from langgoap.tracing import NullTracer, current_thread_id
 
 
 class Platform:

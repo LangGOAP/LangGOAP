@@ -33,7 +33,8 @@ from tutorial_examples.vehicle_routing import (
     vehicle_routing_start,
 )
 
-from langgoap import ConstraintSpec, CSPStatus, GoalSpec, GoapGraph
+from langgoap import ConstraintSpec, GoalSpec, GoapGraph
+from langgoap.planner.csp import CSPStatus
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.state import PlanningState
 from tests.parity import Driver

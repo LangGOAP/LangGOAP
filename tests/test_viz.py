@@ -6,14 +6,8 @@ from datetime import timedelta
 
 import pytest
 
-from langgoap import (
-    ActionSpec,
-    CSPMetadata,
-    CSPStatus,
-    Plan,
-    ResourceUsage,
-    ScheduleEntry,
-)
+from langgoap import ActionSpec, Plan
+from langgoap.planner.csp import CSPMetadata, CSPStatus, ResourceUsage, ScheduleEntry
 from langgoap.planner.types import PlanMetadata
 from langgoap.state import PlanningState
 from langgoap.viz import (

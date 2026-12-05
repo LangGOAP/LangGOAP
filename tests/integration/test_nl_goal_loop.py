@@ -9,14 +9,9 @@ from __future__ import annotations
 
 import pytest
 
-from langgoap import (
-    ActionSpec,
-    CSPStatus,
-    GoalInterpreter,
-    GoapGraph,
-    InterpretedConstraint,
-    InterpretedGoal,
-)
+from langgoap import ActionSpec, GoapGraph
+from langgoap.interpreter import GoalInterpreter, InterpretedConstraint, InterpretedGoal
+from langgoap.planner.csp import CSPStatus
 from tests.conftest import FakeStructuredModel, make_action
 
 # ---------------------------------------------------------------------------

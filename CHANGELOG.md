@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Deprecated
+
+- The top-level package exports a core set of 44 names, down from 166
+  (#159): actions, goals and policies, `GoapGraph` and its state and
+  result types, `plan` and the main strategies, scores, the on-ramps
+  (`create_goap_agent`, `goapify_tool`, `GoapSubgraph`), the functional
+  sensor / guard / stuck-handler helpers, `StoreExecutionHistory`, the main
+  tracers and `explain_no_plan`. The other 122 names still resolve from
+  `langgoap` for one minor release, with a `DeprecationWarning` that gives
+  the new import line; import them from their modules:
+  - `langgoap.actions`: `EffectFunction`
+  - `langgoap.callbacks`: `CostAccumulator`, `DEFAULT_COST_PER_1K_TOKENS`
+  - `langgoap.conditions`: `aresolve_conditions`, `AsyncConditionResolver`, `ConditionResolver`, `ConditionStatus`, `FunctionalConditionResolver`, `PromptConditionResolver`, `resolve_conditions`
+  - `langgoap.constraints`: `BuilderOutput`, `ChainOutput`, `ConstraintBuilder`, `ConstraintChain`
+  - `langgoap.goals`: `Goal`
+  - `langgoap.graph.nodes`: `async_execute_action`, `GoapExecutor`, `GoapObserver`, `GoapPlanner`, `ParallelGoapExecutor`
+  - `langgoap.graph.state`: `GoapStateChannels`
+  - `langgoap.guards`: `ActionGuard`, `AsyncActionGuard`, `has_blocking_failure`, `run_guards_async`, `run_guards_sync`
+  - `langgoap.history`: `compute_goal_hash`, `ExecutionRecord`
+  - `langgoap.integrations`: `create_goap_subagent`, `create_goap_tool`, `EffectValidator`, `format_goap_result`, `scaffold_deployment`
+  - `langgoap.interpreter`: `GoalInterpreter`, `InterpretedConstraint`, `InterpretedGoal`, `InterpretedObjective`
+  - `langgoap.planner`: `AgentModel`, `assert_expected_matches_declared`, `HeuristicRollout`, `MinimizeFinalStateExpression`, `MinimizeTrajectoryMax`, `MinimizeTrajectorySum`, `PlanQualityMetric`, `RandomRollout`, `repair_plan`, `RepairResult`, `RolloutPolicy`, `ScalarHeuristic`, `StochasticRollout`, `UniformRandomAgentModel`
+  - `langgoap.planner.csp`: `CSPMetadata`, `CSPStatus`, `pareto_plans`, `ResourceUsage`, `ScheduleEntry`
+  - `langgoap.planner.explain`: `explain_infeasibility`, `InfeasibilityExplanation`, `NoPlanExplanation`, `ResourceShortfall`
+  - `langgoap.planner.mcts`: `MCTSExploration`, `MCTSReuseConfig`, `MCTSTracingConfig`
+  - `langgoap.planner.pipeline`: `pipeline_plan` (as `plan`)
+  - `langgoap.planner.repair`: `RepairStrategy`
+  - `langgoap.planner.router`: `extract_features`, `ProblemFeatures`, `RuleBasedClassifier`, `StrategyClassifier`
+  - `langgoap.planner.strategy`: `CSPRefinementStrategy`, `LazyDecompositionStrategy`, `refine_with_csp`
+  - `langgoap.planner.transitions`: `DeterministicTransitionModel`, `DivergencePolicy`, `TransitionModel`
+  - `langgoap.planner.types`: `PlanMetadata`
+  - `langgoap.planner.utility`: `is_nirvana`, `NIRVANA_NAME`, `NirvanaGoal`, `UtilityStrategy`
+  - `langgoap.qos`: `DEFAULT_RETRY_POLICY`, `FIRE_ONCE`
+  - `langgoap.reflexion`: `Reflection`, `ReflexionTracer`
+  - `langgoap.score`: `Score`
+  - `langgoap.sensors`: `AsyncSensor`, `run_sensors_async`, `run_sensors_sync`, `Sensor`
+  - `langgoap.serde`: `install_langgoap_serde`, `LANGGOAP_ALLOWED_MSGPACK_TYPES`, `LangGOAPSerializer`
+  - `langgoap.state`: `infer_start_state`
+  - `langgoap.stuck`: `AsyncStuckHandler`, `MulticastStuckHandler`, `StuckHandler`, `StuckHandlerResult`, `StuckHandlingResultCode`
+  - `langgoap.termination`: `AllOfPolicy`, `EarlyTermination`, `FirstOfPolicy`, `MaxActionsPolicy`, `MaxCostPolicy`, `MaxLLMCallsPolicy`, `MaxTokensPolicy`, `MaxWallClockPolicy`, `OnStuckPolicy`, `TerminationPolicy`
+  - `langgoap.tracing`: `current_thread_id`, `MultiTracer`, `NullTracer`, `SafeTracerProxy`
+  - `langgoap.types`: `CostFunction`, `ObjectiveDirection`, `ReplanKind`, `ReplanStrategy`
+  - `langgoap.viz`: `render_ascii_gantt`, `render_ascii`, `render_dot`, `render_mermaid_gantt`, `render_mermaid`, `visualize`
+
+  The API reference now lists the core first and every other name under its
+  module.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as

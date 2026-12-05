@@ -23,12 +23,8 @@ if TYPE_CHECKING:
     from langchain_anthropic import ChatAnthropic
     from langchain_openai import ChatOpenAI
 
-from langgoap import (
-    ActionSpec,
-    GoalInterpreter,
-    GoalSpec,
-    GoapGraph,
-)
+from langgoap import ActionSpec, GoalSpec, GoapGraph
+from langgoap.interpreter import GoalInterpreter
 
 # ---------------------------------------------------------------------------
 # Load keys from .env (no-op if already set in the environment)

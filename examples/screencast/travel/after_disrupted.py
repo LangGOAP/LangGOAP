@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from langgoap import ActionSpec, GoalPolicy, GoalSpec, GoapGraph, ReplanStrategy
+from langgoap import ActionSpec, GoalPolicy, GoalSpec, GoapGraph
+from langgoap.types import ReplanStrategy
 
 # ---------------------------------------------------------------------------
 # Reusable execute functions (from after.py)

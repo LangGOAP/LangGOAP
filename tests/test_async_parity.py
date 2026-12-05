@@ -31,12 +31,7 @@ from langgoap import (
     GoalPolicy,
     GoalSpec,
     GoapGraph,
-    MaxActionsPolicy,
-    MaxCostPolicy,
     MultiGoal,
-    OnStuckPolicy,
-    StuckHandlerResult,
-    StuckHandlingResultCode,
 )
 from langgoap.integrations import (
     GoapSubgraph,
@@ -45,6 +40,8 @@ from langgoap.integrations import (
     goapify_tool,
 )
 from langgoap.integrations.deepagents import format_goap_result
+from langgoap.stuck import StuckHandlerResult, StuckHandlingResultCode
+from langgoap.termination import MaxActionsPolicy, MaxCostPolicy, OnStuckPolicy
 from tests.parity import observable
 
 # --------------------------------------------------------------------------- helpers

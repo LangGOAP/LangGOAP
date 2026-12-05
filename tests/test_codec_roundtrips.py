@@ -26,13 +26,13 @@ from langgoap import (
     GoalPolicy,
     GoalSpec,
     MultiGoal,
-    NirvanaGoal,
 )
 from langgoap.goals import goal_from_dict
 from langgoap.graph.state import ActionResult
 from langgoap.planner.csp import CSPMetadata, CSPStatus, ResourceUsage, ScheduleEntry
 from langgoap.planner.explain import InfeasibilityExplanation, ResourceShortfall
 from langgoap.planner.types import Plan, PlanMetadata
+from langgoap.planner.utility import NirvanaGoal
 from langgoap.types import ObjectiveDirection, ReplanStrategy
 
 _SERDE = JsonPlusSerializer()

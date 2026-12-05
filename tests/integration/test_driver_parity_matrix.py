@@ -21,16 +21,15 @@ from langgoap import (
     ActionQos,
     ActionSpec,
     AStarStrategy,
-    ConditionStatus,
-    FunctionalConditionResolver,
     FunctionalGuard,
     GoalPolicy,
     GoalSpec,
     GoapGraph,
     GuardResult,
     GuardSeverity,
-    MaxActionsPolicy,
 )
+from langgoap.conditions import ConditionStatus, FunctionalConditionResolver
+from langgoap.termination import MaxActionsPolicy
 from tests.parity import (
     Do,
     EventRecorder,
