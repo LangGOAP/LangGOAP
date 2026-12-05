@@ -881,6 +881,18 @@ human-in-the-loop pause, resumes from the last checkpoint with its plan,
 history and failure counts intact; `rehydrate_state` turns a checkpointed
 state back into typed objects.
 
+`GoapGraph(actions, checkpointer=saver)` makes the saver the graph's own:
+`compile()` uses it unless given another (`compile(checkpointer=False)`
+opts out, as in LangGraph), so `invoke()`, `ainvoke()` and `invoke_nl()`
+persist their runs (pass `config={"configurable": {"thread_id": ...}}`)
+and get the at-most-once recording below, and the thread API keeps its
+threads there. A run that `invoke()` paused on an approval or a wait
+continues with `resume()` or `notify()` on its thread. A graph built
+without a checkpointer runs `invoke()` unpersisted; its thread API uses
+an in-memory saver. `create_goap_agent` follows the same rule;
+`GoapSubgraph` and the DeepAgents bridges take no checkpointer, because
+a graph run inside a parent's node uses the parent's.
+
 `execution_history` is a LangGraph `DeltaChannel`: a checkpoint stores only
 the entries its step appended (plus a full snapshot every 50 updates), and
 LangGraph rebuilds the history by replaying the checkpoint's ancestors, so

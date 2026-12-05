@@ -27,7 +27,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.graph.builder import GoapGraph
-from langgoap.graph.options import GoapOptions, split_options
+from langgoap.graph.options import GoapOptions, nested_options
 from langgoap.integrations._compile_options import _check_compile_kwargs
 
 
@@ -81,13 +81,13 @@ class GoapSubgraph:
             TypeError: For an unknown option, or a ``checkpointer`` (a
                 sub-graph uses its parent's; see :meth:`compile`).
         """
-        resolved, _ = split_options("GoapSubgraph", options, kwargs)
-        if resolved.checkpointer is not None:
-            raise TypeError(
-                "GoapSubgraph does not take a checkpointer: a sub-graph uses its "
-                "parent graph's.  To run it standalone with one, pass "
-                "GoapSubgraph(...).compile(checkpointer=...)."
-            )
+        resolved = nested_options(
+            "GoapSubgraph",
+            options,
+            kwargs,
+            hint="  To run it standalone with one, pass "
+            "GoapSubgraph(...).compile(checkpointer=...).",
+        )
         self.actions = actions
         self.goal = goal
         self.options = resolved.replace(goal=goal)

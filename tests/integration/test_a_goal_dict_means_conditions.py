@@ -42,7 +42,7 @@ def _config(thread: str) -> dict[str, Any]:
 
 
 def test_invoke_reads_a_dict_as_conditions(driver: Any) -> None:
-    result = driver.invoke(_graph(), CONDITIONS, dict(WORLD))
+    result = driver.invoke(_graph(), CONDITIONS, dict(WORLD), _config("i"))
 
     assert result.actions == ["charge"]
 

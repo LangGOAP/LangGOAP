@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 
 from langgoap.actions import ActionSpec
 from langgoap.graph.builder import GoapGraph
-from langgoap.graph.options import GoapOptions, split_options
+from langgoap.graph.options import GoapOptions, nested_options
 
 __all__ = [
     "create_goap_tool",
@@ -185,13 +185,17 @@ def create_goap_tool(
             :class:`~langgoap.graph.builder.GoapGraph` option.
         **kwargs: Any :class:`GoapOptions` field, overriding ``options``.
 
+    Raises:
+        TypeError: For an unknown option, or a ``checkpointer``: the GOAP
+            run happens inside the calling agent's and uses its checkpointer.
+
     Returns:
         A :class:`~langchain_core.tools.StructuredTool` with both sync
         and async implementations.
     """
     graph = GoapGraph(
         actions,
-        options=split_options("create_goap_tool", options, kwargs)[0],
+        options=nested_options("create_goap_tool", options, kwargs),
     )
     default_ws = dict(world_state or {})
 
@@ -261,13 +265,17 @@ def create_goap_subagent(
             :class:`~langgoap.graph.builder.GoapGraph` option.
         **kwargs: Any :class:`GoapOptions` field, overriding ``options``.
 
+    Raises:
+        TypeError: For an unknown option, or a ``checkpointer``: the GOAP
+            run happens inside the calling agent's and uses its checkpointer.
+
     Returns:
         A dict matching the ``CompiledSubAgent`` protocol:
         ``{"name": str, "description": str, "runnable": Runnable}``.
     """
     graph = GoapGraph(
         actions,
-        options=split_options("create_goap_subagent", options, kwargs)[0],
+        options=nested_options("create_goap_subagent", options, kwargs),
     )
     default_ws = dict(world_state or {})
 

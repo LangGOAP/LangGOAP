@@ -34,6 +34,7 @@ __all__ = [
     "COMPILE_OPTIONS",
     "GoapOptions",
     "OPTION_NAMES",
+    "nested_options",
     "split_options",
 ]
 
@@ -60,10 +61,11 @@ class GoapOptions:
     :class:`~langgoap.graph.builder.GoapGraph` for what each option does;
     ``effect_mode`` is its ``effect_mode``.
 
-    ``checkpointer`` is the thread API's (``start`` / ``notify`` /
-    ``resume``).  ``create_goap_agent`` also compiles its agent with it
-    when no compile ``checkpointer=`` is given; ``GoapGraph.compile()``
-    takes its own, and a subgraph uses its parent graph's.
+    ``checkpointer`` is the graph's (#235): ``GoapGraph.compile()``,
+    ``invoke()`` and ``create_goap_agent`` use it when no compile
+    ``checkpointer=`` is given (``False`` opts out), and the thread API
+    (``start`` / ``notify`` / ``resume``) keeps its threads in it.  A
+    subgraph takes none: it uses its parent graph's.
     """
 
     strategy: PlanningStrategy | None = None
@@ -176,3 +178,26 @@ def split_options(
     # The same rule as GoapGraph(options=..., **keywords): see GoapOptions.
     resolved = (options or GoapOptions()).merged(graph_kwargs)
     return resolved, compile_kwargs
+
+
+def nested_options(
+    func_name: str,
+    options: GoapOptions | None,
+    kwargs: Mapping[str, Any],
+    *,
+    hint: str = "",
+) -> GoapOptions:
+    """:func:`split_options` for an on-ramp whose graph runs inside a parent's.
+
+    LangGraph gives a graph run inside a parent's node the parent's
+    checkpointer, so one of its own would only be used outside a parent,
+    where these on-ramps have no ``thread_id`` to give it.  A
+    ``checkpointer`` therefore raises ``TypeError`` (#235).
+    """
+    resolved, _ = split_options(func_name, options, kwargs)
+    if resolved.checkpointer is not None:
+        raise TypeError(
+            f"{func_name} does not take a checkpointer: its graph runs inside "
+            f"a parent graph and uses the parent graph's.{hint}"
+        )
+    return resolved
