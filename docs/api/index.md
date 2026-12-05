@@ -108,6 +108,18 @@ when the two drift apart.
    langgoap.InterpretedObjective
 ```
 
+## Domain lint
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.LintFinding
+   langgoap.LintSeverity
+   langgoap.validate_domain
+```
+
 ## Graph
 
 ```{eval-rst}

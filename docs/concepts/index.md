@@ -797,6 +797,9 @@ plans only (add `--run` to execute), `langgoap actions` lists the catalog,
 `langgoap explain` diagnoses an unreachable goal, `langgoap visualize`
 renders a plan, `langgoap verify` checks a catalog (below), and
 `langgoap deploy-init` writes a LangGraph deployment.
+
+`langgoap explain` diagnoses an unreachable goal, `langgoap lint` checks
+the catalog for modeling mistakes, `langgoap visualize` renders a plan, and `langgoap deploy-init` writes a LangGraph deployment.
 `scaffold_deployment` is the function behind the last one: it emits
 `langgraph.json`, a `graph.py` entrypoint, `.env.example` and a README so
 `langgraph dev` serves the graph with an `/mcp` endpoint and `langgraph
@@ -871,6 +874,32 @@ from langgoap.testing import assert_plan_snapshot
 def test_checkout_plan():
     assert_plan_snapshot(plan(START, CHECKOUT, ACTIONS), "tests/plans/checkout.json")
 ```
+
+**Linting a domain.** Modeling mistakes are silent at run time: a
+precondition nothing produces or a misspelt goal key shows up as a
+`no_plan`. `validate_domain(actions, goal, world_state)` checks a catalog
+statically and returns `LintFinding`s, each with a stable `code`, a
+`severity` and the actions and keys involved; `langgoap lint
+module:ACTIONS -g module:GOAL -w '{...}'` prints them and exits 1 on an
+error (or a warning, with `--strict`), so it can gate CI.
+
+| Code | Severity | Finding |
+|---|---|---|
+| `duplicate-action` | error | two actions share a name |
+| `unreachable-goal` | error (warning without a start state) | a goal condition no action's effects set and the start does not hold |
+| `unknown-tool-key` | error | a per-tool map entry names no tool |
+| `unproducible-precondition` | warning (info without a start state) | a precondition nothing produces |
+| `unprovided-tool-argument` | warning (info without a start state) | a tool argument no effect or `result_key` provides |
+| `dominated-action` | warning | another action has the same effects and run-time settings, needs no more, and costs less |
+| `undeclared-cost-keys` | warning | a callable cost without `cost_keys` |
+| `unused-effect` | info | an effect nothing reads |
+| `dynamic-effects` | info | dynamic effects turn off relevance pruning |
+
+`create_goap_agent` refuses a per-tool map entry that names no tool, and
+`GoalInterpreter(..., reject_unknown_keys=True)` refuses a goal key no
+action sets. Goals and preconditions count only declared effects, as the
+planner does: a tool's `result_key` output reaches the world state at run
+time and counts only as a source of tool arguments.
 
 ## Deep Agents and tool interop
 

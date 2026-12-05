@@ -229,6 +229,9 @@ def goapify_tool(
         tool_metadata["args"] = dict(tool.args)
     except Exception:  # pragma: no cover - exotic schema objects
         tool_metadata["args"] = {}
+    if result_key is not None:
+        # Lets ``validate_domain`` see that this tool produces the key (#151).
+        tool_metadata["result_key"] = result_key
     merged_metadata: dict[str, Any] = {**tool_metadata, **(metadata or {})}
 
     def _execute(state: dict[str, Any]) -> dict[str, Any]:

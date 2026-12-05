@@ -108,6 +108,7 @@ from langgoap.interpreter import (
     InterpretedGoal,
     InterpretedObjective,
 )
+from langgoap.lint import LintFinding, LintSeverity, validate_domain
 from langgoap.planner.agents import AgentModel, UniformRandomAgentModel
 from langgoap.planner.astar import plan
 from langgoap.planner.costs import NondeterministicCostError
@@ -276,6 +277,10 @@ __all__ = [
     "InterpretedConstraint",
     "InterpretedGoal",
     "InterpretedObjective",
+    # Domain lint
+    "LintFinding",
+    "LintSeverity",
+    "validate_domain",
     # Graph
     "async_execute_action",
     "GoapGraph",

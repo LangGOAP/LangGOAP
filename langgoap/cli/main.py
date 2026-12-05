@@ -11,6 +11,7 @@ from langgoap._version import __version__
 from langgoap.cli.actions_cmd import actions
 from langgoap.cli.deploy_init_cmd import deploy_init
 from langgoap.cli.explain_cmd import explain
+from langgoap.cli.lint_cmd import lint
 from langgoap.cli.plan_cmd import plan
 from langgoap.cli.verify_cmd import verify
 from langgoap.cli.visualize_cmd import visualize
@@ -26,5 +27,6 @@ cli.add_command(plan)
 cli.add_command(visualize)
 cli.add_command(explain)
 cli.add_command(actions)
+cli.add_command(lint)
 cli.add_command(deploy_init)
 cli.add_command(verify)
