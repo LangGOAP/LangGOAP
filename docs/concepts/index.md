@@ -34,6 +34,34 @@ lower that cost is not searched, and the heuristic falls back to zero
 passes would make dearer than the path A\* found is returned as that
 path.
 
+**Costs read the world state; sensors read the world.** A cost function
+that calls a live service (traffic, prices, a model) is asked during the
+search, possibly at every node, turns the heuristic off, and makes the
+plan depend on what the service said mid-search, so the run cannot be
+reproduced from its checkpoint. Move the call into a sensor, which runs
+before planning and writes the reading into the world state, and have the
+cost read it:
+
+```python
+traffic = FunctionalSensor("traffic", lambda ws: {"route_delay": get_traffic()})
+highway = ActionSpec(
+    "highway",
+    effects={"delivered": True},
+    cost=lambda ws: 1.0 + ws["route_delay"],
+    cost_keys=("route_delay",),
+)
+GoapGraph([highway, back_roads], sensors=[traffic])
+```
+
+`GoapGraph` logs a warning, once per action name, for a callable cost
+without `cost_keys`. `GoapGraph(strict_costs=True)` enforces the pattern:
+every callable cost must declare `cost_keys`, cost functions get a
+read-only state during planning, and each is asked twice the first time it
+is asked in a pass, raising `NondeterministicCostError` when the answers
+differ. That check is a sample, not a proof: a service that happens to
+answer the same twice passes. To plan strictly outside a graph, wrap the
+call in `langgoap.planner.costs.strict_costs()`.
+
 With a `time_budget_ms`, planning is *anytime*: weighted A\* runs with a
 tightening weight schedule, so a complete (bounded-suboptimal) plan is
 available early and is improved while the budget lasts; on expiry the

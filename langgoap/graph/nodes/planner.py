@@ -29,6 +29,7 @@ from langgoap.graph.state import (
     state_defaults,
 )
 from langgoap.planner.astar import plan as astar_plan
+from langgoap.planner.costs import strict_costs
 from langgoap.planner.csp import CSPStatus
 from langgoap.planner.explain import explain_no_plan
 from langgoap.planner.types import Plan
@@ -318,8 +319,11 @@ class GoapPlanner:
         record_expansions: bool = False,
         stuck_handlers: "list[StuckHandler] | None" = None,
         max_stuck_iterations: int = 3,
+        strict_costs: bool = False,
     ) -> None:
         from langgoap.stuck import MulticastStuckHandler
+
+        self._strict_costs = strict_costs
 
         ensure_unique_action_names(actions)
         self.actions = actions
@@ -1059,6 +1063,15 @@ class GoapPlanner:
         return world_state
 
     def __call__(self, state: GoapState) -> dict[str, Any]:
+        with strict_costs(self._strict_costs):  # one scope per planning pass
+            return self._call(state)
+
+    async def acall(self, state: GoapState) -> dict[str, Any]:
+        """Async entry point: fires async tracer hooks."""
+        with strict_costs(self._strict_costs):  # one scope per planning pass
+            return await self._acall(state)
+
+    def _call(self, state: GoapState) -> dict[str, Any]:
         # Channel values are JSON-native: work with typed objects inside
         # the node and serialise the update on the way out.
         raw_keys = set(state)
@@ -1121,8 +1134,7 @@ class GoapPlanner:
         _fill_missing_defaults(raw_keys, updates)
         return serialize_updates(updates)
 
-    async def acall(self, state: GoapState) -> dict[str, Any]:
-        """Async entry point \u2014 fires async tracer hooks."""
+    async def _acall(self, state: GoapState) -> dict[str, Any]:
         raw_keys = set(state)
         state = rehydrate_state(state, self._actions_by_name)
         new_wall_clock_anchor: float | None = None

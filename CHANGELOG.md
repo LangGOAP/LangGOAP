@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `GoapGraph(strict_costs=True)` (#139): every callable `cost` must declare
+  `cost_keys`, cost functions get a read-only state during planning, and
+  each is asked twice the first time it is asked in a pass, raising the new
+  `NondeterministicCostError` when the answers differ, which is what a cost
+  that calls a live service usually does. `strict_costs()` in
+  `langgoap.planner.costs` does the same around a direct `plan()` call.
+- `GoapGraph` logs a warning, once per action name, for a callable cost
+  without `cost_keys` (#139): such a cost is asked at every node, turns off
+  the A* heuristic and, if it calls a live service, makes the plan depend on
+  what the service said mid-search. The concepts guide documents the
+  pattern: a sensor reads the world, the cost reads the state.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
