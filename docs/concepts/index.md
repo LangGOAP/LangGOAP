@@ -475,6 +475,17 @@ key. As at
 planning time, a sensor that raises is logged and skipped, so its keys keep
 their assumed values.
 
+**Runtime and progress.** An action's `execute` / `aexecute` may take a
+`runtime` (LangGraph's `Runtime`: `store`, `context`, `stream_writer`) or a
+`config` (`RunnableConfig`) parameter after `world_state`, found by name or
+annotation as LangGraph does for nodes; one-argument actions are called as
+before. The loop also writes progress to LangGraph's custom stream:
+`compiled.stream(state, config, stream_mode="custom")` yields dicts whose
+`event` is `plan_created`, `replan`, `step_started`, `step_finished`,
+`wait`, `goal_achieved` or `failed`, each with the `thread_id` and the
+fields of `GoapStreamEvent`. A live UI reads these instead of scraping
+tracer output; nothing is written when no one streams.
+
 **Waits.** `ActionSpec.wait(name, preconditions, effects, ...)` is an action
 that pauses the graph until the world changes. It interrupts with
 `{"type": "goap_action_wait", "action": name}`; every resume makes it call
