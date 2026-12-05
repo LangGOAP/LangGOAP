@@ -178,6 +178,20 @@ re-admit the failed actions and plan through them again, bounded by
 `max_replans` (and when `max_replans=0`, stopping cleanly with `no_plan`
 if the retried fallback plan fails again rather than looping indefinitely).
 
+**Compensation.** A goal can say where to go when it is lost:
+`GoalPolicy(safe_goal=GoalSpec({"charged": False, "reserved": False}))`.
+When the run would end `failed` (an action failed with no alternative,
+`max_replans` ran out) or `no_plan`, the observer re-plans from the current
+world to the safe goal instead, using only the actions whose
+`ActionSpec(compensates=...)` names an action that already ran (a refund
+compensates a charge); `compensate_with="any"` allows the whole catalog.
+Tracers see it as `on_replan(..., kind="compensation")`. Reaching the safe
+goal ends the run `compensated`; failing to reach it ends it `failed` with
+a `compensation_failed (...)` reason and an explanation that lists the
+excluded actions. `state["compensation"]` keeps the original goal, status
+and reason. A safe goal that already holds leaves the original outcome,
+and a termination-policy stop is never compensated.
+
 `RepairStrategy` reuses the already-executed prefix of the previous plan
 and re-plans the suffix; blacklisted actions and spent `can_rerun=False`
 actions never survive in the prefix, and when the repair cannot reach the
