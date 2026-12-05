@@ -507,6 +507,14 @@ are always looked at, as is every event for a wait without `wakes_on`. The
 executor applies the same filter to `Command(resume=event)` sent to the
 compiled graph.
 
+To broadcast a change to many threads (weather, a road closure),
+`graph.notify_all(event, keys=[...])` / `anotify_all` finds the waiting
+threads in the checkpointer and notifies only those whose wait watches one
+of `keys` and whose `wakes_on` accepts the event; the rest are neither
+sensed nor run. It returns the threads it notified, each with what `notify`
+returned. Listing threads reads every checkpoint the store holds, so on a
+large store notify the thread ids the application already knows instead.
+
 **Threads.** Given a `goal`, the graph object runs threads itself:
 
 ```python
