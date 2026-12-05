@@ -36,6 +36,11 @@ from langgoap.planner.csp import CSPMetadata
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.types import ObjectiveDirection
 
+# These tests pin the enumeration fallback the pipeline uses when the
+# resource-constrained search (#152) is capped or does not apply; capping
+# it at one label forces that path on #126's reproduction.
+_FALLBACK = TwoPhasePipelineStrategy(max_labels=1)
+
 
 def _vendor_actions(
     count: int,
@@ -96,7 +101,7 @@ class TestIssue126Reproduction:
         acts = _vendor_actions(20)
         goal = _budget_goal(max_usd=5.0)
 
-        result = pipeline_plan({"done": False}, goal, acts)
+        result = pipeline_plan({"done": False}, goal, acts, max_labels=1)
         assert result is not None
         assert result.action_names == ["vendor0"]
 
@@ -120,7 +125,9 @@ class TestIssue126Reproduction:
         acts = _vendor_actions(20)
         goal = _budget_goal(max_usd=5.0)
 
-        result = pipeline_plan({"done": False}, goal, acts, max_alternatives=30)
+        result = pipeline_plan(
+            {"done": False}, goal, acts, max_alternatives=30, max_labels=1
+        )
         assert result is not None
         assert result.action_names == ["vendor15"]
 
@@ -134,7 +141,9 @@ class TestIssue126Reproduction:
         acts = _vendor_actions(5)
         goal = _budget_goal(max_usd=2.0)
 
-        result = pipeline_plan({"done": False}, goal, acts, max_alternatives=0)
+        result = pipeline_plan(
+            {"done": False}, goal, acts, max_alternatives=0, max_labels=1
+        )
         assert result is not None
         csp = result.metadata.csp
         assert csp is not None
@@ -151,7 +160,9 @@ class TestGoapGraphCandidateExhaustionEndToEnd:
         acts = _vendor_actions(20, calls=calls)
         goal = _budget_goal(max_usd=5.0)
 
-        result = GoapGraph(acts).invoke(goal=goal, world_state={"done": False})
+        result = GoapGraph(acts, strategy=_FALLBACK).invoke(
+            goal=goal, world_state={"done": False}
+        )
         assert result["status"] == "no_plan"
         assert calls == {}
         assert result["plan"] is None
@@ -171,7 +182,9 @@ class TestGoapGraphCandidateExhaustionEndToEnd:
         acts = _vendor_actions(20, calls=calls)
         goal = _budget_goal(max_usd=5.0)
 
-        result = await GoapGraph(acts).ainvoke(goal=goal, world_state={"done": False})
+        result = await GoapGraph(acts, strategy=_FALLBACK).ainvoke(
+            goal=goal, world_state={"done": False}
+        )
         assert result["status"] == "no_plan"
         assert calls == {}
 
@@ -189,7 +202,7 @@ class TestGoapGraphCandidateExhaustionEndToEnd:
 
         graph = GoapGraph(
             acts,
-            strategy=TwoPhasePipelineStrategy(max_alternatives=30),
+            strategy=TwoPhasePipelineStrategy(max_alternatives=30, max_labels=1),
         )
         result = graph.invoke(goal=goal, world_state={"done": False})
         assert result["status"] == "goal_achieved"
@@ -201,7 +214,7 @@ class TestGoapGraphCandidateExhaustionEndToEnd:
         acts = _vendor_actions(20, calls=calls)
         goal = _budget_goal(max_usd=5.0, on_infeasible="execute")
 
-        graph = GoapGraph(acts)
+        graph = GoapGraph(acts, strategy=_FALLBACK)
         compiled = graph.compile(checkpointer=InMemorySaver())
         raw = compiled.invoke(
             graph.initial_state(goal, {"done": False}),
@@ -239,7 +252,7 @@ class TestExhaustedSearchStillReportsInfeasible:
         ]
         goal = _budget_goal(max_usd=5.0)
 
-        plan_obj = pipeline_plan({"done": False}, goal, acts)
+        plan_obj = pipeline_plan({"done": False}, goal, acts, max_labels=1)
         assert plan_obj is not None
         csp = plan_obj.metadata.csp
         assert csp is not None
@@ -247,7 +260,9 @@ class TestExhaustedSearchStillReportsInfeasible:
         assert csp.plans_evaluated == 3
         assert csp.candidates_truncated is False
 
-        result = GoapGraph(acts).invoke(goal=goal, world_state={"done": False})
+        result = GoapGraph(acts, strategy=_FALLBACK).invoke(
+            goal=goal, world_state={"done": False}
+        )
         assert result["status"] == "no_plan"
         assert calls == {}
         expl = result["no_plan_explanation"]
@@ -267,14 +282,18 @@ class TestPreferencesAndSerdeAndViz:
             objectives={"usd": ObjectiveDirection.MINIMIZE},
         )
 
-        bounded = pipeline_plan({"done": False}, goal, acts, max_alternatives=8)
+        bounded = pipeline_plan(
+            {"done": False}, goal, acts, max_alternatives=8, max_labels=1
+        )
         assert bounded is not None
         assert bounded.metadata.csp is not None
         assert bounded.metadata.csp.status in (CSPStatus.OPTIMAL, CSPStatus.FEASIBLE)
         assert bounded.metadata.csp.plans_evaluated == 9
         assert bounded.metadata.csp.candidates_truncated is True
 
-        full = pipeline_plan({"done": False}, goal, acts, max_alternatives=30)
+        full = pipeline_plan(
+            {"done": False}, goal, acts, max_alternatives=30, max_labels=1
+        )
         assert full is not None
         assert full.action_names == ["vendor19"]
         assert full.metadata.csp is not None
@@ -301,7 +320,7 @@ class TestPreferencesAndSerdeAndViz:
     def test_visualization_distinguishes_truncated_from_infeasible(self) -> None:
         acts = _vendor_actions(20)
         goal = _budget_goal(max_usd=5.0)
-        plan_obj = pipeline_plan({"done": False}, goal, acts)
+        plan_obj = pipeline_plan({"done": False}, goal, acts, max_labels=1)
         assert plan_obj is not None
 
         mermaid_src = plan_obj.to_mermaid()

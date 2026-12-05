@@ -223,12 +223,11 @@ class TestNurseRosteringHardInfeasible:
         )
         assert plan_obj is not None
         assert plan_obj.metadata.csp is not None
-        # Default max_alternatives=8 explores 9 candidates without exhausting
-        # the full roster space, so the pipeline reports NO_FEASIBLE_CANDIDATE
-        # rather than claiming proven global infeasibility (issue #126).
-        assert plan_obj.metadata.csp.status == CSPStatus.NO_FEASIBLE_CANDIDATE
-        assert plan_obj.metadata.csp.plans_evaluated == 9
-        assert plan_obj.metadata.csp.candidates_truncated is True
+        # The resource-constrained search (#152) covers every plan the
+        # catalog allows, so an impossible cap is proven infeasible.
+        assert plan_obj.metadata.csp.status == CSPStatus.INFEASIBLE
+        assert plan_obj.metadata.csp.proven is True
+        assert plan_obj.metadata.csp.candidates_truncated is False
 
         # hard records the shortfall; soft still tracks the objective.
         assert isinstance(plan_obj.score, HardSoftScore)

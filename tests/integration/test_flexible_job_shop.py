@@ -538,11 +538,11 @@ class TestInfeasibleHardCap:
         assert plan_obj is not None
         csp = plan_obj.metadata.csp
         assert csp is not None
-        # Default max_alternatives=8 stops after 9 candidates, so the pipeline
-        # reports NO_FEASIBLE_CANDIDATE rather than proven infeasibility (#126).
-        assert csp.status == CSPStatus.NO_FEASIBLE_CANDIDATE
-        assert csp.plans_evaluated == 9
-        assert csp.candidates_truncated is True
+        # The resource-constrained search (#152) covers every plan the
+        # catalog allows, so an impossible cap is proven infeasible.
+        assert csp.status == CSPStatus.INFEASIBLE
+        assert csp.proven is True
+        assert csp.candidates_truncated is False
 
     def test_impossible_cap_hard_score_equals_violation_amount(self) -> None:
         goal = flexible_job_shop_goal(
