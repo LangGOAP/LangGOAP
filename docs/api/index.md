@@ -385,6 +385,7 @@ Constants:
    langgoap.MultiTracer
    langgoap.LangSmithTracer
    langgoap.current_thread_id
+   langgoap.current_idempotency_key
 ```
 
 ## Execution history

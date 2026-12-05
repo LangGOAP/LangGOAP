@@ -9,6 +9,7 @@ import time
 from typing import Any, Iterable
 
 from langgraph.errors import GraphBubbleUp
+from langgraph.types import interrupt
 
 from langgoap._worker import run_in_worker
 from langgoap.actions import ActionSpec, ensure_unique_action_names
@@ -27,8 +28,10 @@ from langgoap.graph.nodes._execution import (
     _settle_wait,
     _still_waiting,
     _validate_history_state,
+    warn_non_dict_return,
 )
 from langgoap.graph.nodes._helpers import logger
+from langgoap.graph.nodes._once import arun_once, run_once
 from langgoap.graph.state import GoapState, rehydrate_state, serialize_updates
 from langgoap.guards import (
     ActionGuard,
@@ -37,9 +40,17 @@ from langgoap.guards import (
     run_guards_async,
     run_guards_sync,
 )
+from langgoap.idempotency import (
+    attempt_key,
+    check_outcome,
+    human_outcome,
+    idempotency_scope,
+    reconcile_payload,
+)
 from langgoap.planner.transitions import TransitionModel
 from langgoap.sensors import AsyncSensor, Sensor
 from langgoap.tracing import NullTracer, PlanningTracer, SafeTracerProxy
+from langgoap.tracing._context import current_thread_id
 
 
 class GoapExecutor:
@@ -194,12 +205,23 @@ class GoapExecutor:
             len(plan_obj),
         )
 
-        self._tracer.on_action_start(action, world_state)
+        # on_action_start and the guards run once per attempt, and the
+        # attempt's intent is recorded before execute: a resume replays the
+        # node from the top (#141).  An approval's interrupt() sits between
+        # the two, so a gated action records its intent after the answer.
+        key = _key_for(state, action)
+        gated = bool(action.require_human_approval)
+        fresh: list[bool] = []
+        guard_results = run_once(
+            "goap_admit",
+            self._admit_sync,
+            action,
+            world_state,
+            None if gated else fresh,
+        )
         state_before = dict(world_state)
 
-        # GuardRails: run all registered guards before executing.
-        if self._guards:
-            guard_results = run_guards_sync(self._guards, action, world_state)
+        if guard_results:
             if has_blocking_failure(guard_results):
                 result = _build_guard_block(
                     action,
@@ -225,25 +247,38 @@ class GoapExecutor:
             return denial
         # The state the action runs in includes the operator's answer (#75).
         state_before = dict(world_state)
+        if gated:
+            run_once("goap_intent", _begin, fresh)
 
         try:
-            raw = (
-                None  # a wait sent back to its step after a resume: prepared already
-                if _is_prepared(state, action)
-                else _execute_with_retries_sync(
+            if _is_prepared(state, action):
+                # A wait sent back to its step after a resume: prepared already.
+                outcome: dict[str, Any] = {"outcome": "ran", "raw": None}
+            elif action.is_wait:
+                # A wait pauses *after* its execute, so a resume replays it:
+                # record the prepare step's outcome too.
+                outcome = run_once(
+                    "goap_execute",
+                    self._execute_once_sync,
                     action,
                     world_state,
-                    tracer=self._tracer,
-                    rng=self._backoff_rng,
+                    key,
+                    not fresh,
                 )
-            )
-            returned_dict = self._observation.settle_sync(
-                raw,
-                action,
-                world_state,
-                transition_model=self._transition_model,
-                rng=self._rng,
-            )
+            else:
+                outcome = self._execute_once_sync(action, world_state, key, not fresh)
+            _apply_changes(world_state, outcome)
+            if outcome["outcome"] == "done":
+                _assume_done(action, world_state, outcome)
+                returned_dict = False
+            else:
+                returned_dict = self._observation.settle_sync(
+                    outcome["raw"],
+                    action,
+                    world_state,
+                    transition_model=self._transition_model,
+                    rng=self._rng,
+                )
             result = _build_success(
                 action,
                 current_step,
@@ -261,6 +296,112 @@ class GoapExecutor:
             result = _build_failure(action, e, state_before, world_state)
         self._tracer.on_action_complete(result)
         return result
+
+    # -- at-most-once steps (#141) ---------------------------------------
+
+    def _admit_sync(
+        self,
+        action: ActionSpec,
+        world_state: dict[str, Any],
+        fresh: list[bool] | None,
+    ) -> Any:
+        """``on_action_start`` and the guards; with *fresh*, also the intent."""
+        if fresh is not None:
+            _begin(fresh)
+        self._tracer.on_action_start(action, world_state)
+        return (
+            run_guards_sync(self._guards, action, world_state) if self._guards else []
+        )
+
+    async def _admit_async(
+        self,
+        action: ActionSpec,
+        world_state: dict[str, Any],
+        fresh: list[bool] | None,
+    ) -> Any:
+        if fresh is not None:
+            _begin(fresh)
+        await self._tracer.aon_action_start(action, world_state)
+        if not self._guards:
+            return []
+        return await run_guards_async(self._guards, action, world_state)
+
+    def _execute_once_sync(
+        self,
+        action: ActionSpec,
+        world_state: dict[str, Any],
+        key: str,
+        resumed: bool,
+    ) -> dict[str, Any]:
+        before = dict(world_state)
+        with idempotency_scope(key):
+            if resumed and not _may_rerun(action):
+                verdict, sensed = self._reconcile_sync(action, world_state, key)
+                if verdict == "done":
+                    return _done(action, sensed)
+            raw = _execute_with_retries_sync(
+                action, world_state, tracer=self._tracer, rng=self._backoff_rng
+            )
+        return _ran(action, raw, before, world_state)
+
+    async def _execute_once_async(
+        self,
+        action: ActionSpec,
+        world_state: dict[str, Any],
+        key: str,
+        resumed: bool,
+    ) -> dict[str, Any]:
+        before = dict(world_state)
+        with idempotency_scope(key):
+            if resumed and not _may_rerun(action):
+                verdict, sensed = await self._reconcile_async(action, world_state, key)
+                if verdict == "done":
+                    return _done(action, sensed)
+            raw = await _execute_with_retries_async(
+                action, world_state, tracer=self._tracer, rng=self._backoff_rng
+            )
+        return _ran(action, raw, before, world_state)
+
+    def _reconcile_sync(
+        self, action: ActionSpec, world_state: dict[str, Any], key: str
+    ) -> tuple[str, dict[str, Any]]:
+        sensed: dict[str, Any] = {}
+        if action.reconcile is not None:
+            if inspect.iscoroutinefunction(action.reconcile):
+                raise RuntimeError(
+                    f"Action {action.name!r} has an async reconcile callable. "
+                    "Use GoapGraph.ainvoke() or compiled.ainvoke() instead."
+                )
+            verdict = check_outcome(action.name, action.reconcile(dict(world_state)))
+        elif action.is_wait:
+            verdict = "not_done"  # a wait's prepare step is run again
+        else:
+            if self._observation.sensors:
+                sensed = self._observation._sense_sync(world_state)
+            verdict = _verdict_from_sensors(action, world_state, sensed)
+        if verdict == "unknown":
+            verdict = _ask_human(action.name, key)
+        return verdict, sensed
+
+    async def _reconcile_async(
+        self, action: ActionSpec, world_state: dict[str, Any], key: str
+    ) -> tuple[str, dict[str, Any]]:
+        sensed: dict[str, Any] = {}
+        if action.reconcile is not None:
+            if inspect.iscoroutinefunction(action.reconcile):
+                answer = await action.reconcile(dict(world_state))
+            else:
+                answer = await run_in_worker(action.reconcile, dict(world_state))
+            verdict = check_outcome(action.name, answer)
+        elif action.is_wait:
+            verdict = "not_done"
+        else:
+            if self._observation.sensors:
+                sensed = await self._observation._sense_async(world_state)
+            verdict = _verdict_from_sensors(action, world_state, sensed)
+        if verdict == "unknown":
+            verdict = _ask_human(action.name, key)
+        return verdict, sensed
 
     async def acall(self, state: GoapState) -> dict[str, Any]:
         """Async variant of the executor node.
@@ -307,11 +448,19 @@ class GoapExecutor:
             len(plan_obj),
         )
 
-        await self._tracer.aon_action_start(action, world_state)
+        key = _key_for(state, action)
+        gated = bool(action.require_human_approval)
+        fresh: list[bool] = []
+        guard_results = await arun_once(
+            "goap_admit",
+            self._admit_async,
+            action,
+            world_state,
+            None if gated else fresh,
+        )
         state_before = dict(world_state)
 
-        if self._guards:
-            guard_results = await run_guards_async(self._guards, action, world_state)
+        if guard_results:
             if has_blocking_failure(guard_results):
                 result = _build_guard_block(
                     action,
@@ -333,25 +482,37 @@ class GoapExecutor:
             await self._tracer.aon_action_complete(denial)
             return denial
         state_before = dict(world_state)  # includes the operator's answer (#75)
+        if gated:
+            await arun_once("goap_intent", _abegin, fresh)
 
         try:
-            raw = (
-                None
-                if _is_prepared(state, action)
-                else await _execute_with_retries_async(
+            if _is_prepared(state, action):
+                outcome: dict[str, Any] = {"outcome": "ran", "raw": None}
+            elif action.is_wait:
+                outcome = await arun_once(
+                    "goap_execute",
+                    self._execute_once_async,
                     action,
                     world_state,
-                    tracer=self._tracer,
-                    rng=self._backoff_rng,
+                    key,
+                    not fresh,
                 )
-            )
-            returned_dict = await self._observation.settle_async(
-                raw,
-                action,
-                world_state,
-                transition_model=self._transition_model,
-                rng=self._rng,
-            )
+            else:
+                outcome = await self._execute_once_async(
+                    action, world_state, key, not fresh
+                )
+            _apply_changes(world_state, outcome)
+            if outcome["outcome"] == "done":
+                _assume_done(action, world_state, outcome)
+                returned_dict = False
+            else:
+                returned_dict = await self._observation.settle_async(
+                    outcome["raw"],
+                    action,
+                    world_state,
+                    transition_model=self._transition_model,
+                    rng=self._rng,
+                )
             result = _build_success(
                 action,
                 current_step,
@@ -369,6 +530,117 @@ class GoapExecutor:
             result = _build_failure(action, e, state_before, world_state)
         await self._tracer.aon_action_complete(result)
         return result
+
+
+def _begin(fresh: list[bool]) -> bool:
+    """Record an attempt's intent.
+
+    Runs inside a recorded step, so it runs only the first time: a replay
+    gets the recorded result back and *fresh* stays empty, which is how the
+    executor knows it resumed into an attempt that had already begun.
+    """
+    fresh.append(True)
+    return True
+
+
+async def _abegin(fresh: list[bool]) -> bool:
+    return _begin(fresh)
+
+
+def _key_for(state: GoapState, action: ActionSpec) -> str:
+    """The idempotency key of the attempt *state* is about to make."""
+    attempt = len(state.get("execution_history") or ())
+    return attempt_key(current_thread_id(), action.name, attempt)
+
+
+def _may_rerun(action: ActionSpec) -> bool:
+    """An idempotent action is re-run after an interruption, not reconciled."""
+    return action.idempotent or (action.qos is not None and action.qos.idempotent)
+
+
+def _verdict_from_sensors(
+    action: ActionSpec, world_state: dict[str, Any], sensed: dict[str, Any]
+) -> str:
+    """``"done"`` when the sensors report every declared effect as holding.
+
+    When no sensor reports some declared key there is no way to tell, and
+    the action runs again: the behaviour before intents were recorded.
+    """
+    declared = dict(action.get_effects({**world_state, **sensed}))
+    if declared and all(key in sensed for key in declared):
+        if all(sensed[key] == value for key, value in declared.items()):
+            logger.info(
+                "Action %r completed before the run stopped (its effects hold); "
+                "not running it again",
+                action.name,
+            )
+            return "done"
+        return "not_done"
+    logger.info(
+        "Action %r was interrupted and nothing recorded its result; no sensor "
+        "reports its effects and it declares no reconcile, so it runs again",
+        action.name,
+    )
+    return "not_done"
+
+
+def _ask_human(action_name: str, key: str) -> str:
+    """Pause until a human says whether the interrupted action completed."""
+    payload = reconcile_payload(action_name, key)
+    while True:
+        verdict = human_outcome(interrupt(payload))
+        if verdict is not None:
+            return verdict
+        payload = reconcile_payload(
+            action_name, key, error="Answer 'done' or 'not_done'."
+        )
+
+
+def _ran(
+    action: ActionSpec,
+    raw: Any,
+    before: dict[str, Any],
+    world_state: dict[str, Any],
+) -> dict[str, Any]:
+    """The recorded outcome of a run: plain data, so a replay can reuse it.
+
+    ``changes`` / ``removed`` carry what ``execute`` did to the world state in
+    place, which a replay that reuses the result would otherwise lose.  A
+    return value that is neither a dict nor ``None`` is reported here and
+    recorded as ``None``: it is ignored either way.
+    """
+    if raw is not None and not isinstance(raw, dict):
+        warn_non_dict_return(action, raw)
+        raw = None
+    return {
+        "outcome": "ran",
+        "raw": raw,
+        "changes": {
+            k: v
+            for k, v in world_state.items()
+            if k not in before or before[k] is not v
+        },
+        "removed": [k for k in before if k not in world_state],
+    }
+
+
+def _done(action: ActionSpec, sensed: dict[str, Any]) -> dict[str, Any]:
+    return {"outcome": "done", "sensed": dict(sensed)}
+
+
+def _apply_changes(world_state: dict[str, Any], outcome: dict[str, Any]) -> None:
+    """Bring *world_state* to what the recorded run left it at."""
+    for key in outcome.get("removed", ()):
+        world_state.pop(key, None)
+    world_state.update(outcome.get("changes") or {})
+
+
+def _assume_done(
+    action: ActionSpec, world_state: dict[str, Any], outcome: dict[str, Any]
+) -> None:
+    """An action reconciled as done: what was sensed, then its declared effects."""
+    world_state.update(outcome.get("sensed") or {})
+    world_state.update(action.get_effects(world_state))
 
 
 def _execute_with_retries_sync(

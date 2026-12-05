@@ -81,6 +81,7 @@ from langgoap.history import (
     StoreExecutionHistory,
     compute_goal_hash,
 )
+from langgoap.idempotency import current_idempotency_key
 from langgoap.integrations import (
     EffectValidator,
     GoapSubgraph,
@@ -402,6 +403,7 @@ __all__ = [
     "MultiTracer",
     "LangSmithTracer",
     "current_thread_id",
+    "current_idempotency_key",
     # Execution history
     "ExecutionRecord",
     "StoreExecutionHistory",
