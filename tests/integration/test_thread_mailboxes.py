@@ -294,7 +294,7 @@ def test_mailboxes_of_idle_threads_are_released() -> None:
     g = GoapGraph([ActionSpec("finish", {}, {"done": True})], goal={"done": True})
     for i in range(50):
         g.start(thread_id=f"t{i}")
-    assert len(g._mailboxes) == 0
+    assert len(g._threads.dispatcher.mailboxes) == 0
 
 
 # ------------------------------------------------- goal pins (#131) and #145
@@ -452,4 +452,4 @@ def test_cancel_releases_the_pins_of_a_start_queued_during_a_run() -> None:
     assert g.start({"done": False}, thread_id="a").status == "goal_achieved"
     assert seen[1] != seen[0]
     assert _pins() == seen[0]
-    assert g.waiting("b") is None and len(g._mailboxes) == 0
+    assert g.waiting("b") is None and len(g._threads.dispatcher.mailboxes) == 0
