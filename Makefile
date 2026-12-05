@@ -1,4 +1,4 @@
-.PHONY: install install-frozen format check-format check-ruff lint test test-all clean check-types check docs docs-clean docs-serve test-coverage coverage-report coverage-html find-dead-code benchmark benchmark-compare
+.PHONY: install install-frozen format check-format check-ruff lint test test-all test-notebooks test-notebooks-all clean check-types check docs docs-clean docs-serve test-coverage coverage-report coverage-html find-dead-code benchmark benchmark-compare
 
 install:
 	uv sync
@@ -30,6 +30,16 @@ test:
 
 test-all:
 	uv run python -m pytest -vv -s --log-level=CRITICAL
+
+# The published notebooks, run top to bottom in a kernel (#136).  A notebook
+# that calls a real model declares its keys in its metadata and is marked
+# `api` (see examples/conftest.py), so it is left out here.
+test-notebooks:
+	uv run python -m pytest --nbmake examples -m "not api" --nbmake-timeout=600
+
+# Every notebook, including those that call real models (needs their keys).
+test-notebooks-all:
+	uv run python -m pytest --nbmake examples --nbmake-timeout=600
 
 test-coverage:
 	uv run python -m pytest --cov=langgoap --cov-report=html --cov-report=term-missing --cov-report=xml --log-level=CRITICAL
