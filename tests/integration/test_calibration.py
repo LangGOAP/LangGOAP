@@ -539,23 +539,28 @@ def test_the_tracer_keeps_the_latest_observations_in_a_bounded_deque() -> None:
 
 
 def test_concurrent_attempts_of_one_action_are_kept_apart() -> None:
-    """Two runs without a thread_id start the same action before either ends."""
+    """Two runs without a thread_id run the same action at the same time.
+
+    Each observation is read from its own record (state and measured
+    duration), so overlapping attempts cannot borrow each other's clock.
+    """
     tracer = CalibrationTracer(by=("region",), cost=DURATION_MS)
-    spec = ActionSpec("fetch", {}, {"done": True})
     both_started = threading.Barrier(2)
 
-    def attempt(region: str, delay: float) -> None:
-        state = {"region": region}
-        tracer.on_action_start(spec, state)
+    def fetch(ws: dict[str, Any]) -> dict[str, Any]:
         both_started.wait()
-        time.sleep(delay)
-        record = ActionResult(
-            "fetch", success=True, state_before=state, state_after={**state}
-        )
-        tracer.on_action_complete({"execution_history": [record]})
+        time.sleep(0.05 if ws["region"] == "south" else 0.0)
+        return {"done": True}
+
+    graph = GoapGraph(
+        [ActionSpec("fetch", {}, {"done": True}, execute=fetch)], tracer=tracer
+    )
+
+    def attempt(region: str) -> None:
+        graph.invoke(GoalSpec({"done": True}), {"done": False, "region": region})
 
     with ThreadPoolExecutor(2) as pool:
-        list(pool.map(attempt, ["north", "south"], [0.0, 0.05]))
+        list(pool.map(attempt, ["north", "south"]))
 
     by_region = {o["context"]["region"]: o for o in tracer.observations}
     assert set(by_region) == {"north", "south"}

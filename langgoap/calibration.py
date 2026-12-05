@@ -26,7 +26,6 @@ snapshot.
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import hashlib
 import json
@@ -34,7 +33,6 @@ import logging
 import math
 import random
 import threading
-import time
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -65,7 +63,8 @@ __all__ = [
 #: cost further (an action that always fails would cost infinity).
 _MAX_FAILURE_RATE = 0.99
 
-#: The cost metric that records each attempt's measured wall-clock time.
+#: The cost metric that records how long each attempt's ``execute`` ran
+#: (:attr:`langgoap.ActionResult.duration_ms`).
 DURATION_MS = "duration_ms"
 
 #: What an attempt costs: :data:`DURATION_MS`, the name of a numeric
@@ -738,20 +737,6 @@ def _key_delta(
     return float(end) - float(start)
 
 
-def _attempt_key(action_name: str) -> tuple[Any, ...]:
-    """Identify an attempt between its start and completion hooks.
-
-    Both hooks run in the same OS thread (sync) or task (async) of the same
-    graph run, so this tells concurrent attempts of the same action apart
-    even when the runs share no ``thread_id``.
-    """
-    try:
-        task: int | None = id(asyncio.current_task())
-    except RuntimeError:  # no running event loop: the sync path
-        task = None
-    return (current_thread_id(), threading.get_ident(), task, action_name)
-
-
 #: Failures decided before ``execute`` ran: they say nothing about the action.
 _NOT_ATTEMPTED = frozenset({FailureKind.GUARD_DENIED, FailureKind.HUMAN_DENIED})
 
@@ -762,13 +747,25 @@ class CalibrationTracer(NullTracer):
     Safe to share between concurrent runs and the parallel executor: the
     bookkeeping and the file are guarded by a lock.
 
+    Everything an observation needs is on the attempt's
+    :class:`~langgoap.ActionResult`, so the tracer listens to
+    ``on_action_complete`` alone: the state the attempt ran in and the one
+    it left, ``duration_ms``, which the executor measures around
+    ``execute`` itself, and ``effect_keys``, the action's declared keys the
+    recorded ``outcome`` is made of (#233).  An approval's wait for the
+    operator is therefore not part of an action's duration, and an attempt
+    resumed in another process, by a fresh tracer that never heard
+    ``on_action_start``, is recorded in full.  A record without
+    ``effect_keys`` (built by hand) records ``outcome`` as ``None``.
+
     Args:
         by: State features to keep statistics per, read from the world state
-            when the attempt starts.
+            the attempt ran in.
         path: Append every observation to this JSON-lines file as well.
         max_observations: Keep at most this many in memory (oldest dropped).
         cost: What an attempt costs (see :data:`CostMetric`):
-            ``"duration_ms"`` for its measured wall-clock time, a world-state
+            ``"duration_ms"`` for the time its ``execute`` ran
+            (:attr:`langgoap.ActionResult.duration_ms`), a world-state
             key for that key's growth over the attempt, a callable
             ``(record, state_before) -> float | None``, or ``None`` (the
             default) to record no cost.  Failed attempts are measured too.
@@ -793,24 +790,12 @@ class CalibrationTracer(NullTracer):
         self.cost = cost
         self.cost_name = _metric_name(cost, cost_name)
         self.observations: deque[dict[str, Any]] = deque(maxlen=max_observations)
-        self._started: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
-        self._specs: dict[str, ActionSpec] = {}
         self._lock = threading.Lock()
-
-    def on_action_start(self, action: Any, state: Any) -> None:
-        world = dict(state or {})
-        key = _attempt_key(action.name)
-        with self._lock:
-            self._specs[action.name] = action
-            self._started[key] = (time.perf_counter(), world)
 
     def on_action_complete(self, result: Any) -> None:
         records = result.get("execution_history") if isinstance(result, dict) else None
         for record in records or ():
             self._observe(record)
-
-    async def aon_action_start(self, action: Any, state: Any) -> None:
-        self.on_action_start(action, state)
 
     async def aon_action_complete(self, result: Any) -> None:
         self.on_action_complete(result)
@@ -828,23 +813,18 @@ class CalibrationTracer(NullTracer):
         return None if value is None else float(value)
 
     def _observe(self, record: Any) -> None:
-        thread = current_thread_id()
-        attempt = _attempt_key(record.action_name)
-        with self._lock:
-            started = self._started.pop(attempt, None)
-            spec = self._specs.get(record.action_name)
         if record.failure_kind in _NOT_ATTEMPTED:
             return
-        before = started[1] if started is not None else dict(record.state_before)
-        duration = (
-            (time.perf_counter() - started[0]) * 1000 if started is not None else None
-        )
+        thread = current_thread_id()
+        before = dict(record.state_before)
+        duration = record.duration_ms
         outcome = None
-        if record.success and spec is not None:
+        keys = getattr(record, "effect_keys", None)
+        if record.success and keys is not None:
             after = record.state_after
             outcome = {
                 key: after[key] if key in after else before.get(key)
-                for key in sorted(spec.effect_key_set())
+                for key in sorted(keys)
             }
         observation = {
             "thread_id": thread,
@@ -877,4 +857,3 @@ class CalibrationTracer(NullTracer):
     def clear(self) -> None:
         with self._lock:
             self.observations.clear()
-            self._started.clear()

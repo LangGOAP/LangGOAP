@@ -94,6 +94,28 @@ class ActionResult:
         failure_kind: Why a failed action failed (:class:`~langgoap.FailureKind`),
             ``None`` for a success (#137).  A failure record written before
             the field existed gets the kind its error text implies.
+        duration_ms: How long the action's ``execute`` / ``aexecute`` ran,
+            in milliseconds, measured by the executor (#233): every QoS try
+            of this record summed, a failed try included, but never the
+            back-off between tries, the guards, an approval's wait for the
+            operator or the sensing that settles the effects.  For a wait it
+            is the prepare step (its ``execute``), not the pause.  ``None``
+            when nothing ran in the step that wrote the record: a guard
+            block or a denial, an interrupted attempt reconciled as done, a
+            wait whose prepare step ran in an earlier step (a resume that
+            changed nothing sends it back to its step), and records written
+            before the field
+            existed.  Recorded with the record, so it survives checkpoints
+            and a resume in another process.  Not compared: two records of
+            the same outcome are equal however long they took.
+        effect_keys: The state keys the action declares it sets
+            (``ActionSpec.effect_key_set()``, sorted), written by the
+            executor so a reader of the record alone knows which of
+            ``state_after``'s keys are the action's outcome:
+            :class:`~langgoap.calibration.CalibrationTracer` reads it, so an
+            attempt resumed in a process that never saw the action start
+            still records its outcome (#233).  ``None`` on records written
+            before the field existed or built by hand; not compared.
     """
 
     action_name: str
@@ -103,8 +125,13 @@ class ActionResult:
     error: str | None = None
     cost: float | None = None
     failure_kind: FailureKind | None = None
+    duration_ms: float | None = field(default=None, compare=False)
+    effect_keys: tuple[str, ...] | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
+        if self.effect_keys is not None:
+            # JSON turns the tuple into a list; keep the declared type.
+            self.effect_keys = tuple(self.effect_keys)
         if self.failure_kind is not None:
             self.failure_kind = FailureKind(self.failure_kind)
         elif not self.success:
@@ -122,6 +149,10 @@ class ActionResult:
             "failure_kind": (
                 self.failure_kind.value if self.failure_kind is not None else None
             ),
+            "duration_ms": self.duration_ms,
+            "effect_keys": (
+                list(self.effect_keys) if self.effect_keys is not None else None
+            ),
         }
 
     @classmethod
@@ -135,6 +166,8 @@ class ActionResult:
             error=data.get("error"),
             cost=data.get("cost"),
             failure_kind=data.get("failure_kind"),
+            duration_ms=data.get("duration_ms"),
+            effect_keys=data.get("effect_keys"),
         )
 
 

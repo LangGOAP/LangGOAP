@@ -48,6 +48,7 @@ ACTION_SUCCESS = "langgoap.action.success"
 ACTION_FAILURE_KIND = "langgoap.action.failure_kind"
 ACTION_RETRIES = "langgoap.action.retries"
 ACTION_INTERRUPTED = "langgoap.action.interrupted"
+ACTION_DURATION_MS = "langgoap.action.duration_ms"
 
 EVENT_REPLAN = "langgoap.replan"
 EVENT_RETRY = "langgoap.retry"
