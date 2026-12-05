@@ -34,6 +34,7 @@ BOOKKEEPING = {
     "no_plan_explanation": None,
     "reflection_context": [],
     "prepared_wait": None,
+    "plan_log": [],
 }
 
 
@@ -102,7 +103,7 @@ class TestResultsAreComplete:
         )
         assert result["status"] == "goal_achieved"
         for key, default in BOOKKEEPING.items():
-            if key in ("current_step", "execution_history"):
+            if key in ("current_step", "execution_history", "plan_log"):
                 continue  # written by the run itself
             assert result[key] == default, key
 

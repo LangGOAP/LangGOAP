@@ -53,6 +53,42 @@ You hand LangGOAP a goal in plain English and a bag of tools, and an LLM reads t
 
 ## Quickstart
 
+### Your first ten minutes: no API key
+
+Four plain functions, a goal, and a planner that picks the cheap summarizer, watches it fail, and re-plans through the slow one. Nothing to configure; `explain()` tells the story of the run.
+
+<!-- quickstart-no-key -->
+```python
+from langgoap import GoalSpec, GoapGraph, goap_action
+
+@goap_action(effects={"has_data": True})
+def fetch(s): return {"data": [1, 2, 3]}
+
+@goap_action(preconditions={"has_data": True}, effects={"has_summary": True}, cost=1)
+def summarize_fast(s): raise RuntimeError("rate limited")
+
+@goap_action(preconditions={"has_data": True}, effects={"has_summary": True}, cost=5)
+def summarize_slow(s): return {"summary": sum(s["data"])}
+
+@goap_action(preconditions={"has_summary": True}, effects={"published": True})
+def publish(s): return {"url": "http://x"}
+
+graph = GoapGraph([fetch, summarize_fast, summarize_slow, publish], effects="merged")
+result = graph.invoke(GoalSpec({"published": True}), {})
+print(result.explain())
+```
+
+```text
+plan: fetch → summarize_fast → publish (cost 3)
+summarize_fast failed: rate limited
+re-plan (blacklist): summarize_slow → publish (cost 6)
+goal achieved
+```
+
+`effects="merged"` lets an action return only its data: the declared effects are applied for it. `langgoap plan module:ACTIONS module:GOAL --run` prints the same story from the command line.
+
+### With an LLM and LangChain tools
+
 The snippet below wraps four LangChain tools and asks LangGOAP to publish an article. The LLM parses the natural-language goal exactly once into a symbolic target like `{"published": True}`, and from there A* takes over. The `preconditions` and `effects` dictionaries describe how each tool changes the world: a writer can only run once `have_brief` is true, and `research_topic` is what makes `have_brief` true in the first place. Two writers compete to satisfy the `have_draft` precondition — `write_article_fast` at `cost=1.0` and `write_article_premium` at `cost=5.0` — and A* picks the cheaper one. If the cheap writer fails at execution time, the executor blacklists it and the planner re-derives a fresh plan through the premium writer without any routing code on the caller's side. The `costs={...}` mapping is what makes that trade-off explicit; omitted tools default to `cost=1.0`, and the same numbers feed directly into the CSP layer when you want hard resource budgets like `cost_usd` or `tokens` — see [`examples/screencast/research_agent/`](examples/screencast/research_agent/) for that. Finally, `result_keys` plumbs each tool's return value into `world_state` under a chosen key, so `research_topic`'s output lands at `world_state["brief"]` where the next tool's `brief` argument can pick it up — the initial `world_state` only needs to seed the first tool's argument (`topic`).
 
 ```python
