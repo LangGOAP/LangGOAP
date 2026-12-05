@@ -24,6 +24,7 @@ from langgoap.graph.nodes.observer import _is_goal_satisfied
 from langgoap.graph.state import (
     HUMAN_APPROVAL_DENIED_ERROR_PREFIX,
     GoapState,
+    plan_log_entry,
     rehydrate_state,
     serialize_updates,
     state_defaults,
@@ -1097,6 +1098,19 @@ class GoapPlanner:
         }
         if replan_kind is not None:
             updates["replan_kind"] = replan_kind.value
+        updates["plan_log"] = [
+            *(state.get("plan_log") or ()),
+            plan_log_entry(
+                result,
+                kind=(
+                    (replan_kind.value if replan_kind is not None else "goal")
+                    if was_replan
+                    else None
+                ),
+                reason=str(state.get("replan_reason") or "") or None,
+                at_step=len(state.get("execution_history") or ()),
+            ),
+        ]
         if used_blacklisted:
             # Clear the blacklist so the opt-in fallback does not fire on
             # every subsequent replan, but keep ``action_failure_counts``:
