@@ -164,6 +164,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one share a single workflow span.  Attribute names live in `langgoap.tracing._otel_semconv`, pinned to the
   spec revision they follow.
 
+- At-most-once actions (#141). With a checkpointer, the sequential executor
+  records each attempt's `on_action_start`, guards and intent as LangGraph
+  tasks, and a wait's prepare step, so a resume reuses them:
+  - an approval resume runs guards and `on_action_start` once (was twice);
+  - a wait's `execute` runs once per wait (was twice), and what it changed
+    in the world state, including lists or dicts changed in place, is
+    replayed with it;
+  - `current_idempotency_key()` gives the running action a key that is the
+    same on every replay of the attempt;
+  - a run that resumes into an attempt with no recorded result (a crash, an
+    `interrupt()` inside `execute`) re-runs it only if it is
+    `ActionSpec(idempotent=True)` (or `ActionQos(idempotent=True)`);
+    otherwise `ActionSpec(reconcile=...)` decides (`"done"`, `"not_done"`,
+    `"unknown"`, which asks a human with a `{"type": "reconcile"}`
+    interrupt), and by default the sensors say whether the declared effects
+    already hold (a dynamic effect is computed from the state the action ran
+    in, and applied once). With no sensor reporting them, the action runs
+    again.
+  - Cost: `tests/benchmarks/test_loop_bench.py::test_bench_loop_10_steps_checkpointed`,
+    10 trivial actions with `InMemorySaver`, mean 11.2 ms → 20.1 ms (min
+    8.8 → 13.4 ms); unchanged without a checkpointer (5.45 → 5.35 ms).
+  - The parallel executor does not record its members' steps yet.
+
 ### Fixed
 
 - Every published notebook now runs in CI (#136): a `Notebooks` job runs

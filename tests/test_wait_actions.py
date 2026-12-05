@@ -226,9 +226,11 @@ class TestWait:
         assert done is not None and done.succeeded
         assert done.actions == ["await_kitchen", "dispatch"]
         assert done["prepared_wait"] is None
-        # The run that ended the wait replayed the paused task once; the wait
-        # was not yet marked prepared, so its execute ran a second time.
-        assert kitchen.prepared == 2
+        # The run that ended the wait replayed the paused task once.  The
+        # sequential executor records the prepare step as a task, so the
+        # replay reuses it (#141); the parallel executor does not record its
+        # members' steps yet, so there the execute ran a second time.
+        assert kitchen.prepared == (1 if executor == "sequential" else 2)
 
     def test_what_execute_returned_reaches_the_final_state(self) -> None:
         """However many idle notifications the wait sat through."""

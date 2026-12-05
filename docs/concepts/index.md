@@ -631,6 +631,25 @@ executions (5 of 10) when `weather='storm'`.", which is a prompt for a
 reviewed catalog change (a precondition, a cost, a transition model).
 Nothing is applied automatically.
 
+**At-most-once actions.** LangGraph re-runs a node when a run resumes, and
+a process can die halfway through one. With a checkpointer attached, the
+sequential executor records each attempt's admission (`on_action_start`,
+the guards) and its *intent* as LangGraph tasks before `execute`, so an
+approval resume no longer runs guards twice and a wait prepares once,
+however often it is notified. While `execute` runs,
+`current_idempotency_key()` returns a key that is the same on every replay
+of the attempt; pass it to a provider that dedupes. When a run resumes
+into an attempt whose intent has no result (a crash, or an `interrupt()`
+inside `execute`), an `ActionSpec(idempotent=True)` runs again; otherwise
+the action is reconciled: `ActionSpec(reconcile=...)` answers `"done"`
+(apply the declared effects, don't run it), `"not_done"` (run it) or
+`"unknown"` (ask a human with a `{"type": "reconcile"}` interrupt, answered
+`"done"` or `"not_done"`). Without `reconcile`, the sensors are asked
+whether the declared effects already hold; when no sensor reports them the
+action runs again, as before. Recording costs about 1 ms per action with a
+checkpointer and nothing without one. The parallel executor does not
+record its members' steps yet.
+
 **Waits.** `ActionSpec.wait(name, preconditions, effects, ...)` is an action
 that pauses the graph until the world changes. It interrupts with
 `{"type": "goap_action_wait", "action": name}`; every resume makes it call

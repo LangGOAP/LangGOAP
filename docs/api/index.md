@@ -400,6 +400,7 @@ Constants:
    :nosignatures:
 
    langgoap.GoapStreamEvent
+   langgoap.current_idempotency_key
 ```
 
 Constants:
