@@ -60,6 +60,7 @@ from langgoap.graph.nodes import (
 )
 from langgoap.graph.state import (
     ActionResult,
+    GoalUnavailableError,
     GoapResult,
     GoapState,
     GoapStateChannels,
@@ -277,6 +278,7 @@ __all__ = [
     "GoapState",
     "GoapResult",
     "GoapStateChannels",
+    "GoalUnavailableError",
     "ActionResult",
     "rehydrate_state",
     "successful_action_names",

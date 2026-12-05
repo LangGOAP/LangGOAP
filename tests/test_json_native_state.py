@@ -44,9 +44,11 @@ from langgoap.graph.state import (
     goal_to_state,
     history_from_state,
     history_to_state,
+    pinning_goals,
     plan_from_state,
     plan_to_state,
     rehydrate_state,
+    release_goal_tokens,
     serialize_updates,
 )
 from langgoap.planner.csp import CSPMetadata, CSPStatus, ResourceUsage, ScheduleEntry
@@ -398,6 +400,49 @@ class TestStateHelpers:
     def test_plain_goal_has_no_registry_token(self) -> None:
         data = goal_to_state(GoalSpec(conditions={"done": True}))
         assert data is not None and "_live" not in data
+
+    def test_a_pinned_goal_survives_churn_until_released(self) -> None:
+        tokens: list[str] = []
+        with pinning_goals(tokens):
+            data = goal_to_state(GoalSpec(conditions={"p": True}, value=_nine))
+        assert data is not None and tokens == [data["_live"]]
+
+        _churn_goals()
+        restored = goal_from_state(data)
+        assert isinstance(restored, GoalSpec) and restored.value is _nine
+
+        release_goal_tokens(tokens)
+        _churn_goals()
+        restored = goal_from_state(data)
+        assert isinstance(restored, GoalSpec) and restored.value == 1.0
+
+    def test_strict_reading_raises_on_a_miss(self) -> None:
+        from langgoap import GoalUnavailableError
+
+        data = goal_to_state(GoalSpec(conditions={"p": True}, value=_nine))
+        assert data is not None
+        data["_live"] = "0" * 32
+        with pytest.raises(GoalUnavailableError):
+            goal_from_state(data, strict=True)
+
+    def test_a_miss_rebinds_a_known_goal_by_declarative_form(self) -> None:
+        known = GoalSpec(conditions={"p": True}, value=_nine)
+        data = goal_to_state(GoalSpec(conditions={"p": True}, value=lambda ws: 0.0))
+        assert data is not None
+        data["_live"] = "0" * 32
+        assert goal_from_state(data, goals=[known], strict=True) is known
+        other = GoalSpec(conditions={"other": True}, value=_nine)
+        with pytest.raises(Exception, match="no longer holds"):
+            goal_from_state(data, goals=[other], strict=True)
+
+
+def _nine(ws: Any) -> float:
+    return 9.0
+
+
+def _churn_goals() -> None:
+    for i in range(2000):
+        goal_to_state(GoalSpec(conditions={"churn": i}, value=lambda ws: 1.0))
 
 
 # ---------------------------------------------------------------------------

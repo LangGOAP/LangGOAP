@@ -6,12 +6,13 @@ import asyncio
 import inspect
 import random
 import time
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from langgraph.errors import GraphBubbleUp
 
 from langgoap._worker import run_in_worker
 from langgoap.actions import ActionSpec, ensure_unique_action_names
+from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.graph.nodes._execution import (
     HistoryState,
     Observation,
@@ -104,8 +105,11 @@ class GoapExecutor:
         sensors: list[Sensor | AsyncSensor] | None = None,
         effects: str = "declared",
         always_observe: Iterable[str] = (),
+        goals: Sequence[GoalSpec | MultiGoal] = (),
     ) -> None:
         self._history_state = _validate_history_state(history_state)
+        # The graph's own goals, rebound by declarative form (#131).
+        self._goals = tuple(goals)
         # Wrap the tracer in SafeTracerProxy at construction so call
         # sites can invoke hooks directly (``self._tracer.on_X(...)``)
         # without per-call try/except scaffolding.  Idempotent if the
@@ -148,7 +152,9 @@ class GoapExecutor:
         # Channel values are JSON-native: rehydrate on entry and
         # serialise the update on exit.
         return serialize_updates(
-            self._call_typed(rehydrate_state(state, self._actions))
+            self._call_typed(
+                rehydrate_state(state, self._actions, goals=self._goals, strict=True)
+            )
         )
 
     def _compact(self, result: dict[str, Any], state: GoapState) -> dict[str, Any]:
@@ -272,7 +278,9 @@ class GoapExecutor:
         4. No callable \u2014 declared effects applied
         """
         return serialize_updates(
-            await self._acall_typed(rehydrate_state(state, self._actions))
+            await self._acall_typed(
+                rehydrate_state(state, self._actions, goals=self._goals, strict=True)
+            )
         )
 
     async def _acall_typed(self, state: GoapState) -> dict[str, Any]:

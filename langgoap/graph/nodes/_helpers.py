@@ -24,16 +24,19 @@ logger = logging.getLogger("langgoap.graph.nodes")
 
 
 #: The union of precondition and effect keys per action list, remembered by the
-#: list's identity and a fingerprint of its names so a rebuilt list is not confused
-#: with a stale one.  Every graph node asked for it on every step (#92).
-_ACTION_KEYS: dict[int, tuple[tuple[str, ...], frozenset[str]]] = {}
+#: list's identity and a fingerprint of its names so a list changed in place is
+#: not confused with a stale one.  Every graph node asked for it on every step
+#: (#92).  The entry holds the list itself: an ``id()`` alone can be reused by a
+#: new list once the old one is collected, and that list would get stale keys
+#: (#131).
+_ACTION_KEYS: dict[int, tuple[list[ActionSpec], tuple[str, ...], frozenset[str]]] = {}
 
 
 def _action_keys(actions: list[ActionSpec]) -> frozenset[str]:
     names = tuple(a.name for a in actions)
     cached = _ACTION_KEYS.get(id(actions))
-    if cached is not None and cached[0] == names:
-        return cached[1]
+    if cached is not None and cached[0] is actions and cached[1] == names:
+        return cached[2]
     keys: set[str] = set()
     for action in actions:
         keys.update(action.preconditions.keys())
@@ -42,7 +45,7 @@ def _action_keys(actions: list[ActionSpec]) -> frozenset[str]:
         len(_ACTION_KEYS) > 64
     ):  # a handful of graphs per process; never let it grow unbounded
         _ACTION_KEYS.clear()
-    _ACTION_KEYS[id(actions)] = (names, frozenset(keys))
+    _ACTION_KEYS[id(actions)] = (actions, names, frozenset(keys))
     return frozenset(keys)
 
 
