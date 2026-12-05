@@ -291,7 +291,7 @@ class ParallelGoapExecutor:
         transition_model: TransitionModel | None = None,
         rng: random.Random | None = None,
         actions: list[ActionSpec] | None = None,
-        history_state: HistoryState = "full",
+        history_state: HistoryState = "delta",
         sensors: list[Sensor | AsyncSensor] | None = None,
         effects: str = "declared",
         always_observe: Iterable[str] = (),

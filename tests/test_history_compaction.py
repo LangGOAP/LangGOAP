@@ -1,12 +1,12 @@
-"""Opt-in compaction of the execution-history snapshots (issue #74).
+"""Compaction of the execution-history snapshots (issues #74, #142).
 
 Every ``ActionResult`` used to carry complete ``state_before`` and
 ``state_after`` copies, so a checkpoint grew as O(steps × state size) with
-rich world states.  ``history_state="delta"`` keeps only the keys an action
-changed (and their prior values), ``"planning"`` keeps only planning keys,
-and ``"full"`` (the default) keeps today's shape.  The realised cost no
-longer depends on the stored pre-state: the executor records it on the
-``ActionResult`` while it still has the full state.
+rich world states.  ``history_state="delta"`` (the default since #142) keeps
+only the keys an action changed (and their prior values), ``"planning"``
+keeps only planning keys, and ``"full"`` keeps complete snapshots.  The
+realised cost does not depend on the stored pre-state: the executor records
+it on the ``ActionResult`` while it still has the full state.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from langgraph.store.memory import InMemoryStore
 
-from langgoap import ActionSpec, GoalSpec, GoapGraph
+from langgoap import ActionSpec, GoalSpec, GoapGraph, GoapOptions
 from langgoap.graph.nodes import GoapExecutor, ParallelGoapExecutor
 from langgoap.graph.state import ActionResult, GoapState
 from langgoap.history import StoreExecutionHistory
@@ -60,10 +60,28 @@ class TestRecordedCost:
         assert result["execution_history"][0]["cost"] == 6.0
 
 
-class TestFullIsTheDefault:
-    def test_snapshots_are_complete(self) -> None:
+class TestDeltaIsTheDefault:
+    """``"delta"`` is the default since #142; ``"full"`` is opt-in."""
+
+    def test_the_executors_store_changed_keys_only(self) -> None:
         action = make_action("step", eff={"a": True})
-        entry = GoapExecutor()(_state(action, {"blob": BLOB}))["execution_history"][0]
+        for executor in (GoapExecutor(), ParallelGoapExecutor()):
+            result = executor(_state(action, {"blob": BLOB, "a": False}))
+            entry = result["execution_history"][0]
+            assert entry["state_before"] == {"a": False}
+            assert entry["state_after"] == {"a": True}
+
+    def test_the_graph_and_its_options_default_to_delta(self) -> None:
+        graph = GoapGraph([make_action("s", eff={"a": True})])
+        assert graph._history_state == "delta"
+        assert GoapOptions().history_state == "delta"
+        out = graph.invoke(GOAL, {"blob": BLOB})
+        assert out["execution_history"][0].state_after == {"a": True}
+
+    def test_full_snapshots_are_opt_in(self) -> None:
+        action = make_action("step", eff={"a": True})
+        executor = GoapExecutor(history_state="full")
+        entry = executor(_state(action, {"blob": BLOB}))["execution_history"][0]
         assert entry["state_before"] == {"blob": BLOB}
         assert entry["state_after"] == {"blob": BLOB, "a": True}
 
