@@ -48,6 +48,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the mapping it needs; a zero-argument `@goap_action` is rejected when
   it is defined.
 
+- Run narrative (#140): every plan is kept in a new `plan_log` state key
+  (action names, cost, re-plan kind and reason, the step it was made at),
+  and `GoapResult.narrative()` / `explain()` tell the run's story: each
+  plan, each failed action, and how the run ended (a compensation
+  re-plan and a `compensated` ending included). `langgoap plan --run`
+  prints it (on stderr, so `--format json` stays parseable).
+- The README opens with a quickstart that needs no API key (#140); a test
+  runs the README block itself.
+
 ### Changed
 
 - Thread API: one mailbox per `thread_id` instead of one per graph (#145).
