@@ -10,13 +10,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from langgoap import (
-    ActionSpec,
-    ConstraintSpec,
-    CSPStatus,
-    GoalSpec,
-    PlanningState,
-)
+from langgoap import ActionSpec, ConstraintSpec, GoalSpec, PlanningState
+from langgoap.planner.csp import CSPStatus
 from langgoap.planner.pipeline import plan as pipeline_plan
 
 # ---------------------------------------------------------------------------

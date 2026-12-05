@@ -28,18 +28,20 @@ from click.testing import CliRunner
 
 import langgoap
 from langgoap import (
-    DURATION_MS,
     ActionResult,
     ActionSpec,
-    CalibrationSnapshot,
-    CalibrationTracer,
-    EmpiricalTransitionModel,
     FunctionalGuard,
     GoalSpec,
     GoapGraph,
     GuardResult,
     GuardSeverity,
     MCTSStrategy,
+)
+from langgoap.calibration import (
+    DURATION_MS,
+    CalibrationSnapshot,
+    CalibrationTracer,
+    EmpiricalTransitionModel,
     build_snapshot,
 )
 from langgoap.cli.main import cli
@@ -101,6 +103,9 @@ def _observe(
 
 
 def test_calibration_names_are_public() -> None:
+    """Public from ``langgoap.calibration``, not the top level (#159's core)."""
+    import langgoap.calibration as calibration
+
     for name in (
         "ActionStats",
         "CalibrationDiff",
@@ -111,7 +116,8 @@ def test_calibration_names_are_public() -> None:
         "EmpiricalTransitionModel",
         "build_snapshot",
     ):
-        assert name in langgoap.__all__
+        assert name in calibration.__all__
+        assert name not in langgoap.__all__
 
 
 def test_a_snapshot_aggregates_attempts_failures_costs_and_latency() -> None:

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from langgoap import ActionSpec, GoapGraph, LoggingTracer, MultiTracer, NullTracer
-from langgoap.tracing import current_thread_id
+from langgoap import ActionSpec, GoapGraph, LoggingTracer
+from langgoap.tracing import MultiTracer, NullTracer, current_thread_id
 
 
 class Shop:

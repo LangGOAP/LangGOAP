@@ -81,7 +81,7 @@ def test_the_documented_matching_rules_hold() -> None:
 
 
 def test_the_explanation_round_trips_with_its_plan() -> None:
-    from langgoap import NoPlanExplanation
+    from langgoap.planner.explain import NoPlanExplanation
 
     explanation = explain_no_plan({}, GOAL, ACTIONS)
 

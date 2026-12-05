@@ -5,8 +5,9 @@
 Markdown link lists, here the docs pages and every public symbol with the
 first line of its docstring.  ``llms-full.txt`` is the full text a coding
 assistant needs without scraping HTML: the concepts guide, the examples
-index and, for every symbol in ``langgoap.__all__``, its module, signature
-and docstring, grouped as in the API reference.
+index and, for every symbol in the API reference (the core in
+``langgoap.__all__``, then the names documented under their module), its
+module, signature and docstring, grouped as in the API reference.
 
 Both are written to ``docs/_llms/``; ``conf.py`` lists it in
 ``html_extra_path`` so Sphinx copies them to the root of the built site.
@@ -31,7 +32,12 @@ DOCS_DIR = Path(__file__).resolve().parent
 if str(DOCS_DIR.parent) not in sys.path:
     sys.path.insert(0, str(DOCS_DIR.parent))
 
-from docs.generate_api_index import INIT_FILE, is_constant, parse_groups  # noqa: E402
+from docs.generate_api_index import (  # noqa: E402
+    INIT_FILE,
+    is_constant,
+    module_groups,
+    parse_groups,
+)
 
 #: Where the published pages live; links in llms.txt are absolute.
 BASE_URL = "https://langgoap.github.io/LangGOAP/main/"
@@ -151,27 +157,54 @@ def _signature(name: str, obj: Any) -> str:
     return f"{name}({', '.join(params)}){returns}"
 
 
-def _api_url(name: str) -> str:
-    """The page that documents ``langgoap.<name>``.
+#: One API reference entry: (label, dotted path, short name, object).  The
+#: label is the short name for a core export and the dotted path otherwise.
+Entry = tuple[str, str, str, Any]
+
+
+def api_sections(groups: list[tuple[str, list[str]]]) -> list[tuple[str, list[Entry]]]:
+    """The API reference's sections: the core groups, then one per module."""
+    import importlib
+
+    import langgoap
+
+    sections: list[tuple[str, list[Entry]]] = [
+        (title, [(n, f"langgoap.{n}", n, getattr(langgoap, n)) for n in names])
+        for title, names in groups
+    ]
+    for module, entries in module_groups():
+        home = importlib.import_module(module)
+        sections.append(
+            (
+                module,
+                [
+                    (f"{module}.{a}", f"{module}.{a}", a, getattr(home, a))
+                    for _, a in entries
+                ],
+            )
+        )
+    return sections
+
+
+def _api_url(name: str, path: str) -> str:
+    """The page that documents *path* (whose last segment is *name*).
 
     ``generate_api_index`` gives classes and functions an autosummary page
     but lists constants as bullets on the API index, so link those there.
     """
     if is_constant(name):
         return f"{BASE_URL}api/index.html"
-    return f"{BASE_URL}api/generated/langgoap.{name}.html"
+    return f"{BASE_URL}api/generated/{path}.html"
 
 
 def render_index(groups: list[tuple[str, list[str]]]) -> str:
-    import langgoap
-
     parts = [
         "# LangGOAP",
         "",
         f"> {SUMMARY}",
         "",
-        "Every name below is importable from the top-level `langgoap` package. "
-        "Preconditions, effects and goal conditions are equality matches on "
+        "Names in the core sections are importable from the top-level "
+        "`langgoap` package; the others from the module shown. Preconditions, effects and goal conditions are equality matches on "
         "hashable values.",
         "",
         "## Docs",
@@ -179,30 +212,27 @@ def render_index(groups: list[tuple[str, list[str]]]) -> str:
     ]
     parts.extend(f"- [{title}]({BASE_URL}{url})" for title, _, url in DOC_PAGES)
     parts += ["", f"- [Full text for LLMs]({BASE_URL}llms-full.txt)", ""]
-    for title, names in groups:
+    for title, entries in api_sections(groups):
         parts += [f"## API: {title}", ""]
-        for name in names:
-            line = _first_line(name, getattr(langgoap, name))
+        for label, path, name, obj in entries:
+            line = _first_line(name, obj)
             suffix = f": {line}" if line else ""
-            parts.append(f"- [{name}]({_api_url(name)}){suffix}")
+            parts.append(f"- [{label}]({_api_url(name, path)}){suffix}")
         parts.append("")
     return "\n".join(parts)
 
 
 def render_full(groups: list[tuple[str, list[str]]]) -> str:
-    import langgoap
-
     parts = [f"# LangGOAP\n\n> {SUMMARY}\n"]
     for title, source, _ in DOC_PAGES[1:3]:
         text = (DOCS_DIR / source).read_text(encoding="utf-8")
         parts.append(f"\n<!-- {source} -->\n\n{text.strip()}\n")
     parts.append("\n# API reference\n")
-    for title, names in groups:
+    for title, entries in api_sections(groups):
         parts.append(f"\n## {title}\n")
-        for name in names:
-            obj = getattr(langgoap, name)
+        for _, path, name, obj in entries:
             module = inspect.getmodule(obj)
-            parts.append(f"\n### langgoap.{name}\n")
+            parts.append(f"\n### {path}\n")
             if module is not None:
                 parts.append(f"\nDefined in `{module.__name__}`.\n")
             signature = _signature(name, obj)

@@ -24,15 +24,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from langgoap import (
-    ActionQos,
-    ActionSpec,
-    FunctionalStuckHandler,
-    GoalSpec,
-    GoapGraph,
-    StuckHandlerResult,
-    StuckHandlingResultCode,
-)
+from langgoap import ActionQos, ActionSpec, FunctionalStuckHandler, GoalSpec, GoapGraph
+from langgoap.stuck import StuckHandlerResult, StuckHandlingResultCode
 
 SCENARIOS: dict[str, dict[str, Any]] = {
     "hurricane": {

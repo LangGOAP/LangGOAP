@@ -14,17 +14,9 @@ from typing import Any
 
 import pytest
 
-from langgoap import (
-    ActionSpec,
-    FunctionalGuard,
-    GuardResult,
-    GuardSeverity,
-    run_guards_async,
-    run_guards_sync,
-    run_sensors_async,
-    run_sensors_sync,
-)
-from langgoap.sensors import FunctionalSensor
+from langgoap import ActionSpec, FunctionalGuard, GuardResult, GuardSeverity
+from langgoap.guards import run_guards_async, run_guards_sync
+from langgoap.sensors import FunctionalSensor, run_sensors_async, run_sensors_sync
 
 ACTION = ActionSpec("ship", {}, {"shipped": True})
 

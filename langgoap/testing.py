@@ -8,7 +8,7 @@ Currently this module exposes:
 
 - :class:`FakeStructuredModel` — a minimal :class:`BaseChatModel` subclass
   whose ``with_structured_output`` returns a pre-configured response.  Useful
-  for exercising :class:`langgoap.GoalInterpreter` and any code path that
+  for exercising :class:`langgoap.interpreter.GoalInterpreter` and any code path that
   consumes structured LLM output, with no API key dependency.
 - :func:`assert_plan_snapshot` / :func:`plan_snapshot` — snapshot tests for
   plans (issue #154): planning is deterministic, so CI can fail when a
@@ -77,13 +77,13 @@ class FakeStructuredModel(BaseChatModel):
     Args:
         response: The object that ``with_structured_output()`` will return.
             Typically a Pydantic model instance — for LangGOAP tutorials this
-            is usually an :class:`langgoap.InterpretedGoal`.
+            is usually an :class:`langgoap.interpreter.InterpretedGoal`.
         expected_schema: When provided, ``with_structured_output()`` asserts
             that the requested schema matches.  Use this in tests that want
             to verify the caller is asking for the right type.
 
     Example:
-        >>> from langgoap import GoalInterpreter, InterpretedGoal
+        >>> from langgoap.interpreter import GoalInterpreter, InterpretedGoal
         >>> from langgoap.testing import FakeStructuredModel
         >>> llm = FakeStructuredModel(
         ...     response=InterpretedGoal(

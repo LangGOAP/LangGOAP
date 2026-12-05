@@ -20,7 +20,6 @@ from typing import Any
 import pytest
 
 from langgoap import (
-    ActionContractError,
     ActionResult,
     ActionSpec,
     FailureKind,
@@ -31,6 +30,7 @@ from langgoap import (
     GuardResult,
     GuardSeverity,
 )
+from langgoap.actions import ActionContractError
 from tests.parity import Resume, Start
 
 GOAL = GoalSpec(conditions={"open": True})

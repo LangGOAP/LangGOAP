@@ -30,8 +30,8 @@ from langgoap import (
     GoalPolicy,
     GoalSpec,
     GoapGraph,
-    OpenTelemetryTracer,
 )
+from langgoap.tracing import OpenTelemetryTracer
 from tests.parity import Resume, Start
 
 

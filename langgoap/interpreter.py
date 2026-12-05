@@ -311,7 +311,7 @@ class GoalInterpreter:
             from the world state, so a key the model invented fails here
             rather than as a ``no_plan`` (#151).  A tool's ``result_key``
             does not count: the planner reasons over declared effects only,
-            as :func:`~langgoap.validate_domain` does.  Off by default: ``invoke_nl`` then still
+            as :func:`~langgoap.lint.validate_domain` does.  Off by default: ``invoke_nl`` then still
             returns a ``no_plan`` result with its explanation.
     """
 

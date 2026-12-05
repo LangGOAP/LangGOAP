@@ -124,7 +124,7 @@ def test_the_graph_rebinds_its_own_goal_in_a_new_process(driver: Any) -> None:
 
 
 def test_a_goal_nothing_can_resolve_fails_the_run_clearly(driver: Any) -> None:
-    from langgoap import GoalUnavailableError
+    from langgoap.graph.state import GoalUnavailableError
 
     graph = GoapGraph(
         [ActionSpec("go", {"gone": False}, {"gone": True}, execute=lambda ws: {})]
@@ -148,7 +148,7 @@ def test_a_goal_nothing_can_resolve_fails_the_run_clearly(driver: Any) -> None:
 
 
 def test_a_goal_a_stuck_handler_creates_lives_through_the_run(driver: Any) -> None:
-    from langgoap import StuckHandlerResult
+    from langgoap.stuck import StuckHandlerResult
 
     def recovered_value(ws: Any) -> float:
         return 3.0

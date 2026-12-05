@@ -501,7 +501,7 @@ def test_execution_history_of_a_predicate_goal_is_json(driver: Driver) -> None:
 
 
 def test_infer_start_state_leaves_predicate_keys_unset() -> None:
-    from langgoap import infer_start_state
+    from langgoap.state import infer_start_state
 
     actions = [
         ActionSpec("open", {"ticket": Absent(), "ready": True}, {"opened": True}),

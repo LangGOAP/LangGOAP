@@ -7,7 +7,8 @@ from typing import Any
 
 import pytest
 
-from langgoap import ConstraintSpec, CSPStatus, GoalSpec, Minimize
+from langgoap import ConstraintSpec, GoalSpec, Minimize
+from langgoap.planner.csp import CSPStatus
 from langgoap.planner.pipeline import (
     enumerate_alternatives,
     needs_csp,

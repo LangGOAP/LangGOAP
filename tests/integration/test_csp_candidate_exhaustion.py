@@ -25,14 +25,13 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgoap import (
     ActionSpec,
     ConstraintSpec,
-    CSPStatus,
     GoalPolicy,
     GoalSpec,
     GoapGraph,
     TwoPhasePipelineStrategy,
     rehydrate_state,
 )
-from langgoap.planner.csp import CSPMetadata
+from langgoap.planner.csp import CSPMetadata, CSPStatus
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.types import ObjectiveDirection
 

@@ -19,18 +19,10 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
-from langgoap import (
-    ActionQos,
-    ActionSpec,
-    GoalInterpreter,
-    GoalSpec,
-    InterpretedGoal,
-    LintFinding,
-    LintSeverity,
-    MultiGoal,
-    validate_domain,
-)
+from langgoap import ActionQos, ActionSpec, GoalSpec, MultiGoal
 from langgoap.cli.main import cli
+from langgoap.interpreter import GoalInterpreter, InterpretedGoal
+from langgoap.lint import LintFinding, LintSeverity, validate_domain
 from langgoap.testing import FakeStructuredModel
 
 

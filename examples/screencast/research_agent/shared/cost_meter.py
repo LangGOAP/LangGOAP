@@ -1,6 +1,6 @@
 """USD cost tracking for the research-agent screencast.
 
-Wraps :class:`langgoap.CostAccumulator` so all four versions
+Wraps :class:`langgoap.callbacks.CostAccumulator` so all four versions
 (react, langgraph_routed, langgoap_planned, disrupted) report cost
 the same way. The accumulator handles LLM token cost; we add manual
 bookkeeping for Tavily / DuckDuckGo per-call charges so the meter
@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Iterator
 
-from langgoap import CostAccumulator
+from langgoap.callbacks import CostAccumulator
 
 TAVILY_USD_PER_CALL: float = 0.008
 

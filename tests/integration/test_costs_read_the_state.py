@@ -114,7 +114,7 @@ def test_strict_costs_refuses_an_undeclared_callable_cost() -> None:
 
 
 def test_strict_costs_fails_a_cost_that_calls_a_live_service(driver: Any) -> None:
-    from langgoap import NondeterministicCostError
+    from langgoap.planner.costs import NondeterministicCostError
 
     traffic = _Traffic()
     # Declares cost_keys, but still asks the service: the answer changes.

@@ -17,15 +17,10 @@ from typing import Any
 
 import pytest
 
-from langgoap import (
-    ActionSpec,
-    GoalPolicy,
-    GoalSpec,
-    GoapGraph,
-    MaxActionsPolicy,
-    NullTracer,
-    ReplanKind,
-)
+from langgoap import ActionSpec, GoalPolicy, GoalSpec, GoapGraph
+from langgoap.termination import MaxActionsPolicy
+from langgoap.tracing import NullTracer
+from langgoap.types import ReplanKind
 from tests.parity import Invoke
 
 SAFE = GoalSpec({"charged": False, "reserved": False})
@@ -206,7 +201,7 @@ def test_a_repair_strategy_plans_compensation_afresh(driver: Any) -> None:
     # Replans run out while ``confirm`` is still the next step of the plan.
     # The compensation round must not hand that abandoned plan to a repair
     # strategy, which would keep ``confirm`` as a reusable prefix.
-    from langgoap import RepairStrategy
+    from langgoap.planner.repair import RepairStrategy
 
     calls: Counter[str] = Counter()
     actions = _booking(calls)

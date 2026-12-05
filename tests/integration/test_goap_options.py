@@ -208,8 +208,8 @@ def test_add_goap_subgraph_takes_options_and_keywords() -> None:
 
 
 def test_deepagents_bridges_take_options() -> None:
-    from langgoap import InterpretedGoal
     from langgoap.integrations.deepagents import create_goap_tool
+    from langgoap.interpreter import InterpretedGoal
     from langgoap.testing import FakeStructuredModel
 
     llm = FakeStructuredModel(response=InterpretedGoal(conditions={"done": True}))
@@ -242,8 +242,8 @@ def test_the_effects_alias_works_on_every_on_ramp() -> None:
 
 
 def test_graph_kwargs_with_effects_still_works_on_the_bridges() -> None:
-    from langgoap import InterpretedGoal
     from langgoap.integrations.deepagents import create_goap_subagent, create_goap_tool
+    from langgoap.interpreter import InterpretedGoal
     from langgoap.testing import FakeStructuredModel
 
     llm = FakeStructuredModel(response=InterpretedGoal(conditions={"done": True}))
@@ -378,7 +378,8 @@ def _uncosted() -> list[ActionSpec]:
 
 
 def test_strict_costs_reaches_every_on_ramp() -> None:
-    from langgoap import InterpretedGoal, create_goap_subagent, create_goap_tool
+    from langgoap.integrations import create_goap_subagent, create_goap_tool
+    from langgoap.interpreter import InterpretedGoal
     from langgoap.testing import FakeStructuredModel
 
     llm = FakeStructuredModel(response=InterpretedGoal(conditions={"done": True}))
@@ -401,7 +402,7 @@ def test_strict_costs_reaches_every_on_ramp() -> None:
 
 
 def test_strict_contracts_reaches_the_subgraph() -> None:
-    from langgoap import ActionContractError
+    from langgoap.actions import ActionContractError
 
     broken = [ActionSpec("go", {}, {"done": True}, execute=lambda ws: {})]
     lenient = GoapSubgraph(broken, GOAL).compile().invoke({"world_state": {}})
