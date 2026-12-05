@@ -424,21 +424,6 @@ Constants:
    langgoap.ReflexionTracer
 ```
 
-## Serde
-
-```{eval-rst}
-.. autosummary::
-   :toctree: generated
-   :nosignatures:
-
-   langgoap.LangGOAPSerializer
-   langgoap.install_langgoap_serde
-```
-
-Constants:
-
-- `langgoap.LANGGOAP_ALLOWED_MSGPACK_TYPES` (`tuple`)
-
 ```{toctree}
 :maxdepth: 2
 :hidden:
