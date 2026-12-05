@@ -332,6 +332,11 @@ class TestExplainCmd:
         )
         assert result.exit_code == 0
         assert "producible" in result.output.lower()
+        # The goal plans, so the explanation says so instead of guessing at
+        # circular dependencies (#138).
+        assert "reachable" in result.output
+        assert "['gather', 'process']" in result.output
+        assert "circular" not in result.output
 
 
 # ---------------------------------------------------------------------------

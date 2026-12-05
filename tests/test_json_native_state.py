@@ -18,10 +18,10 @@ tests pin:
 
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -676,44 +676,23 @@ class TestStockCheckpointerStrict:
         _assert_json_native((await compiled.aget_state(config)).values)
 
 
-class TestDeprecatedSerdeShims:
-    def test_install_langgoap_serde_is_a_warning_no_op(self) -> None:
-        from langgoap.serde import (
-            LANGGOAP_ALLOWED_MSGPACK_TYPES,
-            install_langgoap_serde,
-        )
+class TestTheSerdeShimsAreGone:
+    """Deprecated in 0.2.0 with removal promised for 0.3.0; removed in 0.5.0 (#138)."""
 
-        saver = MemorySaver()
-        stock = saver.serde
-        with pytest.warns(DeprecationWarning):
-            assert install_langgoap_serde(saver) is saver
-        assert saver.serde is stock
-        assert LANGGOAP_ALLOWED_MSGPACK_TYPES == ()
+    def test_the_module_is_gone(self) -> None:
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module("langgoap.serde")
 
-    def test_allowed_types_constant_is_a_silent_empty_tuple(self) -> None:
-        """A module constant cannot warn on access; the CHANGELOG says so too."""
-        import warnings
-
+    def test_the_names_are_not_exported(self) -> None:
         import langgoap
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            assert langgoap.LANGGOAP_ALLOWED_MSGPACK_TYPES == ()
-        changelog = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(
-            encoding="utf-8"
-        )
-        assert "kept for import compatibility" in " ".join(changelog.split())
-
-    def test_langgoap_serializer_is_a_warning_shim(self) -> None:
-        from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-
-        from langgoap.serde import LangGOAPSerializer
-
-        with pytest.warns(DeprecationWarning):
-            serde = LangGOAPSerializer()
-        assert isinstance(serde, JsonPlusSerializer)
-        kind, payload = serde.dumps_typed({"a": 1})
-        assert serde.loads_typed((kind, payload)) == {"a": 1}
+        for name in (
+            "install_langgoap_serde",
+            "LangGOAPSerializer",
+            "LANGGOAP_ALLOWED_MSGPACK_TYPES",
+        ):
+            assert not hasattr(langgoap, name)
+            assert name not in langgoap.__all__
 
 
 class TestNirvanaGoalCodec:
