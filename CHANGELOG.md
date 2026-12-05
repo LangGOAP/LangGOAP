@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The docs site publishes `llms.txt` and `llms-full.txt` at its root (#150):
+  an llmstxt.org index of the docs and of every public symbol with the
+  first line of its docstring, and a full-text companion with the concepts
+  guide, the examples index and each symbol's module, signature and
+  docstring. `docs/generate_llms_txt.py` writes them in `make docs`.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
