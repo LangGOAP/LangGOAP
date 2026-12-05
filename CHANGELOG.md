@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `GoapGraph.notify(thread_id, event)` / `anotify` with a dict event (such
+  as `{}`) now ends a wait on a thread this instance did not start (another
+  process sharing the checkpointer, or after a restart). The event was sent
+  as the resume value, and LangGraph reads a dict whose keys all look like
+  interrupt ids (vacuously, an empty one) as a map of them, so nothing was
+  resumed. Waits ignore the event, so it is no longer sent.
+
+### Fixed
+
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
   the A* and pipeline strategies do (#178). It had no `_with_tracer` hook, so
   `GoapGraph(strategy=MCTSStrategy(), tracer=t, record_expansions=True)`
