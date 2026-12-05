@@ -114,6 +114,8 @@ from langgoap.planner.explain import (
     explain_infeasibility,
     explain_no_plan,
 )
+from langgoap.planner.heuristic_eval import HeuristicReport, evaluate_heuristic
+from langgoap.planner.heuristics import DomainHeuristic
 from langgoap.planner.mcts import (
     HeuristicRollout,
     MCTSExploration,
@@ -286,6 +288,9 @@ __all__ = [
     "MinimizeTrajectorySum",
     "MinimizeTrajectoryMax",
     "plan",
+    "DomainHeuristic",
+    "HeuristicReport",
+    "evaluate_heuristic",
     "pipeline_plan",
     "Plan",
     "PlanMetadata",

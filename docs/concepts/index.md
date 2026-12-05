@@ -339,6 +339,31 @@ snapshot, warns once per unknown model, and raises instead when
 into `Reflection`s and persists them in the history's store so later
 runs can read them back.
 
+## Search heuristics
+
+A* is guided by an estimate of the cost still to pay. The default counts
+unsatisfied goal conditions, which is cheap but blind to chains of
+preconditions. `plan(..., heuristic=...)` and `AStarStrategy(heuristic=...)`
+also take the delete-relaxation heuristics `"hmax"` and `"lmcut"`
+(admissible: plans stay optimal) and `"ff"` (inadmissible: fewest
+expansions), or a heuristic written for the domain:
+
+```python
+from langgoap import AStarStrategy, DomainHeuristic, evaluate_heuristic
+
+def jobs_left(world_state, goal_conditions):
+    return float(sum(1 for k, v in goal_conditions.items() if world_state.get(k) != v))
+
+h = DomainHeuristic(jobs_left, admissible=True, name="jobs_left")
+print(evaluate_heuristic(h, actions, training_tasks).summary())
+graph = GoapGraph(actions, strategy=AStarStrategy(heuristic=h))
+```
+
+A domain heuristic is reviewed code. `evaluate_heuristic` reports
+overestimates against optimal remaining cost on training tasks (evidence
+for an `admissible=True` claim, or proof against it), the time per call,
+and expansions and plan cost against the default.
+
 ## Pluggable strategies
 
 `GoapGraph(strategy=...)` accepts any object implementing the

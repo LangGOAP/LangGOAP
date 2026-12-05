@@ -20,6 +20,10 @@ Each returns ``math.inf`` when the goal is unreachable even under the
 relaxation, which is then a proof that it is unreachable at all: the
 search prunes the state.
 
+:class:`DomainHeuristic` is the extension point for a heuristic written
+for one domain (#164), by hand or drafted by an LLM and checked with
+:func:`langgoap.planner.heuristic_eval.evaluate_heuristic`.
+
 Only actions with static effects can be relaxed this way.  Costs are lower
 bounds: a static cost as declared, a dynamic cost that is constant for the
 search at its value from the start, anything else ``0``; so the admissible
@@ -31,7 +35,8 @@ from __future__ import annotations
 import heapq
 import math
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any, Literal, cast
+from dataclasses import dataclass
+from typing import Any, Literal, Union, cast
 
 from langgoap.actions import ActionSpec
 from langgoap.state import PlanningState
@@ -46,11 +51,70 @@ _EPS = 1e-9
 _INF = math.inf
 
 
-def validate_heuristic(name: str) -> str:
-    """Return ``name`` when it is a known heuristic, else raise ``ValueError``."""
-    if name not in HEURISTICS:
-        raise ValueError(f"heuristic must be one of {HEURISTICS}, got {name!r}")
-    return name
+#: A domain heuristic's signature: the world state (planning keys over the
+#: start's other keys) and the goal conditions, to an estimate of the
+#: remaining cost.
+DomainHeuristicFn = Callable[[dict[str, Any], Mapping[str, Any]], float]
+
+
+@dataclass(frozen=True)
+class DomainHeuristic:
+    """A heuristic written for one domain, for ``plan(heuristic=...)``.
+
+    Args:
+        fn: ``(world_state, goal_conditions) -> float``, the estimated cost
+            still to pay.  ``math.inf`` declares a dead end and prunes the
+            state, so return it only when the goal truly cannot be reached.
+            Negative or ``nan`` estimates raise ``ValueError``.
+        admissible: ``True`` claims ``fn`` never overestimates.  A* then
+            combines it with the default count by ``max`` and the plan stays
+            optimal *if the claim holds*; check it with
+            :func:`~langgoap.planner.heuristic_eval.evaluate_heuristic`.
+            ``False`` (the default, and what a bare callable means) makes no
+            claim: the search is guided by ``fn`` alone and the plan may
+            cost more than optimal.
+        name: Shown in errors and reports.
+    """
+
+    fn: DomainHeuristicFn
+    admissible: bool = False
+    name: str = "domain"
+
+    def __post_init__(self) -> None:
+        if not callable(self.fn):
+            raise TypeError(f"DomainHeuristic.fn must be callable, got {self.fn!r}")
+
+    def __call__(self, state: dict[str, Any], goal: Mapping[str, Any]) -> float:
+        return self.fn(state, goal)
+
+
+#: What ``plan(heuristic=...)`` accepts.
+HeuristicSpec = Union[HeuristicName, DomainHeuristic, DomainHeuristicFn]
+
+
+def as_domain_heuristic(heuristic: HeuristicSpec) -> DomainHeuristic | None:
+    """The :class:`DomainHeuristic` for a callable, ``None`` for a name."""
+    if isinstance(heuristic, DomainHeuristic):
+        return heuristic
+    if isinstance(heuristic, str):
+        return None
+    return DomainHeuristic(heuristic, name=getattr(heuristic, "__name__", "domain"))
+
+
+def validate_heuristic(heuristic: HeuristicSpec) -> HeuristicSpec:
+    """Return ``heuristic`` when ``plan`` accepts it, else raise ``ValueError``."""
+    if isinstance(heuristic, str):
+        if heuristic not in HEURISTICS:
+            raise ValueError(
+                f"heuristic must be one of {HEURISTICS}, got {heuristic!r}"
+            )
+        return heuristic
+    if callable(heuristic):
+        return heuristic
+    raise ValueError(
+        f"heuristic must be one of {HEURISTICS}, a DomainHeuristic or a "
+        f"callable (world_state, goal_conditions) -> float, got {heuristic!r}"
+    )
 
 
 class RelaxedTask:
