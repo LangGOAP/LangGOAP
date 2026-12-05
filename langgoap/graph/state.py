@@ -59,6 +59,7 @@ from typing_extensions import TypedDict
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec, MultiGoal, goal_from_dict
 from langgoap.planner.types import Plan
+from langgoap.types import FailureKind
 
 logger = logging.getLogger("langgoap.graph.state")
 
@@ -78,6 +79,9 @@ class ActionResult:
             0.2.0).  Recorded by the executor so realised-cost accounting
             does not depend on the stored snapshots, which
             ``GoapGraph(history_state="delta")`` compacts (issue #74).
+        failure_kind: Why a failed action failed (:class:`~langgoap.FailureKind`),
+            ``None`` for a success (#137).  A failure record written before
+            the field existed gets the kind its error text implies.
     """
 
     action_name: str
@@ -86,6 +90,13 @@ class ActionResult:
     state_after: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
     cost: float | None = None
+    failure_kind: FailureKind | None = None
+
+    def __post_init__(self) -> None:
+        if self.failure_kind is not None:
+            self.failure_kind = FailureKind(self.failure_kind)
+        elif not self.success:
+            self.failure_kind = _legacy_failure_kind(self.error)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise to the JSON-native form stored in ``execution_history``."""
@@ -96,6 +107,9 @@ class ActionResult:
             "state_after": dict(self.state_after),
             "error": self.error,
             "cost": self.cost,
+            "failure_kind": (
+                self.failure_kind.value if self.failure_kind is not None else None
+            ),
         }
 
     @classmethod
@@ -108,7 +122,27 @@ class ActionResult:
             state_after=dict(data.get("state_after") or {}),
             error=data.get("error"),
             cost=data.get("cost"),
+            failure_kind=data.get("failure_kind"),
         )
+
+
+#: Error-text prefixes the executor wrote before ``failure_kind`` existed; kept
+#: in the text for people, read only to type records from older checkpoints.
+GUARD_BLOCKED_ERROR_PREFIX = "guard_blocked"
+HUMAN_APPROVAL_DENIED_ERROR_PREFIX = "human_approval_denied"
+
+
+def _legacy_failure_kind(error: str | None) -> FailureKind:
+    text = error or ""
+    if text.startswith(HUMAN_APPROVAL_DENIED_ERROR_PREFIX):
+        return FailureKind.HUMAN_DENIED
+    if text.startswith(GUARD_BLOCKED_ERROR_PREFIX):
+        return FailureKind.GUARD_DENIED
+    if text.startswith("Effect validation failed: execute() returned a dict"):
+        return FailureKind.CONTRACT_VIOLATION
+    if text.startswith("Effect validation failed"):
+        return FailureKind.REJECTED
+    return FailureKind.TRANSIENT
 
 
 def _as_action_result(entry: Any) -> ActionResult:

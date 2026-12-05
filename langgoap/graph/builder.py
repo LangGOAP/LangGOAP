@@ -181,6 +181,13 @@ class GoapGraph:
         on_stop: ``(thread_id, state) -> None`` called whenever a run made
             through the thread API stops: at the goal, at a wait, at a
             question for a person, or on failure.
+        strict_contracts: Raise :class:`~langgoap.ActionContractError` when an
+            action breaks its declared contract (#137): under
+            ``effects="declared"``, a returned dict that does not set a
+            declared effect key.  Without it the action is recorded with
+            ``failure_kind="contract_violation"``, blacklisted at once and
+            routed around, and a ``no_plan_explanation`` names it.  Use it in
+            development and tests.
 
     **Threads** (issue #96).  With a ``goal`` the graph object runs threads
     itself; runs are serialised, so a call made while another run is in
@@ -223,7 +230,9 @@ class GoapGraph:
         max_actions: int | None = None,
         checkpointer: Checkpointer | None = None,
         on_stop: Callable[[str, GoapResult], Any] | None = None,
+        strict_contracts: bool = False,
     ) -> None:
+        self._strict_contracts = strict_contracts
         ensure_unique_action_names(actions)
         self._history_state = _validate_history_state(history_state)
         self._effects = _validate_effects_mode(effects)
@@ -356,6 +365,7 @@ class GoapGraph:
             sensors=self._sensors,
             effects=self._effects,
             always_observe=self._always_observe,
+            strict_contracts=self._strict_contracts,
         )
         observer = GoapObserver(
             self.actions,

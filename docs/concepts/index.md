@@ -104,6 +104,7 @@ The observer compares the world state after each action with the
 planner's expected state and routes back to the planner on a failure or
 a deviation. Each replan is classified with a `ReplanKind` —
 `failure`, `blacklist`, `denied` (guard block or operator denial),
+`contract_violation` (an action broke its declared effects),
 `unfavourable_deviation`, `plan_exhausted`, `favourable_deviation`
 (the world skipped ahead to a later expected state along the plan, or
 — when below `max_replans` — produced a strict suffix of the remaining
@@ -474,6 +475,37 @@ behaviour: a returned dict is the truth and must set every declared effect
 key. As at
 planning time, a sensor that raises is logged and skipped, so its keys keep
 their assumed values.
+
+**The declared-effects contract.** Under `effects="declared"`, `execute`
+answers in one of three ways:
+
+| `execute` returns | Meaning |
+|---|---|
+| `None` | the declared effects happened; they are applied |
+| a dict setting every declared effect key | the dict is the new truth; a value that differs from the declaration (`{"count": 0}` as a placeholder for a runtime number) is kept, and if it breaks the plan the observer re-plans as for any deviation |
+| a dict missing a declared effect key | a **contract violation** |
+
+A partial dict is not merged with the declaration by default: a forgotten
+key is more often a bug than an intent, and filling it in would hide it. Ask
+for the merge with `effects="merged"`.
+
+**Why an action failed.** Every failed `ActionResult` has a `failure_kind`
+(`FailureKind`), and the runtime acts on it rather than on the error text:
+
+| `failure_kind` | Cause | Response |
+|---|---|---|
+| `transient` | `execute` raised | retried up to `max_retries` (and `ActionQos`), then blacklisted |
+| `rejected` | the action's `effect_validator` refused the outcome | as `transient` |
+| `contract_violation` | a returned dict misses a declared effect key | blacklisted at once; raises `ActionContractError` under `GoapGraph(strict_contracts=True)` |
+| `guard_denied` | a `BLOCK` guard failed | blacklisted at once |
+| `human_denied` | an operator declined the action | blacklisted at once |
+
+A contract violation is a bug in the action or its declaration, so retrying
+it changes nothing. Routed around, it could leave a broken cheap action
+falling back to an expensive one on every run, so a `no_plan_explanation`
+lists it under `contract_violations` with advice that does not mention
+`max_retries`. Turn on `strict_contracts=True` in development and tests to
+stop at the first one.
 
 **Waits.** `ActionSpec.wait(name, preconditions, effects, ...)` is an action
 that pauses the graph until the world changes. It interrupts with
