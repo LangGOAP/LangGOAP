@@ -53,6 +53,7 @@ from langgoap.graph.state import (
     rehydrate_state,
     state_defaults,
 )
+from langgoap.graph.stream_events import with_stream_events
 from langgoap.guards import ActionGuard, AsyncActionGuard
 from langgoap.history import StoreExecutionHistory
 from langgoap.planner.transitions import TransitionModel
@@ -333,10 +334,12 @@ class GoapGraph:
         # variant under ``invoke``.  Without this wiring, the planner
         # and observer would only ever see the sync ``__call__`` path
         # and their async tracer hooks would never fire.
+        # The nodes also write progress events to the custom stream (#144).
+        node_tracer = with_stream_events(self._tracer)
         planner = GoapPlanner(
             self.actions,
             strategy=self._strategy,
-            tracer=self._tracer,
+            tracer=node_tracer,
             sensors=self._sensors,
             resolvers=self._resolvers,
             record_expansions=self._record_expansions,
@@ -347,7 +350,7 @@ class GoapGraph:
             ParallelGoapExecutor if self._executor_kind == "parallel" else GoapExecutor
         )
         executor = executor_cls(
-            tracer=self._tracer,
+            tracer=node_tracer,
             guards=self._guards,
             transition_model=self._transition_model,
             rng=self._rng,
@@ -359,7 +362,7 @@ class GoapGraph:
         )
         observer = GoapObserver(
             self.actions,
-            tracer=self._tracer,
+            tracer=node_tracer,
             history=self._history,
             termination_policies=self._termination_policies,
         )

@@ -387,6 +387,20 @@ Constants:
    langgoap.current_thread_id
 ```
 
+## Stream events
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.GoapStreamEvent
+```
+
+Constants:
+
+- `langgoap.STREAM_EVENTS` (`tuple`)
+
 ## Execution history
 
 ```{eval-rst}

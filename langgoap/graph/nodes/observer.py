@@ -26,6 +26,7 @@ from langgoap.graph.nodes._execution import (
 )
 from langgoap.graph.nodes._helpers import _planning_keys, logger
 from langgoap.graph.state import ActionResult, GoapState, rehydrate_state
+from langgoap.graph.stream_events import emit_stream_event
 from langgoap.history import (
     ExecutionRecord,
     StoreExecutionHistory,
@@ -292,6 +293,7 @@ class GoapObserver:
             elif status in {"failed", "no_plan", "error", "terminated"}:
                 reason = update.get("replan_reason") or status
                 self._tracer.on_plan_failed(reason, 0.0)
+                emit_stream_event("failed", status=status, reason=reason)
 
     async def _fire_async_tracer(self, state: GoapState, cmd: Command[str]) -> None:
         update = cmd.update or {}
@@ -302,6 +304,7 @@ class GoapObserver:
             elif status in {"failed", "no_plan", "error", "terminated"}:
                 reason = update.get("replan_reason") or status
                 await self._tracer.aon_plan_failed(reason, 0.0)
+                emit_stream_event("failed", status=status, reason=reason)
 
     def _build_record(
         self, state: GoapState, cmd: Command[str]

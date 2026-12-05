@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import random
 import time
@@ -29,6 +30,10 @@ from langgoap.graph.nodes._execution import (
     _validate_history_state,
 )
 from langgoap.graph.nodes._helpers import logger
+from langgoap.graph.nodes._injection import (
+    call_with_injections,
+    injections_for,
+)
 from langgoap.graph.state import GoapState, rehydrate_state, serialize_updates
 from langgoap.guards import (
     ActionGuard,
@@ -408,7 +413,7 @@ def _execute_with_retries_sync(
     for attempt in range(1, max_attempts + 1):
         try:
             if action.execute is not None:
-                return action.execute(world_state)
+                return call_with_injections(action.execute, world_state)
             return None
         except (
             GraphBubbleUp
@@ -469,11 +474,15 @@ async def async_execute_action(action: ActionSpec, world_state: dict[str, Any]) 
     test utilities) can reuse the resolution logic without duplicating it.
     """
     if action.aexecute is not None:
-        return await action.aexecute(world_state)
+        return await call_with_injections(action.aexecute, world_state)
     if action.execute is not None:
         if inspect.iscoroutinefunction(action.execute):
-            return await action.execute(world_state)
-        return await run_in_worker(action.execute, world_state)
+            return await call_with_injections(action.execute, world_state)
+        # Read the runtime here, in the run's context, not in the worker.
+        injected = injections_for(action.execute)
+        return await run_in_worker(
+            functools.partial(action.execute, **injected), world_state
+        )
     return None
 
 

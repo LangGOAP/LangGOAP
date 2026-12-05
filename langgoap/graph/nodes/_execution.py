@@ -14,12 +14,14 @@ from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import Any, Literal
 
+from langgraph.errors import GraphInterrupt
 from langgraph.types import interrupt
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.graph.nodes._helpers import logger
 from langgoap.graph.state import ActionResult, GoapState
+from langgoap.graph.stream_events import emit_stream_event
 from langgoap.guards import GuardResult
 from langgoap.planner.transitions import TransitionModel
 from langgoap.planner.types import Plan
@@ -68,6 +70,19 @@ def _apply_result(
         return False
     world_state.update(action.get_effects(world_state))
     return False
+
+
+def _pause(action: ActionSpec, payload: dict[str, Any]) -> Any:
+    """``interrupt(payload)`` for a wait, streaming a ``wait`` event when it pauses.
+
+    On a replay the interrupt returns the resume value instead of raising,
+    so the event is written once per pause, not once per replay.
+    """
+    try:
+        return interrupt(payload)
+    except GraphInterrupt:
+        emit_stream_event("wait", action=action.name, payload=dict(payload))
+        raise
 
 
 EffectsMode = Literal["declared", "merged", "observed"]
@@ -271,7 +286,7 @@ class Observation:
             if isinstance(raw, dict):
                 world_state.update(raw)
             # Raises on a task's first pass; returns the resume value after one.
-            resumed = interrupt(self._wait_payload(action))
+            resumed = _pause(action, self._wait_payload(action))
             pre = self.presensed(resumed)
             if pre is not None:  # the thread API looked already (#116)
                 for key in pre.get("removed", ()):
@@ -318,7 +333,7 @@ class Observation:
         if action.is_wait:
             if isinstance(raw, dict):
                 world_state.update(raw)
-            resumed = interrupt(self._wait_payload(action))
+            resumed = _pause(action, self._wait_payload(action))
             pre = self.presensed(resumed)
             if pre is not None:  # the thread API looked already (#116)
                 for key in pre.get("removed", ()):
