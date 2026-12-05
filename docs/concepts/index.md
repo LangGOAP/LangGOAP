@@ -595,6 +595,13 @@ error (or a warning, with `--strict`), so it can gate CI.
 `GoalInterpreter(..., reject_unknown_keys=True)` refuses a goal key no
 action sets.
 
+**MCP server for coding assistants.** `langgoap mcp` (install
+`langgoap[mcp]`) serves `langgoap_lint`, `langgoap_plan_dry_run` and
+`langgoap_explain` over stdio. Register it with an assistant as the command
+`langgoap mcp`, run from the project directory; it resolves
+`module:variable` references there and re-imports the module on every call.
+Importing a module runs it, so serve only code you would run yourself.
+
 ## Deep Agents and tool interop
 
 LangGOAP graphs compose with the LangChain ecosystem in both directions.
