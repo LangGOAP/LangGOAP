@@ -95,6 +95,11 @@ def describe_result(result: Any) -> Any:
     kind = getattr(result, "failure_kind", None)
     if kind is not None:  # why a failure failed (#137)
         payload["failure_kind"] = getattr(kind, "value", kind)
+    duration = getattr(result, "duration_ms", None)
+    if duration is not None:
+        # How long execute ran (#233): a run's own start/end times also hold
+        # the guards and, for a gated action, the operator's wait.
+        payload["duration_ms"] = float(duration)
     return payload
 
 

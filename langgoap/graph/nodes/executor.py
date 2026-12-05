@@ -344,17 +344,23 @@ def act_steps(
     if at_most_once and gated:
         yield from _recorded(True, "goap_intent", _intent_steps(fresh))
 
+    # Times execute itself, from here on: the admission and an approval's
+    # wait above are not the action's (#233).
+    watch = _Stopwatch()
     try:
         if _is_prepared(state, action):
-            # A wait sent back to its step after a resume: prepared already.
+            # A wait sent back to its step after a resume: prepared already,
+            # in an earlier step whose timing was never recorded.
             outcome: dict[str, Any] = {"outcome": "ran", "raw": None}
         else:
-            run = _execute_steps(runner, action, world_state, key, not fresh)
+            run = _execute_steps(runner, action, world_state, key, not fresh, watch)
             # A wait pauses *after* its execute, so a resume replays it:
             # record the prepare step's outcome too.
             outcome = yield from _recorded(
                 at_most_once and action.is_wait, "goap_execute", run
             )
+        # A replayed outcome carries the timing of the run that recorded it.
+        watch.elapsed_ms = outcome.get("duration_ms")
         _apply_changes(world_state, outcome)
         if outcome["outcome"] == "done":
             _assume_done(action, world_state, outcome)
@@ -375,6 +381,7 @@ def act_steps(
             check_effects=returned_dict,
             failure_counts=state.get("action_failure_counts", {}),
             strict_contracts=runner._strict_contracts,
+            duration_ms=watch.elapsed_ms,
         )
     except GraphBubbleUp:  # interrupt() inside an action: LangGraph pauses
         raise
@@ -383,7 +390,9 @@ def act_steps(
     except StillWaiting:
         raise  # the node turns it into a step that changes nothing
     except Exception as e:
-        result = _build_failure(action, e, state_before, world_state)
+        result = _build_failure(
+            action, e, state_before, world_state, duration_ms=watch.elapsed_ms
+        )
     ok((yield Hook("action_complete", (result,))))
     return result
 
@@ -420,22 +429,24 @@ def _execute_steps(
     world_state: dict[str, Any],
     key: str | None,
     resumed: bool,
+    watch: _Stopwatch,
 ) -> Steps[dict[str, Any]]:
     """Run the action, or first reconcile an attempt a resume cut short.
 
     Returns the outcome to apply (see :func:`_ran` / :func:`_done`).  With a
     *key* every request is answered with it as the current idempotency key;
-    without one (a parallel wave member) the action simply runs.
+    without one (a parallel wave member) the action simply runs.  *watch*
+    times each call of ``execute``.
     """
     if key is None:
-        raw = yield from _run_steps(runner, action, world_state)
-        return {"outcome": "ran", "raw": raw}
+        raw = yield from _run_steps(runner, action, world_state, watch)
+        return {"outcome": "ran", "raw": raw, "duration_ms": watch.elapsed_ms}
     before = _snapshot(world_state, deep=action.is_wait)
-    attempt = _attempt_steps(runner, action, world_state, key, resumed)
+    attempt = _attempt_steps(runner, action, world_state, key, resumed, watch)
     raw_or_done = yield from _in_scope(key, attempt)
     if isinstance(raw_or_done, _Reconciled):
         return _done(action, raw_or_done.sensed)
-    return _ran(action, raw_or_done, before, world_state)
+    return _ran(action, raw_or_done, before, world_state, watch.elapsed_ms)
 
 
 def _attempt_steps(
@@ -444,21 +455,25 @@ def _attempt_steps(
     world_state: dict[str, Any],
     key: str,
     resumed: bool,
+    watch: _Stopwatch,
 ) -> Steps[Any]:
     """The action's raw result, or :class:`_Reconciled` if it had completed."""
     if resumed and not _may_rerun(action):
         verdict, sensed = yield from _reconcile_steps(runner, action, world_state, key)
         if verdict == "done":
             return _Reconciled(sensed)
-    return (yield from _run_steps(runner, action, world_state))
+    return (yield from _run_steps(runner, action, world_state, watch))
 
 
 def _run_steps(
-    runner: StepRunner, action: ActionSpec, world_state: dict[str, Any]
+    runner: StepRunner,
+    action: ActionSpec,
+    world_state: dict[str, Any],
+    watch: _Stopwatch,
 ) -> Steps[Any]:
     """Run the action with its QoS retries; the raw result."""
     ok((yield _Runnable(action)))
-    return (yield from _retry_steps(action, world_state, runner._backoff_rng))
+    return (yield from _retry_steps(action, world_state, runner._backoff_rng, watch))
 
 
 def _reconcile_steps(
@@ -630,6 +645,22 @@ def _in_scope(key: str, steps: Steps[R]) -> Steps[R]:
         return result
 
 
+class _Stopwatch:
+    """The time ``execute`` ran for one record, summed over its QoS tries (#233).
+
+    ``elapsed_ms`` stays ``None`` until a try has been timed, so a record
+    whose action never ran in this step says so instead of claiming zero.
+    """
+
+    __slots__ = ("elapsed_ms",)
+
+    def __init__(self) -> None:
+        self.elapsed_ms: float | None = None
+
+    def add(self, ms: float) -> None:
+        self.elapsed_ms = (self.elapsed_ms or 0.0) + ms
+
+
 def _intent_steps(fresh: list[bool]) -> Steps[bool]:
     """Record an attempt's intent (see :func:`_begin`); calls no user code."""
     yield from ()
@@ -640,6 +671,7 @@ def _retry_steps(
     action: ActionSpec,
     world_state: dict[str, Any],
     rng: random.Random | None,
+    watch: _Stopwatch,
 ) -> Steps[Any]:
     """The retry loop dictated by ``action.qos``, sans-IO.
 
@@ -649,12 +681,19 @@ def _retry_steps(
     ``qos.compute_backoff_ms(attempt)``.  Returns the raw result of the
     successful attempt, or raises the last error.  An ``interrupt()`` in
     the action (``GraphBubbleUp``) is never retried.
+
+    *watch* adds up the time each attempt took, measured around the
+    request: the driver answers it by calling ``execute``, and the
+    generator resumes as soon as that returns.  The back-off sleeps and
+    the retry hooks are separate requests, so they are not counted.
     """
     qos = action.qos
     max_attempts = qos.max_attempts if qos is not None else 1
     backoff_rng = rng if rng is not None else random.Random()
     for attempt in range(1, max_attempts + 1):
+        started = time.perf_counter()
         outcome = yield _Attempt(action, world_state)
+        watch.add((time.perf_counter() - started) * 1000.0)
         error = outcome.error
         if error is None:
             return outcome.value
@@ -772,11 +811,13 @@ def _ran(
     raw: Any,
     before: dict[str, Any],
     world_state: dict[str, Any],
+    duration_ms: float | None,
 ) -> dict[str, Any]:
     """The recorded outcome of a run: plain data, so a replay can reuse it.
 
     ``changes`` / ``removed`` carry what ``execute`` did to the world state in
-    place, which a replay that reuses the result would otherwise lose.  A
+    place, which a replay that reuses the result would otherwise lose, and
+    ``duration_ms`` how long it ran, which a replay cannot measure.  A
     return value that is neither a dict nor ``None`` is reported here and
     recorded as ``None``: it is ignored either way.
     """
@@ -792,6 +833,7 @@ def _ran(
             if k not in before or _differs(before[k], v)
         },
         "removed": [k for k in before if k not in world_state],
+        "duration_ms": duration_ms,
     }
 
 

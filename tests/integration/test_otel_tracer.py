@@ -11,6 +11,7 @@ in-memory exporter.
 from __future__ import annotations
 
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -202,6 +203,45 @@ def test_an_approval_is_an_event_and_the_paused_action_is_closed(
     refunds = _named(finished, "execute_tool refund")
     assert refunds[-1].attributes["langgoap.action.success"] is True
     assert all(s.end_time is not None for s in refunds)
+
+
+def test_a_gated_tool_span_records_the_execution_time_not_the_wait(
+    driver: Any, spans: Any
+) -> None:
+    """The span covers the operator's wait; the attribute does not (#233)."""
+    exporter, provider = spans
+    tracer = OpenTelemetryTracer(tracer_provider=provider)
+
+    def refund(ws: dict[str, Any]) -> dict[str, Any]:
+        time.sleep(0.02)
+        return {"refunded": True}
+
+    actions = [
+        ActionSpec(
+            "refund",
+            {},
+            {"refunded": True},
+            require_human_approval=True,
+            execute=refund,
+        )
+    ]
+    graph = GoapGraph(
+        actions, tracer=tracer, goal={"refunded": True}, checkpointer=InMemorySaver()
+    )
+
+    driver.run(graph, [Start({}, thread_id="r")])
+    time.sleep(0.3)  # the operator thinks
+    driver.run(graph, [Resume(True, thread_id="r")])
+
+    (refund_span,) = [
+        s
+        for s in _named(exporter.get_finished_spans(), "execute_tool refund")
+        if s.attributes.get("langgoap.action.success") is True
+    ]
+    measured = refund_span.attributes["langgoap.action.duration_ms"]
+    span_ms = (refund_span.end_time - refund_span.start_time) / 1e6
+    assert 20.0 <= measured < 300.0
+    assert span_ms >= 300.0  # the span itself spans the approval
 
 
 def test_interleaved_threads_keep_separate_workflows(driver: Any, spans: Any) -> None:

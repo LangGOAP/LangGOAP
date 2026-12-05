@@ -25,6 +25,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from langgoap import ActionResult
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.types import Plan
@@ -205,6 +206,24 @@ class TestActionChildRuns:
         assert call.kwargs["outputs"]["result"]["action_name"] == "gather"
         assert call.kwargs["outputs"]["result"]["success"] is True
         assert call.kwargs["error"] is None
+
+    def test_action_complete_reports_the_measured_execution_time(
+        self,
+        tracer: LangSmithTracer,
+        mock_client: MagicMock,
+        goal: GoalSpec,
+        actions: list[ActionSpec],
+    ) -> None:
+        """The run's own start/end also hold an approval's wait (#233)."""
+        tracer.on_plan_start(goal, {}, "a_star")
+        tracer.on_action_start(actions[0], {})
+
+        tracer.on_action_complete(
+            {"execution_history": [ActionResult("gather", True, duration_ms=4.25)]}
+        )
+
+        outputs = mock_client.update_run.call_args.kwargs["outputs"]
+        assert outputs["result"]["duration_ms"] == 4.25
 
     def test_action_complete_with_failure_sets_error(
         self,

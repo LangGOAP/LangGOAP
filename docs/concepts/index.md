@@ -412,7 +412,10 @@ following the OpenTelemetry GenAI agent conventions: a run is an
 action an `execute_tool` span, all children of the workflow, with the
 graph's `thread_id` as `gen_ai.conversation.id`. Re-plans, in-executor
 retries, waits and approvals are span events, and attributes without a
-spec name are prefixed `langgoap.`. The conventions are still
+spec name are prefixed `langgoap.`. An `execute_tool` span opens when its
+action is admitted, before the guards and an approval's interrupt, so read
+its `langgoap.action.duration_ms` attribute for the time the action itself
+ran. The conventions are still
 *Development* status, so the names live in one module pinned to the
 revision they follow. Pass `workflow_name=` to record a
 `gen_ai.agent.name`; spans of a run paused in this process stay open
@@ -833,6 +836,21 @@ keys preconditions, effects and the goal read; `"full"` is the default. The
 realised cost of a run does not depend on these snapshots, because each
 result records its cost at execution time.
 
+Each result also records `duration_ms`, how long the action's `execute`
+ran, timed by the executor itself: every QoS try of the record summed,
+never the back-off between tries, the guards, an approval's wait for the
+operator or the sensing after it. For a wait it is the prepare step, not
+the pause. It is stored with the record, so a run resumed in another
+process keeps it. It is `None` when nothing ran in the step that wrote the
+record (a guard block, a denial, an interrupted attempt reconciled as done,
+a wait prepared in an earlier step) and on records from older checkpoints.
+`CalibrationTracer` reads it, and `OpenTelemetryTracer` and
+`LangSmithTracer` attach it to an action's span or run, whose own start and
+end also hold the guards and, for a gated action, the operator's wait.
+Each result also names the action's declared `effect_keys`, so a reader of
+the record alone, such as a `CalibrationTracer` in the process that resumed
+the run, knows which keys of `state_after` are the action's outcome.
+
 ## Plan explanations
 
 A failed planning pass explains itself. `explain_no_plan` performs a
@@ -862,7 +880,9 @@ mermaid.ink instead.
 what actions cost, how long they take, how often they fail and what they
 do. `CalibrationTracer(by=("region",), cost="total_cost_usd", path=...)`
 records one observation per attempt. The cost is a measured metric, never
-the declared cost: `"duration_ms"` (wall-clock time), the growth of a
+the declared cost: `"duration_ms"` (the time `execute` ran, from
+`ActionResult.duration_ms`, so an approval's wait is not part of it and a
+run resumed in another process is timed too), the growth of a
 numeric world-state key over the attempt (`"total_cost_usd"` and
 `"total_tokens"` are the keys `CostAccumulator` keeps; a key absent before
 the attempt counts from zero), or a callable `(record, state_before) ->

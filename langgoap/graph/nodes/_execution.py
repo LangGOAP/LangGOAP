@@ -384,8 +384,12 @@ def _build_success(
     check_effects: bool = False,
     failure_counts: Mapping[str, int] | None = None,
     strict_contracts: bool = False,
+    duration_ms: float | None = None,
 ) -> dict[str, Any]:
     """Build the success return dict for the executor.
+
+    ``duration_ms`` is how long ``execute`` ran (see
+    :attr:`ActionResult.duration_ms`); a rejected post-state keeps it too.
 
     Effects are validated when the action declares an ``effect_validator``
     (its verdict is final) or, with ``check_effects`` set because ``execute``
@@ -451,6 +455,8 @@ def _build_success(
                     state_after=state_after,
                     error=error,
                     failure_kind=kind,
+                    duration_ms=duration_ms,
+                    effect_keys=_effect_keys(action),
                 )
             ],
         }
@@ -470,9 +476,16 @@ def _build_success(
                 state_before=state_before,
                 state_after=state_after,
                 cost=_realised_cost(action, state_before),
+                duration_ms=duration_ms,
+                effect_keys=_effect_keys(action),
             )
         ],
     }
+
+
+def _effect_keys(action: ActionSpec) -> tuple[str, ...]:
+    """The keys the action declares it sets, for :attr:`ActionResult.effect_keys`."""
+    return tuple(sorted(str(k) for k in action.effect_key_set()))
 
 
 def _realised_cost(action: ActionSpec, state_before: Mapping[str, Any]) -> float | None:
@@ -550,6 +563,8 @@ def _build_failure(
     state_before: dict[str, Any],
     world_state: dict[str, Any],
     kind: FailureKind = FailureKind.TRANSIENT,
+    *,
+    duration_ms: float | None = None,
 ) -> dict[str, Any]:
     """Build the failure return dict for the executor.
 
@@ -570,6 +585,8 @@ def _build_failure(
                 state_after=dict(world_state),
                 error=str(exc),
                 failure_kind=kind,
+                duration_ms=duration_ms,
+                effect_keys=_effect_keys(action),
             )
         ],
     }

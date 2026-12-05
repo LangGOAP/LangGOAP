@@ -42,6 +42,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GoapGraph(strict_contracts=True)` raises the new `ActionContractError`
   when an action breaks its declared-effects contract (#137).
 
+- `ActionResult.duration_ms` and `ActionResult.effect_keys` (#233): the
+  executor times the action's
+  `execute` / `aexecute` itself and stores the result with the record, so
+  it is checkpointed and survives a resume in another process. It sums
+  every QoS try of the record (a failed try included) and leaves out the
+  back-off between tries, the guards, an approval's wait for the operator
+  and the sensing that settles the effects; a wait's is its prepare step,
+  not the pause. `None` when nothing ran in the step that wrote the record
+  (guard block, denial, an attempt reconciled as done, a wait prepared in
+  an earlier step) and on older records; not compared by `==`.
+  `CalibrationTracer` now reads it instead of timing from
+  `on_action_start`, which runs before the approval `interrupt()`: a gated
+  action's `duration_ms` included the operator's think time, and was
+  `None` after a resume in a fresh process. `effect_keys` names the
+  action's declared effect keys (sorted; `None` on older or hand-built
+  records, not compared), so `CalibrationTracer` builds an attempt's
+  outcome from the record alone and no longer listens to
+  `on_action_start`: an attempt resumed in a fresh process used to record
+  no outcome, so the empirical transition model never counted it.
+  `OpenTelemetryTracer` records `duration_ms` as
+  `langgoap.action.duration_ms` on the `execute_tool` span, and
+  `LangSmithTracer` in the action run's outputs.
+
 - `GoapOptions` (#148): one frozen value with every `GoapGraph` option,
   accepted by `GoapGraph(options=...)`, `create_goap_agent`, `GoapSubgraph`,
   `add_goap_subgraph` and the DeepAgents bridges, which also take the same
@@ -85,7 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Empirical calibration (#161): `CalibrationTracer` records per-attempt
   latency, success and outcome (optionally per state features) and a
-  measured cost: `cost="duration_ms"` (wall-clock time), a world-state key
+  measured cost: `cost="duration_ms"` (the time `execute` ran, from
+  `ActionResult.duration_ms`, #233), a world-state key
   such as `"total_cost_usd"` or `"total_tokens"` (its growth over the
   attempt), or a callable `(record, state_before) -> float | None`. Without
   `cost=` no cost is recorded; the declared cost is never fed back. A

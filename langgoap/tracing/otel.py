@@ -9,7 +9,12 @@ Span structure, per graph thread:
 * ``plan [name]``: each planning round, a child of the workflow.  Strategy,
   plan actions and cost, nodes explored, the re-plan kind that caused it.
 * ``execute_tool {action}``: each action, a child of the workflow.  Success,
-  failure kind, in-executor retries (``langgoap.retry`` events).
+  failure kind, in-executor retries (``langgoap.retry`` events), and
+  ``langgoap.action.duration_ms``, how long ``execute`` itself ran
+  (``ActionResult.duration_ms``, #233).  The span opens when the action is
+  admitted, before its guards and an approval's ``interrupt()``, so a gated
+  action's span also covers the operator's wait: read the attribute, not
+  the span's length, for the action's own time.
 
 Every span is ``INTERNAL`` and carries the graph's ``thread_id`` as
 ``gen_ai.conversation.id`` when there is one.  Attribute names live in
@@ -322,6 +327,9 @@ class OpenTelemetryTracer(NullTracer):
             success = bool(getattr(record, "success", True))
             span.set_attribute(sc.ACTION_SUCCESS, success)
             span.set_attribute(sc.ACTION_RETRIES, run.retries.pop(name, 0))
+            duration = getattr(record, "duration_ms", None)
+            if duration is not None:
+                span.set_attribute(sc.ACTION_DURATION_MS, float(duration))
             if success:
                 span.set_status(self._trace.Status(self._trace.StatusCode.OK))
             else:
