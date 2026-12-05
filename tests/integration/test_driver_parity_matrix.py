@@ -16,6 +16,7 @@ import itertools
 from typing import Any, Callable, Literal
 
 import pytest
+from langgraph.checkpoint.memory import MemorySaver
 
 from langgoap import (
     ActionQos,
@@ -186,6 +187,81 @@ def a_retry_succeeds(tracer: EventRecorder, executor: Executor) -> Built:
     )
     graph = GoapGraph([action], tracer=tracer, executor=executor)
     return graph, [Invoke(_goal(done=True), {"done": False})]
+
+
+def _retries_exhausted(run: Run, executor: Executor) -> None:
+    assert run.result.status != "goal_achieved", run.result.status
+    retries = [e for e in run.events if e[:2] == ("action_retry", "always_times_out")]
+    assert len(retries) == 2, run.events  # 3 attempts, 2 retries, then a failure
+    failed = [h for h in run.result["execution_history"] if not h.success]
+    assert failed and failed[0].error == "still down", failed
+
+
+@scenario(_retries_exhausted)
+def retries_run_out(tracer: EventRecorder, executor: Executor) -> Built:
+    def always(ws: dict[str, Any]) -> None:
+        raise TimeoutError("still down")
+
+    qos = ActionQos(max_attempts=3, backoff_initial_ms=0.0, jitter=0.0)
+    action = ActionSpec(
+        "always_times_out", {"done": False}, {"done": True}, execute=always, qos=qos
+    )
+    goal = GoalSpec(conditions={"done": True}, policy=GoalPolicy(max_replans=0))
+    graph = GoapGraph([action], tracer=tracer, executor=executor)
+    return graph, [Invoke(goal, {"done": False})]
+
+
+def _not_retried(run: Run, executor: Executor) -> None:
+    assert not any(e[0] == "action_retry" for e in run.events), run.events
+    assert run.result.status != "goal_achieved", run.result.status
+    failed = [h for h in run.result["execution_history"] if not h.success]
+    assert failed and failed[0].error == "not transient", failed
+
+
+@scenario(_not_retried)
+def an_error_qos_does_not_retry(tracer: EventRecorder, executor: Executor) -> Built:
+    def bad_input(ws: dict[str, Any]) -> None:
+        raise ValueError("not transient")
+
+    qos = ActionQos(
+        max_attempts=3,
+        backoff_initial_ms=0.0,
+        jitter=0.0,
+        idempotent=False,
+        retryable_exceptions=(TimeoutError,),
+    )
+    action = ActionSpec(
+        "validate", {"done": False}, {"done": True}, execute=bad_input, qos=qos
+    )
+    goal = GoalSpec(conditions={"done": True}, policy=GoalPolicy(max_replans=0))
+    graph = GoapGraph([action], tracer=tracer, executor=executor)
+    return graph, [Invoke(goal, {"done": False})]
+
+
+def _paused_then_done(run: Run, executor: Executor) -> None:
+    paused = run.outcomes[0].result
+    assert paused.status != "goal_achieved", paused.status  # interrupted mid-action
+    assert run.result.status == "goal_achieved", run.result.status
+    assert run.result.world_state["answer"] == "42"
+
+
+@scenario(_paused_then_done)
+def an_action_that_interrupts(tracer: EventRecorder, executor: Executor) -> Built:
+    from langgraph.types import interrupt
+
+    def ask(ws: dict[str, Any]) -> dict[str, Any]:
+        return {"asked": True, "answer": interrupt("what is the answer?")}
+
+    action = ActionSpec("ask", {"asked": False}, {"asked": True}, execute=ask)
+    graph = GoapGraph(
+        [action],
+        tracer=tracer,
+        executor=executor,
+        effects="merged",
+        goal={"asked": True},
+        checkpointer=MemorySaver(),
+    )
+    return graph, [Start({"asked": False}), Resume("42")]
 
 
 def _ran_out(run: Run, executor: Executor) -> None:
