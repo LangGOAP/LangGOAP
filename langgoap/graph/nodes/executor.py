@@ -19,6 +19,7 @@ from langgoap._worker import run_in_worker
 from langgoap.actions import ActionContractError, ActionSpec, ensure_unique_action_names
 from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.graph.nodes._execution import (
+    OBSERVATION_REQUESTS,
     HistoryState,
     Observation,
     StillWaiting,
@@ -30,6 +31,7 @@ from langgoap.graph.nodes._execution import (
     _is_prepared,
     _planning_keys_for,
     _prepare_execution,
+    _SenseAll,
     _settle_wait,
     _still_waiting,
     _validate_history_state,
@@ -357,7 +359,13 @@ def act_steps(
             _assume_done(action, world_state, outcome)
             returned_dict = False
         else:
-            returned_dict = ok((yield _Settle(outcome["raw"], action, world_state)))
+            returned_dict = yield from runner._observation.settle_steps(
+                outcome["raw"],
+                action,
+                world_state,
+                transition_model=runner._transition_model,
+                rng=runner._rng,
+            )
         result = _build_success(
             action,
             current_step,
@@ -463,7 +471,7 @@ def _reconcile_steps(
         verdict = "not_done"  # a wait's prepare step is run again
     else:
         if runner._observation.sensors:
-            sensed = ok((yield _Sense(world_state)))
+            sensed = ok((yield _SenseAll(world_state)))
         verdict = _verdict_from_sensors(action, world_state, sensed)
     if verdict == "unknown":
         verdict = _ask_human(action.name, key)
@@ -488,18 +496,10 @@ def answer_sync(runner: StepRunner, request: Any) -> Any:
         return fire_hook_sync(runner._tracer, request)
     if isinstance(request, _RunGuards):
         return run_guards_sync(runner._guards, request.action, request.world_state)
-    if isinstance(request, _Settle):
-        return runner._observation.settle_sync(
-            request.raw,
-            request.action,
-            request.world_state,
-            transition_model=runner._transition_model,
-            rng=runner._rng,
-        )
     if isinstance(request, _Reconcile):
         return _reconcile_sync(request.action, request.world_state)
-    if isinstance(request, _Sense):
-        return runner._observation._sense_sync(request.world_state)
+    if isinstance(request, OBSERVATION_REQUESTS):
+        return runner._observation.answer_sync(request)
     if isinstance(request, _Attempt):
         execute = request.action.execute
         if execute is None:
@@ -528,18 +528,10 @@ async def answer_async(runner: StepRunner, request: Any) -> Any:
         return await run_guards_async(
             runner._guards, request.action, request.world_state
         )
-    if isinstance(request, _Settle):
-        return await runner._observation.settle_async(
-            request.raw,
-            request.action,
-            request.world_state,
-            transition_model=runner._transition_model,
-            rng=runner._rng,
-        )
     if isinstance(request, _Reconcile):
         return await _reconcile_async(request.action, request.world_state)
-    if isinstance(request, _Sense):
-        return await runner._observation._sense_async(request.world_state)
+    if isinstance(request, OBSERVATION_REQUESTS):
+        return await runner._observation.answer_async(request)
     if isinstance(request, _Attempt):
         return await async_execute_action(request.action, request.world_state)
     if isinstance(request, _Sleep):
@@ -580,24 +572,10 @@ class _Sleep:
 
 
 @dataclass(frozen=True)
-class _Settle:
-    raw: Any
-    action: ActionSpec
-    world_state: dict[str, Any]
-
-
-@dataclass(frozen=True)
 class _Reconcile:
     """Ask ``action.reconcile`` whether an interrupted attempt completed."""
 
     action: ActionSpec
-    world_state: dict[str, Any]
-
-
-@dataclass(frozen=True)
-class _Sense:
-    """Run the sensors over ``world_state``; the reply is what they reported."""
-
     world_state: dict[str, Any]
 
 
