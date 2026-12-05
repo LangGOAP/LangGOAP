@@ -27,8 +27,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Callable, Protocol, runtime_checkable
+from collections.abc import Generator, Mapping
+from typing import Any, Callable, Protocol, cast, runtime_checkable
 
+from langgoap._sansio import Outcome, drive_async, drive_sync
 from langgoap._worker import run_in_worker
 
 logger = logging.getLogger(__name__)
@@ -113,35 +115,37 @@ def as_sensor(
     )
 
 
-async def _run_sensor_async(
-    sensor: Sensor | AsyncSensor,
+def sensor_steps(
+    sensors: list[Sensor | AsyncSensor],
     world_state: dict[str, Any],
-) -> dict[str, Any]:
-    """Resolve and await the best callable for *sensor*.
+) -> Generator[Sensor | AsyncSensor, Outcome, list[tuple[str, dict[str, Any]]]]:
+    """The sensor loop as a sans-IO step function (see :mod:`langgoap._sansio`).
 
-    If the sensor implements ``asense``, call it directly.
-    Otherwise fall back to ``sense`` run in the default executor.
+    Yields each sensor in order and receives the :class:`Outcome` of running
+    it on ``world_state``.  A mapping is recorded as ``(name, updates)`` and
+    merged into ``world_state`` in place, so later sensors see it (sensors
+    are sequential on both paths, which makes dependent chains work).  An
+    exception, or a result that is not a mapping, is logged and skipped: a
+    failing sensor never blocks the planner.
     """
-    if hasattr(sensor, "asense"):
-        return await sensor.asense(world_state)
-    return await run_in_worker(sensor.sense, world_state)
-
-
-def _record_sensor_result(
-    results: list[tuple[str, dict[str, Any]]],
-    world_state: dict[str, Any],
-    name: str,
-    updates: dict[str, Any],
-) -> None:
-    """Append ``(name, updates)`` and merge into ``world_state`` in place.
-
-    Shared between the sync and async loop drivers so the post-call
-    bookkeeping cannot diverge.  Sequential execution (each sensor sees
-    the cumulative state from prior sensors) is enforced here by the
-    in-place ``world_state.update`` rather than by the loop drivers.
-    """
-    results.append((name, updates))
-    world_state.update(updates)
+    results: list[tuple[str, dict[str, Any]]] = []
+    for sensor in sensors:
+        outcome = yield sensor
+        if outcome.error is not None:
+            logger.warning("Sensor %r raised: %s", sensor.name, outcome.error)
+            continue
+        updates = outcome.value
+        if not isinstance(updates, Mapping):
+            logger.warning(
+                "Sensor %r returned %s, expected a mapping; ignored.",
+                sensor.name,
+                type(updates).__name__,
+            )
+            continue
+        # Recorded as returned (not copied), as before the refactor.
+        results.append((sensor.name, cast(dict[str, Any], updates)))
+        world_state.update(updates)
+    return results
 
 
 def run_sensors_sync(
@@ -151,33 +155,25 @@ def run_sensors_sync(
     """Run all sensors synchronously and return (name, updates) pairs.
 
     Exceptions from individual sensors are caught and logged.  A failing
-    sensor never blocks the planner.
+    sensor never blocks the planner; neither does one that returns something
+    other than a mapping (logged, not recorded).
 
     Raises:
         TypeError: A sensor implements only ``asense``.  Raised before any
             sensor runs: skipping it would let the planner work from facts
             the sensor never refreshed.
     """
-    # Bind up front: narrows for mypy 1.20 and 2.4, and refuses an
-    # async-only sensor before any sensor has run.
-    senses = []
     for sensor in sensors:
-        sense = getattr(sensor, "sense", None)
-        if sense is None:
+        if getattr(sensor, "sense", None) is None:
             raise TypeError(
                 f"Sensor {sensor.name!r} is async-only (it has asense but no "
                 f"sense) and cannot run on the sync path. Use "
                 f"GoapGraph.ainvoke / astart, or give the sensor a sense method."
             )
-        senses.append(sense)
-
-    results: list[tuple[str, dict[str, Any]]] = []
-    for sensor, sense in zip(sensors, senses):
-        try:
-            _record_sensor_result(results, world_state, sensor.name, sense(world_state))
-        except Exception as exc:
-            logger.warning("Sensor %r raised: %s", sensor.name, exc)
-    return results
+    return drive_sync(
+        sensor_steps(sensors, world_state),
+        lambda sensor: sensor.sense(world_state),
+    )
 
 
 async def run_sensors_async(
@@ -186,7 +182,7 @@ async def run_sensors_async(
 ) -> list[tuple[str, dict[str, Any]]]:
     """Run all sensors asynchronously and return (name, updates) pairs.
 
-    Falls back to ``sense()`` in a thread executor for sensors that only
+    Falls back to ``sense()`` in a worker thread for sensors that only
     implement the sync :class:`Sensor` protocol.  Exceptions from individual
     sensors are caught and logged so a single failing sensor never halts the
     rest.
@@ -199,18 +195,13 @@ async def run_sensors_async(
     them concurrently yourself with :func:`asyncio.gather` and merge the
     result dicts manually.
     """
-    results: list[tuple[str, dict[str, Any]]] = []
-    for sensor in sensors:
-        try:
-            _record_sensor_result(
-                results,
-                world_state,
-                sensor.name,
-                await _run_sensor_async(sensor, world_state),
-            )
-        except Exception as exc:
-            logger.warning("Sensor %r raised: %s", sensor.name, exc)
-    return results
+
+    async def call(sensor: Sensor | AsyncSensor) -> Any:
+        if hasattr(sensor, "asense"):
+            return await sensor.asense(world_state)
+        return await run_in_worker(sensor.sense, world_state)
+
+    return await drive_async(sensor_steps(sensors, world_state), call)
 
 
 __all__ = [

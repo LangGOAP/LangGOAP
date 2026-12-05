@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A sensor that returns something other than a mapping is logged and
+  skipped on both paths; it was recorded in the sensor results before the
+  merge into the world state failed (#146).
+
+### Changed
+
+- Sensors and guards run through one sans-IO step function each
+  (`langgoap._sansio`, `sensor_steps`, `guard_steps`) driven by thin sync and
+  async drivers, so ordering, fail-closed handling and logging exist once
+  (#146, step 1). Behaviour is otherwise unchanged, pinned by a sync/async
+  parity matrix.
+
+### Fixed
+
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
   the A* and pipeline strategies do (#178). It had no `_with_tracer` hook, so
   `GoapGraph(strategy=MCTSStrategy(), tracer=t, record_expansions=True)`
