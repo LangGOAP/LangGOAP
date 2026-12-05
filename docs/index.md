@@ -26,7 +26,7 @@ can pick it up.
 ```python
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
-from langgoap import create_goap_agent, rehydrate_state
+from langgoap import GoapResult, create_goap_agent
 
 # A small counter so the demo can simulate the cheap writer flaking out
 # on its first N invocations.  Flip `fail_fast_n_times` to 1 to see the
@@ -98,9 +98,10 @@ result = agent.invoke(
         "goal": agent.goap_goal,
     }
 )
-# A compiled graph returns plain JSON state (so any checkpointer can store it);
-# rehydrate it to get Plan and ActionResult objects back.
-result = rehydrate_state(result, agent.goap_actions)
+# A compiled graph returns plain JSON state (so any checkpointer can store it).
+# GoapResult reads it, or a GoapGraph.invoke result, the same way.
+result = GoapResult(result)
+print(result.status, [r.action_name for r in result.history])
 ```
 
 `agent` is a compiled LangGraph graph. Use it with streaming,
@@ -187,9 +188,9 @@ world_state (relevant keys): {'topic': 'GOAP for LangGraph', 'brief': 'Brief on 
   actions is an explicit `GoalPolicy(blacklist_fallback=True)` opt-in.
 - **Any checkpointer** — the graph state is plain JSON, so every
   LangGraph checkpointer works with its stock serializer. Build a
-  checkpointed run's input with `GoapGraph.initial_state(...)` and turn
-  a compiled graph's result back into objects with
-  `GoapGraph.rehydrate(...)`; `GoapGraph.invoke` does both.
+  checkpointed run's input with `GoapGraph.initial_state(...)` and read
+  a compiled graph's result with `GoapResult(...)`, which gives typed
+  `history`, `plan` and `goal`; `GoapGraph.invoke` does both.
 - **Plan scoring** — rank candidate plans by a single number
   (`SimpleScore`), by feasibility-first hard/soft tradeoffs
   (`HardSoftScore` — hard violations make a plan infeasible, soft

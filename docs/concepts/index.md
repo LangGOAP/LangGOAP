@@ -83,9 +83,10 @@ the way in and returns a `GoapState` whose `goal`, `plan` and
 `execution_history` are `GoalSpec` / `Plan` / `ActionResult` objects;
 the nodes rehydrate on entry and serialise on exit, so strategies,
 tracers, guards and stuck handlers never see the JSON form. Code that
-drives the compiled graph directly sees the JSON form and can call
-`GoapGraph.rehydrate(result)` (or `langgoap.graph.state.rehydrate_state`)
-to get objects back. Two consequences follow:
+drives the compiled graph directly sees the JSON form. Read it with
+`GoapResult(result)`, whose `history`, `plan` and `goal` are typed for
+either form, or call `GoapGraph.rehydrate(result)` when plan actions also
+need their callables rebound. Two consequences follow:
 
 - With a checkpointer attached, build the input with
   `GoapGraph.initial_state(goal, world_state)` or pass `goal.to_dict()`.
