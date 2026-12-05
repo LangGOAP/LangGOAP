@@ -6,6 +6,9 @@ Module-private utilities that more than one node module needs:
   goal keys used by the planner to slice ``world_state`` down for A*.
 * :func:`_is_better_plan` \u2014 feasibility-first comparison for
   ``MultiGoal`` ``any``-mode plan selection.
+* :class:`Hook`, :func:`fire_hook_sync` / :func:`fire_hook_async` and
+  :func:`ok` \u2014 the tracer-hook request and outcome helper shared by the
+  nodes' sans-IO step functions.
 
 Lives in its own module so the per-node files do not have to
 cross-import each other.
@@ -14,11 +17,16 @@ cross-import each other.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
 
+from langgoap._sansio import Outcome
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.types import Plan
 from langgoap.score import SimpleScore
+from langgoap.tracing import PlanningTracer
 
 logger = logging.getLogger("langgoap.graph.nodes")
 
@@ -124,8 +132,42 @@ def _is_better_plan(candidate: Plan, best: Plan) -> bool:
     return candidate.total_cost < best.total_cost
 
 
+@dataclass(frozen=True)
+class Hook:
+    """A sans-IO request to fire tracer hook ``on_<name>`` / ``aon_<name>``.
+
+    Nodes written as step functions (:mod:`langgoap._sansio`) yield one per
+    hook, so the sync and async paths fire the same hooks in the same order.
+    """
+
+    name: str
+    args: tuple[Any, ...] = ()
+    kwargs: Mapping[str, Any] = field(default_factory=dict)
+
+
+def fire_hook_sync(tracer: PlanningTracer, hook: Hook) -> Any:
+    """Fire ``tracer.on_<name>`` for *hook*."""
+    return getattr(tracer, f"on_{hook.name}")(*hook.args, **hook.kwargs)
+
+
+async def fire_hook_async(tracer: PlanningTracer, hook: Hook) -> Any:
+    """Fire ``tracer.aon_<name>`` for *hook*."""
+    return await getattr(tracer, f"aon_{hook.name}")(*hook.args, **hook.kwargs)
+
+
+def ok(outcome: Outcome) -> Any:
+    """The outcome's value; its error is raised in the step function."""
+    if outcome.error is not None:
+        raise outcome.error
+    return outcome.value
+
+
 __all__ = [
+    "Hook",
     "logger",
     "_planning_keys",
     "_is_better_plan",
+    "fire_hook_async",
+    "fire_hook_sync",
+    "ok",
 ]
