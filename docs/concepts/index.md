@@ -650,6 +650,15 @@ action runs again, as before. Recording costs about 1 ms per action with a
 checkpointer and nothing without one. The parallel executor does not
 record its members' steps yet.
 
+**Fuzzing a domain.** `langgoap.testing.fuzz_domain(actions, goal, start,
+failures=0.2, drift=0.1, runs=200, seed=...)` (the `fuzz` extra) stubs every
+`execute` to apply its declared effects to a simulated world, injects
+errors, timeouts, partial effects and stale sensor readings on schedules
+Hypothesis draws, and checks each run ends truthfully. A violation raises
+`FuzzFailure` with the smallest fault schedule that reproduces it and the
+run's plans, actions and faults. Put it in a test to measure reliability
+under perturbation rather than a single clean run.
+
 **Waits.** `ActionSpec.wait(name, preconditions, effects, ...)` is an action
 that pauses the graph until the world changes. It interrupts with
 `{"type": "goap_action_wait", "action": name}`; every resume makes it call

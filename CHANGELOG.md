@@ -187,6 +187,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     8.8 → 13.4 ms); unchanged without a checkpointer (5.45 → 5.35 ms).
   - The parallel executor does not record its members' steps yet.
 
+- Property-based domain fuzzing (#155): `langgoap.testing.fuzz_domain`
+  runs a catalog against a simulated world while Hypothesis schedules
+  raised errors, timeouts, partial effects and stale sensor readings, and
+  checks every run ends truthfully (`check_truthful_run`): `goal_achieved`
+  only when the world satisfies the goal (a `GoalSpec` or a plain mapping,
+  judged as the observer judges it), blamed actions really failed,
+  unreachable keys really are, no exception escapes. A violation raises
+  `FuzzFailure` with the shrunk fault schedule and the run's events.
+  Hypothesis is the optional `fuzz` extra.
+
 ### Fixed
 
 - Every published notebook now runs in CI (#136): a `Notebooks` job runs
