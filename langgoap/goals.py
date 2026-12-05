@@ -6,7 +6,11 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Sequence
 
-from langgoap.predicates import decode_conditions, encode_conditions
+from langgoap.predicates import (
+    closed_world_conditions,
+    decode_conditions,
+    encode_conditions,
+)
 from langgoap.state import require_hashable_values
 from langgoap.types import ObjectiveDirection, ReplanStrategy
 
@@ -253,14 +257,21 @@ class GoalSpec:
     Either a static float or a callable resolved against world state.
     Defaults to ``1.0`` so existing code is unaffected.
     """
+    closed_world: bool = False
+    """Read a missing key as ``None`` for this goal's conditions (#157).
+
+    ``{"error": None}`` and ``Absent()`` then hold when ``error`` was never
+    set.  The conditions are rewritten when the goal is built (see
+    :func:`langgoap.predicates.closed_world_condition`), so
+    :attr:`conditions` shows the open-world form the planner reads.
+    """
 
     def __post_init__(self) -> None:
         # Accept plain dicts from callers and silently wrap conditions.
-        object.__setattr__(
-            self,
-            "conditions",
-            MappingProxyType(dict(self.conditions)),
-        )
+        conditions = dict(self.conditions)
+        if self.closed_world:
+            conditions = closed_world_conditions(conditions)
+        object.__setattr__(self, "conditions", MappingProxyType(conditions))
         require_hashable_values(
             self.conditions, owner="GoalSpec", field_name="conditions"
         )
@@ -293,6 +304,8 @@ class GoalSpec:
             parts.append(f"constraints={self.constraints!r}")
         if self.soft_goals:
             parts.append(f"soft_goals={self.soft_goals!r}")
+        if self.closed_world:
+            parts.append("closed_world=True")
         return f"GoalSpec({', '.join(parts)})"
 
     def to_dict(self) -> dict[str, Any]:
@@ -327,6 +340,7 @@ class GoalSpec:
                 for m in self.metrics
             ],
             "value": None if callable(self.value) else self.value,
+            "closed_world": self.closed_world,
         }
 
     @classmethod
@@ -357,6 +371,7 @@ class GoalSpec:
                 SoftGoal.from_dict(sg) for sg in data.get("soft_goals") or ()
             ),
             value=1.0 if value is None else float(value),
+            closed_world=bool(data.get("closed_world", False)),
         )
 
     @classmethod

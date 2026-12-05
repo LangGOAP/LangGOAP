@@ -127,6 +127,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tests/benchmarks/test_astar_bench.py` searches above 200 µs stay within
   5% of main (main against itself varied up to 6%), and small searches pay a
   fixed 1–2 µs.
+- Closed-world goals and actions (#157, phase 2): `GoalSpec(...,
+  closed_world=True)` and `ActionSpec(..., closed_world=True)` (also on
+  `goap_action` and `GoapAction`) read a missing key as `None` for their
+  own conditions, so `{"error": None}` holds when `error` was never set and
+  `Absent()` also holds for `None`. The conditions are rewritten into the
+  open-world algebra when built (`langgoap.predicates.closed_world_condition`),
+  so planners, the graph's goal check and `explain_no_plan` need no changes,
+  and the flag round-trips through `to_dict` / `from_dict`. `SoftGoal`
+  stays open-world.
 
 ### Fixed
 
