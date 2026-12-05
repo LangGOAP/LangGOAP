@@ -369,9 +369,24 @@ No embedder is required.
 `PlanningTracer` is a `runtime_checkable` Protocol with matching
 `on_*` / `aon_*` hooks for every planner event. `NullTracer`,
 `LoggingTracer`, and `MultiTracer` ship in-tree; custom tracers
-(OpenTelemetry, LangSmith, Prometheus) are ordinary Python classes
-that implement the protocol. Tracer exceptions never propagate into
+(Prometheus, an in-house backend) are ordinary Python classes that
+implement the protocol. Tracer exceptions never propagate into
 the planner — observability is a hard invariant.
+
+`OpenTelemetryTracer` (`pip install "langgoap[otel]"`) emits spans
+following the OpenTelemetry GenAI agent conventions: a run is an
+`invoke_workflow` span, each planning round a `plan` span and each
+action an `execute_tool` span, all children of the workflow, with the
+graph's `thread_id` as `gen_ai.conversation.id`. Re-plans, in-executor
+retries, waits and approvals are span events, and attributes without a
+spec name are prefixed `langgoap.`. The conventions are still
+*Development* status, so the names live in one module pinned to the
+revision they follow. Pass `workflow_name=` to record a
+`gen_ai.agent.name`; spans of a run paused in this process stay open
+until it resumes, and `close()` ends any left over. Runs are told apart
+by `thread_id`: runs that overlap on one tracer each need their own, and
+runs without one (every async run on Python 3.10, too) share a single
+workflow span.
 
 `LangSmithTracer` ships the same hooks to LangSmith. A tracer that
 implements only some hooks is fine: the nodes wrap every tracer in

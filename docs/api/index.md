@@ -388,6 +388,7 @@ Constants:
    langgoap.LoggingTracer
    langgoap.MultiTracer
    langgoap.LangSmithTracer
+   langgoap.OpenTelemetryTracer
    langgoap.current_thread_id
 ```
 
