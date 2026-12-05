@@ -156,6 +156,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`to_dict()` writes a removed key as `{"unset": true}`, apart from an
   explicit `None`); nothing is applied.
 
+- `OpenTelemetryTracer` (#147), in the new `otel` extra
+  (`opentelemetry-api` only): `invoke_workflow` / `plan` / `execute_tool`
+  spans following the GenAI agent semantic conventions, keyed per graph
+  thread, with re-plans, retries, waits and approvals as span events.
+  Concurrent runs on one tracer need distinct `thread_id`s; runs without
+  one share a single workflow span.  Attribute names live in `langgoap.tracing._otel_semconv`, pinned to the
+  spec revision they follow.
+
 ### Fixed
 
 - Every published notebook now runs in CI (#136): a `Notebooks` job runs

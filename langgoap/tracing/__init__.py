@@ -26,6 +26,7 @@ from langgoap.tracing.langsmith import LangSmithTracer
 from langgoap.tracing.logging import LoggingTracer
 from langgoap.tracing.multi import MultiTracer
 from langgoap.tracing.null import NullTracer
+from langgoap.tracing.otel import OpenTelemetryTracer
 
 __all__ = [
     "PlanningTracer",
@@ -33,6 +34,7 @@ __all__ = [
     "LoggingTracer",
     "MultiTracer",
     "LangSmithTracer",
+    "OpenTelemetryTracer",
     "SafeTracerProxy",
     "current_thread_id",
 ]
