@@ -246,6 +246,7 @@ Requires Python 3.10+.
 concepts/index
 examples/index
 api/index
+design/index
 ```
 
 ```{toctree}
