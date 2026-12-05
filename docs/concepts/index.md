@@ -571,6 +571,19 @@ renders a plan, and `langgoap deploy-init` writes a LangGraph deployment.
 `langgraph dev` serves the graph with an `/mcp` endpoint and `langgraph
 deploy` ships it to LangGraph Platform.
 
+**Shadow mode.** To evaluate a migration without risk, run the existing
+agent unchanged and let the planner shadow it: `langgoap.shadow.shadow_run(
+agent, input, actions=..., goal=..., to_world_state=..., to_action=...)`
+streams the agent's state snapshots, maps each to a world state, and at
+every step plans from it without executing. `to_action=tool_calls` reads the
+tools a message-based (ReAct) agent ran. The `ShadowReport` lists where
+GOAP's next action differs, steps taken after the goal already held,
+actions outside the catalog or inapplicable in the model (usually the
+model is wrong there, not the agent), the agreement rate, and the agent's
+path cost against the plan's. `compare_trajectory` does the same for a
+recorded run. The comparison is of orchestration only: the actions make the
+same LLM and tool calls either way.
+
 ## Deep Agents and tool interop
 
 LangGOAP graphs compose with the LangChain ecosystem in both directions.
