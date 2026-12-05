@@ -269,6 +269,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   update and ends the run unless it routes, while compensation already
   starts from the observer on every lost goal. See *Retries and
   `ActionQos`* in the concepts guide.
+- **Behaviour change:** `GoapGraph(checkpointer=...)` is the graph's
+  checkpointer, not only the thread API's (#235). `compile()` uses it when
+  given none (an explicit `compile(checkpointer=...)` wins,
+  `checkpointer=False` opts out), and that saver also picks the
+  `execution_history` channel (the append reducer for a shallow saver,
+  #142), so `invoke()`, `ainvoke()`,
+  `invoke_nl()` and `ainvoke_nl()` persist their runs and get at-most-once
+  action recording (#141) instead of silently running without either.
+  Such a run needs a `thread_id` in `config` (LangGraph raises
+  `ValueError` without one); a run it pauses continues with `resume()` /
+  `notify()` on that thread, which keep its goal pinned (#131). A graph
+  built without a checkpointer runs `invoke()` unpersisted, as before.
+  `create_goap_agent` follows the same rule; `create_goap_tool` and
+  `create_goap_subagent` now refuse a `checkpointer` with `TypeError`, as
+  `GoapSubgraph` does (their runs nest in the caller's and use its
+  checkpointer). `fuzz_domain` runs each case on a thread of its own, so a
+  `checkpointer` in `graph_kwargs` works.
 - Thread API: one mailbox per `thread_id` instead of one per graph (#145).
   Independent threads run concurrently, so `asyncio.gather` over `astart`
   calls on different threads returns every result instead of `None` for

@@ -156,13 +156,16 @@ class GoapGraph:
             "world_state": {"a": True},
         })
 
-    **Convenience invoke** (single-shot, no persistence)::
+    **Convenience invoke** (single-shot; persisted only with a ``checkpointer``)::
 
         graph = GoapGraph(actions=[action1, action2, ...])
         result = graph.invoke(
             goal=GoalSpec(conditions={"done": True}),
             world_state={"a": True},
         )
+
+        graph = GoapGraph(actions, checkpointer=saver)  # every run persisted
+        result = graph.invoke(goal, {}, config={"configurable": {"thread_id": "t"}})
 
     **Custom planning strategy**::
 
@@ -252,9 +255,14 @@ class GoapGraph:
             :attr:`ActionSpec.observe <langgoap.actions.ActionSpec>`.
         max_actions: Shorthand for
             ``termination_policies=[MaxActionsPolicy(max_actions)]``.
-        checkpointer: Checkpointer for the thread API (:meth:`start`,
-            :meth:`notify`, :meth:`resume`, :meth:`waiting`).  Defaults to an
-            in-memory saver.  :meth:`compile` keeps taking its own.
+        checkpointer: The graph's checkpointer (#235).  :meth:`compile`
+            uses it when given none, so :meth:`invoke`, :meth:`ainvoke` and
+            :meth:`invoke_nl` persist their runs (pass a ``thread_id`` in
+            ``config``, as LangGraph requires) and get at-most-once action
+            recording; the thread API (:meth:`start`, :meth:`notify`,
+            :meth:`resume`, :meth:`waiting`) stores its threads in it.
+            Without one, :meth:`invoke` runs unpersisted and the thread API
+            uses an in-memory saver of its own.
         options: A :class:`~langgoap.graph.options.GoapOptions` carrying any
             of these options; keywords that differ from their default
             override it (#148).
@@ -470,7 +478,12 @@ class GoapGraph:
         """Build and compile the GOAP StateGraph.
 
         Args:
-            checkpointer: Optional LangGraph checkpointer for persistence.
+            checkpointer: LangGraph checkpointer for persistence.  ``None``
+                (default) uses the graph's ``checkpointer=``, if any; an
+                explicit one wins; ``False`` compiles without one even when
+                the graph has one.  Run inside a parent graph's node, the
+                graph uses the parent's checkpointer instead, unless it was
+                compiled with ``False`` (LangGraph's rule).
                 Any ``BaseCheckpointSaver`` works unchanged with its stock
                 serializer: :class:`~langgoap.graph.state.GoapState` is
                 JSON-native.  When a checkpointer is attached, build the
@@ -489,6 +502,9 @@ class GoapGraph:
         Returns:
             A compiled StateGraph ready for invocation.
         """
+        if checkpointer is None:
+            checkpointer = self._checkpointer
+        # The saver decides how execution_history is stored (#142).
         builder = StateGraph(channels_for(checkpointer))
 
         # All three nodes are wrapped with RunnableLambda so LangGraph
@@ -634,6 +650,28 @@ class GoapGraph:
     def _after_thread_run(self, thread_id: str, state: GoapResult) -> None:
         if state.interrupt is None:  # stopped, not paused: its goal is done
             self._release_thread_pins(thread_id)
+
+    def _settle_invoke_pins(
+        self,
+        compiled: CompiledStateGraph,
+        config: RunnableConfig | None,
+        state: GoapResult,
+        tokens: list[str],
+    ) -> None:
+        """Hand a paused checkpointed :meth:`invoke` run's goal pins to its thread.
+
+        The run replaced the thread's goal, so the pins the thread held go.
+        A run paused on an interrupt keeps its own (``tokens`` is emptied)
+        until :meth:`resume` or :meth:`notify` lets it stop.
+        """
+        thread_id = _root_thread_id(config or {})
+        if not compiled.checkpointer or thread_id is None:
+            return
+        if state.interrupt is None:
+            self._release_thread_pins(thread_id)
+            return
+        self._adopt_start_pins(thread_id, True, list(tokens))
+        tokens.clear()
 
     # ------------------------------------------------------------------
     # Threads: start, wake and answer a run by thread id (issue #96)
@@ -1426,9 +1464,16 @@ class GoapGraph:
     ) -> GoapResult:
         """Convenience method: compile and invoke the graph in one call.
 
-        Suitable for single-shot executions that don't need persistence or
-        time-travel.  For repeated invocations with the same compiled graph,
-        use :meth:`compile` directly.
+        The run is persisted when the graph has a ``checkpointer``: pass a
+        ``thread_id`` in ``config`` (LangGraph raises without one).  An
+        action that pauses the run (an approval, a wait) then returns the
+        state with its interrupt, and :meth:`resume` or :meth:`notify` on
+        that thread continues it.  Each call starts a new run from ``goal``
+        and ``world_state`` on the thread's channels, so use a new
+        ``thread_id`` per run (or :meth:`start` with ``fresh=True`` to
+        reset one).  Without a checkpointer the run keeps nothing.  For
+        repeated invocations with the same compiled graph, use
+        :meth:`compile` directly.
 
         Args:
             goal: The goal to achieve: a :class:`GoalSpec`, a
@@ -1437,7 +1482,8 @@ class GoapGraph:
                 graph's ``goal=``.
             world_state: Initial world state (defaults to an empty dict).
             config: Optional LangGraph run configuration
-                (e.g. ``{"configurable": {"thread_id": "..."}}``)
+                (e.g. ``{"configurable": {"thread_id": "..."}}``); required,
+                with a ``thread_id``, when the graph has a checkpointer.
 
         Returns:
             The final :class:`~langgoap.graph.state.GoapState` after the
@@ -1454,7 +1500,9 @@ class GoapGraph:
                     self.initial_state(self._resolve_goal(goal), world_state),
                     config=config,
                 )
-                return self.rehydrate(result)
+                state = self.rehydrate(result)
+            self._settle_invoke_pins(compiled, config, state, tokens)
+            return state
         finally:
             release_goal_tokens(tokens)
 
@@ -1492,7 +1540,9 @@ class GoapGraph:
                     self.initial_state(self._resolve_goal(goal), world_state),
                     config=config,
                 )
-                return self.rehydrate(result)
+                state = self.rehydrate(result)
+            self._settle_invoke_pins(compiled, config, state, tokens)
+            return state
         finally:
             release_goal_tokens(tokens)
 

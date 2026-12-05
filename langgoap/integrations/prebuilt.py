@@ -75,7 +75,8 @@ def create_goap_agent(
             empty preconditions and effects.
         options: A :class:`~langgoap.graph.options.GoapOptions` with any
             :class:`GoapGraph` option.  Its ``checkpointer`` compiles the
-            agent when no ``checkpointer=`` keyword is given.
+            agent when no ``checkpointer=`` keyword is given, as
+            :meth:`GoapGraph.compile` does; ``checkpointer=False`` opts out.
         **kwargs: Any :class:`GoapOptions` field (``tracer=``,
             ``max_actions=``, ``effect_mode=``, ...), overriding ``options``,
             and :meth:`GoapGraph.compile` options (``checkpointer``,
@@ -104,8 +105,6 @@ def create_goap_agent(
 
     graph_options = graph_options.replace(goal=resolved_goal)
     graph = GoapGraph(wrapped, options=graph_options)
-    if "checkpointer" not in compile_kwargs and graph_options.checkpointer is not None:
-        compile_kwargs["checkpointer"] = graph_options.checkpointer
     compiled = graph.compile(**compile_kwargs)
     # The resolved goal (opaque when the input was a natural-language
     # string) and the wrapped actions, for ``rehydrate_state``.

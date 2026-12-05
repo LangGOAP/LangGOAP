@@ -66,6 +66,26 @@ def test_the_same_seed_gives_the_same_report() -> None:
     assert (first.outcomes, first.faults) == (second.outcomes, second.faults)
 
 
+def test_runs_are_checkpointed_with_a_graph_checkpointer() -> None:
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    saver = InMemorySaver()
+    report = fuzz_domain(
+        _pipeline(),
+        GoalSpec({"done": True}),
+        {},
+        failures=0.3,
+        runs=10,
+        seed=5,
+        graph_kwargs={"checkpointer": saver},
+    )
+
+    # Each run on a thread of its own (#235): none failed for want of one.
+    assert report.runs == 10
+    threads = {t.config["configurable"]["thread_id"] for t in saver.list(None)}
+    assert len(threads) >= 10
+
+
 def test_a_planted_bug_is_found_and_shrunk() -> None:
     # A repair action whose dynamic effect crashes.  The planner only
     # evaluates it where repair applies: after a partial build.

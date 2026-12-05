@@ -40,6 +40,7 @@ class Invoke:
 
     goal: Any = None
     world_state: dict[str, Any] | None = None
+    config: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -116,10 +117,14 @@ class Driver:
         return f"Driver({self.name!r})"
 
     def invoke(
-        self, graph: GoapGraph, goal: Any = None, world_state: Any = None
+        self,
+        graph: GoapGraph,
+        goal: Any = None,
+        world_state: Any = None,
+        config: dict[str, Any] | None = None,
     ) -> Any:
         """Shorthand for a one-step scenario: run the graph to the end."""
-        return self.run(graph, [Invoke(goal, world_state)])[0].result
+        return self.run(graph, [Invoke(goal, world_state, config)])[0].result
 
     def invoke_nl(self, graph: GoapGraph, request: str, **kwargs: Any) -> Any:
         """``graph.invoke_nl`` / ``graph.ainvoke_nl``."""
@@ -144,7 +149,7 @@ class Driver:
     def _step_sync(graph: GoapGraph, step: Step) -> Outcome:
         result: Any = None
         if isinstance(step, Invoke):
-            result = graph.invoke(_goal(step), _world(step))
+            result = graph.invoke(_goal(step), _world(step), step.config)
         elif isinstance(step, Start):
             result = graph.start(
                 _world(step), thread_id=step.thread_id, goal=step.goal, fresh=step.fresh
@@ -165,7 +170,7 @@ class Driver:
         for step in steps:
             result: Any = None
             if isinstance(step, Invoke):
-                result = await graph.ainvoke(_goal(step), _world(step))
+                result = await graph.ainvoke(_goal(step), _world(step), step.config)
             elif isinstance(step, Start):
                 result = await graph.astart(
                     _world(step),

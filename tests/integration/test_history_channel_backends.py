@@ -110,6 +110,17 @@ def run_contracts_sync(saver: Any, expected_channel: type) -> None:
     assert _channel_kind(compiled) is expected_channel
     assert _channel_kind(paused) is expected_channel
 
+    # The constructor's saver drives compile() and invoke() too (#235).
+    own = GoapGraph(_chain(N), max_actions=N + 5, checkpointer=saver)
+    config = {
+        "configurable": {"thread_id": str(uuid4())},
+        "recursion_limit": 10 * N + 50,
+    }
+    own.invoke(GoalSpec({f"k{N}": True}), {}, config)
+    history = own.compile().get_state(config).values["execution_history"]
+    assert _names(history) == [f"s{i}" for i in range(N)]
+    assert _channel_kind(own.compile()) is expected_channel
+
 
 async def run_contracts_async(saver: Any, expected_channel: type) -> None:
     graph = GoapGraph(_chain(N), max_actions=N + 5)
@@ -133,6 +144,17 @@ async def run_contracts_async(saver: Any, expected_channel: type) -> None:
     assert _names(stored.values["execution_history"]) == _RESUMED
     assert _channel_kind(compiled) is expected_channel
     assert _channel_kind(paused) is expected_channel
+
+    # The constructor's saver drives compile() and ainvoke() too (#235).
+    own = GoapGraph(_chain(N), max_actions=N + 5, checkpointer=saver)
+    config = {
+        "configurable": {"thread_id": str(uuid4())},
+        "recursion_limit": 10 * N + 50,
+    }
+    await own.ainvoke(GoalSpec({f"k{N}": True}), {}, config)
+    history = (await own.compile().aget_state(config)).values["execution_history"]
+    assert _names(history) == [f"s{i}" for i in range(N)]
+    assert _channel_kind(own.compile()) is expected_channel
 
 
 # ---------------------------------------------------------------------------

@@ -83,8 +83,14 @@ def _goal(**policy: Any) -> GoalSpec:
 START = {"charged": False, "reserved": False, "booked": False}
 
 
-def _run(driver: Any, graph: GoapGraph, goal: Any, ws: dict[str, Any] = START) -> Any:
-    [outcome] = driver.run(graph, [Invoke(goal, dict(ws))])
+def _run(
+    driver: Any,
+    graph: GoapGraph,
+    goal: Any,
+    ws: dict[str, Any] = START,
+    config: dict[str, Any] | None = None,
+) -> Any:
+    [outcome] = driver.run(graph, [Invoke(goal, dict(ws), config)])
     return outcome.result
 
 
@@ -229,11 +235,17 @@ def test_compensation_survives_a_checkpointer(driver: Any) -> None:
     from langgraph.checkpoint.memory import InMemorySaver
 
     calls: Counter[str] = Counter()
-    graph = GoapGraph(_booking(calls), checkpointer=InMemorySaver())
-    result = _run(driver, graph, _goal())
+    saver = InMemorySaver()
+    graph = GoapGraph(_booking(calls), checkpointer=saver)
+    config = {"configurable": {"thread_id": "booking"}}
+    result = _run(driver, graph, _goal(), config=config)
 
     assert result["status"] == "compensated"
     assert calls["refund_card"] == calls["release_table"] == 1
+    # The run really was checkpointed (#235), and its last checkpoint agrees.
+    assert saver.get_tuple(config).checkpoint["channel_values"]["status"] == (
+        "compensated"
+    )
 
 
 def test_exhausted_replans_are_compensated(driver: Any) -> None:

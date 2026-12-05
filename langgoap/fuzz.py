@@ -14,6 +14,7 @@ Requires Hypothesis (``pip install "langgoap[fuzz]"``).
 from __future__ import annotations
 
 import dataclasses
+import uuid
 from collections import Counter, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -389,7 +390,11 @@ def fuzz_domain(
             **dict(graph_kwargs or {}),
         )
         try:
-            result = graph.invoke(goal, dict(start))
+            # A thread of its own, so a checkpointer in graph_kwargs works.
+            thread_id = f"fuzz-{uuid.uuid4().hex}"
+            result = graph.invoke(
+                goal, dict(start), {"configurable": {"thread_id": thread_id}}
+            )
         except Exception as exc:  # the property: nothing escapes
             problems = [f"{type(exc).__name__}: {exc}"]
         else:
