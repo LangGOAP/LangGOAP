@@ -19,14 +19,21 @@ Concrete strategies:
 
 A strategy is typed as a Protocol so user code can subclass or duck-
 type any implementation.
+
+The wrappers (:class:`LazyDecompositionStrategy`,
+:class:`AnytimePlanningStrategy`) are step functions
+(:class:`~langgoap.planner.steps.SteppedStrategy`): they forward the I/O of
+the strategy they wrap to the caller's driver (#146).
 """
 
 from __future__ import annotations
 
 import copy
+import functools
 from dataclasses import replace
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
+from langgoap._sansio import Steps, ok
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.astar import PartialOrderReduction
@@ -34,6 +41,13 @@ from langgoap.planner.astar import plan as astar_plan
 from langgoap.planner.heuristics import HeuristicSpec, validate_heuristic
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.planner.rcsp import DEFAULT_MAX_LABELS
+from langgoap.planner.steps import (
+    RunInWorker,
+    SteppedStrategy,
+    WorkerResult,
+    _planning_kwargs,
+    strategy_steps,
+)
 from langgoap.planner.types import Plan
 from langgoap.score import SimpleScore
 from langgoap.state import PlanningState
@@ -47,6 +61,15 @@ class PlanningStrategy(Protocol):
     ``None`` when no plan exists.  Strategies are stateless with respect
     to planning runs; construction-time configuration (heuristics,
     solver knobs, etc.) lives on ``__init__``.
+
+    ``plan`` is the whole required contract.  A strategy may also define
+    ``async def aplan(...)`` with the same arguments: the graph's async
+    path (``ainvoke``) awaits it on the event loop instead of calling
+    ``plan``, so planning can await an LLM or a store.  A strategy that
+    wraps others, or interleaves I/O with its search, subclasses
+    :class:`~langgoap.planner.steps.SteppedStrategy` and writes
+    ``plan_steps``; ``plan`` and ``aplan`` are derived from it, and the
+    planner node drives the steps itself, with no thread bridge (#146).
     """
 
     def plan(
@@ -268,7 +291,7 @@ def rebind_inner_tracer(strategy: Any, tracer: Any, record_expansions: bool) -> 
     return clone
 
 
-class LazyDecompositionStrategy:
+class LazyDecompositionStrategy(SteppedStrategy):
     """ADaPT-style incremental planning.
 
     Plans only the first ``lookahead`` actions at each planning round.
@@ -305,7 +328,7 @@ class LazyDecompositionStrategy:
     ) -> LazyDecompositionStrategy:
         return rebind_inner_tracer(self, tracer, record_expansions)
 
-    def plan(
+    def plan_steps(
         self,
         start: PlanningState,
         goal: GoalSpec,
@@ -314,26 +337,15 @@ class LazyDecompositionStrategy:
         blacklisted_actions: list[str] | None = None,
         prior_plan: Plan | None = None,
         current_step: int = 0,
-    ) -> Plan | None:
-        # Forward repair kwargs only when meaningful so legacy inner
-        # strategies whose signature predates the widened Protocol keep
-        # working on initial plans.
-        if prior_plan is not None:
-            full_plan = self._inner.plan(
-                start,
-                goal,
-                actions,
-                blacklisted_actions=blacklisted_actions,
-                prior_plan=prior_plan,
-                current_step=current_step,
-            )
-        else:
-            full_plan = self._inner.plan(
-                start,
-                goal,
-                actions,
-                blacklisted_actions=blacklisted_actions,
-            )
+    ) -> Steps[Plan | None]:
+        """Plan with the inner strategy (forwarding its I/O), then truncate."""
+        full_plan = yield from strategy_steps(
+            self._inner,
+            start,
+            goal,
+            actions,
+            **_planning_kwargs(blacklisted_actions, prior_plan, current_step),
+        )
         if full_plan is None:
             return None
 
@@ -373,7 +385,7 @@ class LazyDecompositionStrategy:
         return truncated
 
 
-class AnytimePlanningStrategy:
+class AnytimePlanningStrategy(SteppedStrategy):
     """Return the best plan found within a wall-clock time budget.
 
     With the default inner strategy (A*) the deadline is enforced natively:
@@ -382,8 +394,11 @@ class AnytimePlanningStrategy:
     the budget lasts, and the best complete plan found so far is returned
     on expiry (see :data:`langgoap.planner.astar.ANYTIME_WEIGHTS`).
 
-    Any other ``inner`` strategy is a black box: it runs in a worker thread
-    and, when it exceeds the budget, this strategy returns ``None``
+    Any other ``inner`` strategy is a black box: its ``plan`` runs in a
+    worker thread on both the sync and the async path (the thread enforces
+    the deadline; ``aplan`` is not used; under ``ainvoke`` the thread is
+    awaited, so the event loop is never blocked) and, when it exceeds the
+    budget, this strategy returns ``None``
     immediately with a :class:`RuntimeWarning`.  Python cannot interrupt a
     running thread, so the inner strategy keeps running in the background
     until it finishes on its own; prefer strategies that accept a budget
@@ -434,7 +449,7 @@ class AnytimePlanningStrategy:
     ) -> AnytimePlanningStrategy:
         return rebind_inner_tracer(self, tracer, record_expansions)
 
-    def plan(
+    def plan_steps(
         self,
         start: PlanningState,
         goal: GoalSpec,
@@ -443,7 +458,9 @@ class AnytimePlanningStrategy:
         blacklisted_actions: list[str] | None = None,
         prior_plan: Plan | None = None,
         current_step: int = 0,
-    ) -> Plan | None:
+    ) -> Steps[Plan | None]:
+        """Run the inner A* under the budget, or a black box in a thread."""
+        kwargs = _planning_kwargs(blacklisted_actions, prior_plan, current_step)
         if isinstance(self._inner, AStarStrategy):
             # A* honours the deadline itself and returns the best complete
             # plan found; no thread is needed and nothing is left running.
@@ -453,62 +470,45 @@ class AnytimePlanningStrategy:
             # (#132).
             inner = copy.copy(self._inner)
             inner._time_budget_ms = self._budget_ms
-            if prior_plan is not None:
-                return inner.plan(
-                    start,
-                    goal,
-                    actions,
-                    blacklisted_actions=blacklisted_actions,
-                    prior_plan=prior_plan,
-                    current_step=current_step,
-                )
-            return inner.plan(
-                start, goal, actions, blacklisted_actions=blacklisted_actions
+            planned: Plan | None = yield from strategy_steps(
+                inner, start, goal, actions, **kwargs
             )
+            return planned
+        planned = yield from self._plan_black_box(start, goal, actions, kwargs)
+        return planned
 
-        import concurrent.futures
+    def _plan_black_box(
+        self,
+        start: PlanningState,
+        goal: GoalSpec,
+        actions: list[ActionSpec],
+        kwargs: dict[str, Any],
+    ) -> Steps[Plan | None]:
+        """Run a non-A* inner ``plan`` in a worker thread, bounded by the budget.
+
+        The thread is the deadline: a black-box search cannot be
+        interrupted, so it is the only way to stop waiting for it.  The
+        :class:`~langgoap.planner.steps.RunInWorker` request is answered by
+        blocking on the thread under ``invoke`` and by awaiting it under
+        ``ainvoke``, so the event loop keeps serving other tasks.
+        """
         import warnings
 
-        pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="langgoap-anytime"
+        call = functools.partial(self._inner.plan, start, goal, actions, **kwargs)
+        done: WorkerResult = ok((yield RunInWorker(call, self._budget_ms / 1000.0)))
+        if done.finished:
+            planned: Plan | None = done.value
+            return planned
+        warnings.warn(
+            f"AnytimePlanningStrategy: inner strategy "
+            f"{type(self._inner).__name__} exceeded the "
+            f"{self._budget_ms:g} ms budget; returning None. A "
+            "black-box strategy cannot be interrupted, so it keeps "
+            "running in a background thread until it finishes.",
+            RuntimeWarning,
+            stacklevel=2,
         )
-        try:
-            # Forward repair kwargs only when meaningful so legacy inner
-            # strategies that predate the widened Protocol keep working.
-            if prior_plan is not None:
-                future = pool.submit(
-                    self._inner.plan,
-                    start,
-                    goal,
-                    actions,
-                    blacklisted_actions=blacklisted_actions,
-                    prior_plan=prior_plan,
-                    current_step=current_step,
-                )
-            else:
-                future = pool.submit(
-                    self._inner.plan,
-                    start,
-                    goal,
-                    actions,
-                    blacklisted_actions=blacklisted_actions,
-                )
-            try:
-                return future.result(timeout=self._budget_ms / 1000.0)
-            except concurrent.futures.TimeoutError:
-                warnings.warn(
-                    f"AnytimePlanningStrategy: inner strategy "
-                    f"{type(self._inner).__name__} exceeded the "
-                    f"{self._budget_ms:g} ms budget; returning None. A "
-                    "black-box strategy cannot be interrupted, so it keeps "
-                    "running in a background thread until it finishes.",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
-                return None
-        finally:
-            # Never block the caller on the worker; drop queued work.
-            pool.shutdown(wait=False, cancel_futures=True)
+        return None
 
 
 __all__ = [

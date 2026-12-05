@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import contextvars
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Sequence
@@ -39,6 +37,9 @@ from langgoap.planner.astar import plan as astar_plan
 from langgoap.planner.costs import strict_costs
 from langgoap.planner.csp import CSPStatus
 from langgoap.planner.explain import explain_no_plan
+from langgoap.planner.steps import answer_async as answer_strategy_async
+from langgoap.planner.steps import answer_sync as answer_strategy_sync
+from langgoap.planner.steps import strategy_steps
 from langgoap.planner.types import Plan
 from langgoap.sensors import (
     AsyncSensor,
@@ -52,7 +53,7 @@ from langgoap.types import FailureKind, ReplanKind
 
 if TYPE_CHECKING:
     from langgoap.planner.strategy import PlanningStrategy
-    from langgoap.stuck import StuckHandler
+    from langgoap.stuck import MulticastStuckHandler, StuckHandler
 
 
 def _any_mode_no_plan_dict(
@@ -224,55 +225,6 @@ def _infeasible_no_plan_dict(plan: Plan, goal: GoalSpec) -> dict[str, Any]:
         payload["candidates_truncated"] = csp.candidates_truncated
         payload["proven"] = csp.proven
     return payload
-
-
-# Per-task overrides consulted by the planning core.  ``acall`` sets them
-# around a worker-thread run of the (synchronous) planning core so a
-# strategy's ``aplan`` and coroutine stuck handlers execute on the event
-# loop while the core stays single-sourced (issue #53).
-_STRATEGY_OVERRIDE: contextvars.ContextVar[Any] = contextvars.ContextVar(
-    "langgoap_strategy_override", default=None
-)
-_STUCK_OVERRIDE: contextvars.ContextVar[Any] = contextvars.ContextVar(
-    "langgoap_stuck_override", default=None
-)
-
-
-class _AsyncStrategyBridge:
-    """Expose a strategy's ``aplan`` as a blocking ``plan`` for the core thread."""
-
-    def __init__(self, inner: Any, loop: asyncio.AbstractEventLoop) -> None:
-        self._inner = inner
-        self._loop = loop
-
-    def plan(self, start: Any, goal: Any, actions: Any, **kwargs: Any) -> Any:
-        future = asyncio.run_coroutine_threadsafe(
-            self._inner.aplan(start, goal, actions, **kwargs), self._loop
-        )
-        return future.result()
-
-    def _with_tracer(
-        self, tracer: Any, record_expansions: bool
-    ) -> _AsyncStrategyBridge:
-        """Bind the tracer to the bridged strategy, as the sync path does (#132)."""
-        binder = getattr(self._inner, "_with_tracer", None)
-        if binder is None:
-            return self
-        return _AsyncStrategyBridge(binder(tracer, record_expansions), self._loop)
-
-
-class _AsyncStuckBridge:
-    """Expose ``MulticastStuckHandler.ahandle_stuck`` as a blocking call."""
-
-    def __init__(self, inner: Any, loop: asyncio.AbstractEventLoop) -> None:
-        self._inner = inner
-        self._loop = loop
-
-    def handle_stuck(self, state: Any, reason: Any) -> Any:
-        future = asyncio.run_coroutine_threadsafe(
-            self._inner.ahandle_stuck(state, reason), self._loop
-        )
-        return future.result()
 
 
 def _resolve_replan_kind(state: GoapState) -> ReplanKind:
@@ -466,7 +418,7 @@ class GoapPlanner:
         prior_plan: Plan | None = None,
         current_step: int = 0,
         actions: list[ActionSpec] | None = None,
-    ) -> Plan | None:
+    ) -> Steps[Plan | None]:
         """Run the configured strategy (or automatic routing) once.
 
         Extracted so both the single-goal path and the ``MultiGoal``
@@ -481,9 +433,14 @@ class GoapPlanner:
 
         ``actions`` narrows the catalog searched (a compensation round's
         allowed actions); ``None`` searches all of :attr:`actions`.
+
+        A configured strategy runs through
+        :func:`~langgoap.planner.steps.strategy_steps`: its I/O requests
+        (an ``aplan`` to await, async search hooks) are yielded to the
+        node's driver.  The default routing is plain search.
         """
         catalog = self.actions if actions is None else actions
-        strategy = _STRATEGY_OVERRIDE.get() or self._strategy
+        strategy = self._strategy
         if strategy is not None:
             strategy = self._bind_tracer(strategy)
             # Forward repair kwargs only when meaningful so that legacy
@@ -495,13 +452,15 @@ class GoapPlanner:
             if prior_plan is not None:
                 extras["prior_plan"] = prior_plan
                 extras["current_step"] = current_step
-            return strategy.plan(
+            planned: Plan | None = yield from strategy_steps(
+                strategy,
                 start,
                 goal,
                 catalog,
                 blacklisted_actions=blacklisted,
                 **extras,
             )
+            return planned
         from langgoap.planner.pipeline import needs_csp
 
         if needs_csp(goal):
@@ -548,7 +507,7 @@ class GoapPlanner:
         prior_plan: Plan | None = None,
         current_step: int = 0,
         actions: list[ActionSpec] | None = None,
-    ) -> tuple[Plan | None, dict[str, Any] | None]:
+    ) -> Steps[tuple[Plan | None, dict[str, Any] | None]]:
         """Run :meth:`_plan_single` and apply ``GoalPolicy.on_infeasible``.
 
         Returns ``(plan, rejection)``.  When the strategy's best plan
@@ -559,7 +518,7 @@ class GoapPlanner:
         is ``None`` and ``plan`` is whatever the strategy returned
         (possibly an infeasible plan under ``on_infeasible="execute"``).
         """
-        result = self._plan_single(
+        result = yield from self._plan_single(
             start,
             goal,
             blacklisted,
@@ -600,7 +559,7 @@ class GoapPlanner:
         state: GoapState,
         was_replan: bool,
         blacklisted: list[str],
-    ) -> tuple[Plan | None, GoalSpec, int, list[int]]:
+    ) -> Steps[tuple[Plan | None, GoalSpec, int, list[int]]]:
         """Sequential sub-goal dispatch.
 
         Starting from ``start_idx`` the planner passes over sub-goals that
@@ -646,7 +605,9 @@ class GoapPlanner:
                 )
             pkeys = _planning_keys(self.actions, candidate)
             start = PlanningState.from_dict(world_state, keys=pkeys)
-            plan, _rejected = self._plan_single_checked(start, candidate, blacklisted)
+            plan, _rejected = yield from self._plan_single_checked(
+                start, candidate, blacklisted
+            )
             if plan is not None:
                 return plan, candidate, idx, skipped
             if raw_goal.on_infeasible == "fail":
@@ -672,7 +633,7 @@ class GoapPlanner:
         raw_goal: MultiGoal,
         world_state: dict[str, Any],
         blacklisted: list[str],
-    ) -> tuple[tuple[int, Plan] | None, list[dict[str, Any]]]:
+    ) -> Steps[tuple[tuple[int, Plan] | None, list[dict[str, Any]]]]:
         """Enumerate sub-goals of an ``any``- or ``best_value``-mode
         ``MultiGoal`` and return the best plan.
 
@@ -698,7 +659,9 @@ class GoapPlanner:
         for i, sg in enumerate(raw_goal.goals):
             sub_pkeys = _planning_keys(self.actions, sg)
             sub_start = PlanningState.from_dict(world_state, keys=sub_pkeys)
-            candidate, rejected = self._plan_single_checked(sub_start, sg, blacklisted)
+            candidate, rejected = yield from self._plan_single_checked(
+                sub_start, sg, blacklisted
+            )
             if candidate is None:
                 rejections.append(
                     rejected or explain_no_plan(sub_start, sg, self.actions).to_dict()
@@ -723,7 +686,7 @@ class GoapPlanner:
 
     def _plan_with_stuck_recovery(
         self, state: GoapState
-    ) -> tuple[dict[str, Any], bool]:
+    ) -> Steps[tuple[dict[str, Any], bool]]:
         """Wrap ``_plan_core`` with the configured stuck-handler loop.
 
         When the inner planning attempt produces a ``no_plan`` status
@@ -735,11 +698,16 @@ class GoapPlanner:
         update dict so they flow downstream through the graph \u2014 otherwise
         the executor would re-encounter the unfixed state and the
         observer would replan, looping forever.
+
+        The handler is consulted through a :class:`_Stuck` request: the
+        sync driver calls ``handle_stuck``, the async one awaits
+        ``ahandle_stuck`` (which awaits coroutine handlers and calls
+        synchronous ones inline).
         """
         from langgoap.stuck import StuckHandlingResultCode
 
-        updates, was_replan = self._plan_core(state)
-        stuck_handler = _STUCK_OVERRIDE.get() or self._stuck_handler
+        updates, was_replan = yield from self._plan_core(state)
+        stuck_handler = self._stuck_handler
         if stuck_handler is None:
             return updates, was_replan
 
@@ -753,7 +721,7 @@ class GoapPlanner:
                     updates["goal"] = recovered_goal
                 return updates, was_replan
             reason_dict = updates.get("no_plan_explanation")
-            handler_result = stuck_handler.handle_stuck(state, reason_dict)
+            handler_result = ok((yield _Stuck(stuck_handler, state, reason_dict)))
             if handler_result.code is not StuckHandlingResultCode.REPLAN:
                 logger.info(
                     "Stuck handlers exhausted on iteration %d: %s",
@@ -778,47 +746,10 @@ class GoapPlanner:
                 recovered_state["goal"] = handler_result.new_goal
                 recovered_goal = handler_result.new_goal
             state = recovered_state
-            updates, was_replan = self._plan_core(state)
+            updates, was_replan = yield from self._plan_core(state)
         return updates, was_replan
 
-    async def _aplan_with_stuck_recovery(
-        self, state: GoapState
-    ) -> tuple[dict[str, Any], bool]:
-        """Async entry to the planning core (issue #53).
-
-        When the strategy exposes ``aplan`` or a stuck handler is coroutine
-        based, the synchronous core runs in a worker thread with bridges
-        that hand those coroutines back to this event loop; otherwise the
-        core runs inline exactly as under ``invoke``.
-        """
-        strategy = self._strategy
-        wants_aplan = strategy is not None and hasattr(strategy, "aplan")
-        wants_async_stuck = (
-            self._stuck_handler is not None and self._stuck_handler.has_async_handlers
-        )
-        if not (wants_aplan or wants_async_stuck):
-            return self._plan_with_stuck_recovery(state)
-        loop = asyncio.get_running_loop()
-        tokens: list[contextvars.Token[Any]] = []
-        if wants_aplan:
-            tokens.append(_STRATEGY_OVERRIDE.set(_AsyncStrategyBridge(strategy, loop)))
-        if self._stuck_handler is not None:
-            tokens.append(
-                _STUCK_OVERRIDE.set(_AsyncStuckBridge(self._stuck_handler, loop))
-            )
-        try:
-            # ``to_thread`` copies the current context, so the overrides are
-            # visible to the core while the loop stays free to run the
-            # bridged coroutines.
-            return await asyncio.to_thread(self._plan_with_stuck_recovery, state)
-        finally:
-            for token in reversed(tokens):
-                if token.var is _STRATEGY_OVERRIDE:
-                    _STRATEGY_OVERRIDE.reset(token)
-                else:
-                    _STUCK_OVERRIDE.reset(token)
-
-    def _plan_core(self, state: GoapState) -> tuple[dict[str, Any], bool]:
+    def _plan_core(self, state: GoapState) -> Steps[tuple[dict[str, Any], bool]]:
         """Shared planning logic for sync and async entry points.
 
         Returns:
@@ -912,8 +843,10 @@ class GoapPlanner:
         if isinstance(raw_goal, MultiGoal):
             if raw_goal.mode == "sequential":
                 start_idx = state.get("current_subgoal_index", 0)
-                result, effective_goal, landed_idx, skipped = self._plan_sequential(
-                    raw_goal, start_idx, world_state, state, was_replan, blacklisted
+                result, effective_goal, landed_idx, skipped = (
+                    yield from self._plan_sequential(
+                        raw_goal, start_idx, world_state, state, was_replan, blacklisted
+                    )
                 )
                 if landed_idx != start_idx:
                     extra_updates["current_subgoal_index"] = landed_idx
@@ -923,7 +856,7 @@ class GoapPlanner:
                 pkeys = _planning_keys(self.actions, effective_goal)
                 start = PlanningState.from_dict(world_state, keys=pkeys)
             else:  # "any"
-                resolved, rejections = self._resolve_any_subgoal(
+                resolved, rejections = yield from self._resolve_any_subgoal(
                     raw_goal, world_state, blacklisted
                 )
                 if resolved is None:
@@ -975,7 +908,7 @@ class GoapPlanner:
             # Pass prior_plan/current_step on replans so repair-style
             # strategies can patch the in-flight plan; non-repair
             # strategies ignore them.
-            result, infeasible_rejection = self._plan_single_checked(
+            result, infeasible_rejection = yield from self._plan_single_checked(
                 start,
                 effective_goal,
                 blacklisted,
@@ -1167,16 +1100,18 @@ class GoapPlanner:
 
     async def acall(self, state: GoapState) -> dict[str, Any]:
         """Async entry point: the same steps, with async hooks, sensors,
-        resolvers and strategy (see :meth:`_aplan_with_stuck_recovery`)."""
+        resolvers, strategy entry points and stuck handlers, all awaited on
+        the running event loop."""
         with strict_costs(self._strict_costs):  # one scope per planning pass
             return await drive_async(self._node_steps(state), self._answer_async)
 
     def _node_steps(self, state: GoapState) -> Steps[dict[str, Any]]:
         """One planner step, sans-IO: ``__call__`` and ``acall`` both run it.
 
-        Yields a :class:`_Sense`, :class:`_Resolve` or :class:`_Plan`
-        request, or a tracer :class:`Hook`, for everything that calls user
-        code, and receives its outcome.
+        Yields a :class:`_Sense`, :class:`_Resolve` or :class:`_Stuck`
+        request, a tracer :class:`Hook`, or a strategy's own request
+        (:mod:`langgoap.planner.steps`), for everything that calls user
+        code, and receives its outcome.  The search itself runs inline.
         """
         # Channel values are JSON-native: work with typed objects inside
         # the node and serialise the update on the way out.
@@ -1221,7 +1156,7 @@ class GoapPlanner:
         tracer_goal = self._effective_goal_for_tracer(state)
         ok((yield Hook("plan_start", (tracer_goal, world_state, strategy_name))))
         started = time.perf_counter()
-        updates, was_replan = ok((yield _Plan(state)))
+        updates, was_replan = yield from self._plan_with_stuck_recovery(state)
         duration_ms = (time.perf_counter() - started) * 1000
         chosen = getattr(self._strategy, "last_chosen", None)
         if chosen:
@@ -1263,9 +1198,9 @@ class GoapPlanner:
             return resolve_conditions(
                 self._resolvers, self._resolver_keys, request.world_state
             )
-        if isinstance(request, _Plan):
-            return self._plan_with_stuck_recovery(request.state)
-        raise TypeError(f"unknown planner request: {request!r}")
+        if isinstance(request, _Stuck):
+            return request.handler.handle_stuck(request.state, request.reason)
+        return answer_strategy_sync(request)
 
     async def _answer_async(self, request: Any) -> Any:
         """Answer one :meth:`_node_steps` request on the async path."""
@@ -1277,9 +1212,9 @@ class GoapPlanner:
             return await aresolve_conditions(
                 self._resolvers, self._resolver_keys, request.world_state
             )
-        if isinstance(request, _Plan):
-            return await self._aplan_with_stuck_recovery(request.state)
-        raise TypeError(f"unknown planner request: {request!r}")
+        if isinstance(request, _Stuck):
+            return await request.handler.ahandle_stuck(request.state, request.reason)
+        return await answer_strategy_async(request)
 
 
 @dataclass(frozen=True)
@@ -1297,10 +1232,12 @@ class _Resolve:
 
 
 @dataclass(frozen=True)
-class _Plan:
-    """Plan from ``state``, with stuck recovery."""
+class _Stuck:
+    """Consult the stuck handlers about a planning failure."""
 
+    handler: MulticastStuckHandler
     state: GoapState
+    reason: Any
 
 
 def _fill_missing_defaults(raw_keys: set[str], updates: dict[str, Any]) -> None:

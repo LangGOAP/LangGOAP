@@ -15,9 +15,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from langgoap._sansio import Steps
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.astar import plan as astar_plan
+from langgoap.planner.steps import SteppedStrategy, strategy_steps
 from langgoap.planner.types import Plan, PlanMetadata
 from langgoap.score import SimpleScore
 from langgoap.state import PlanningState
@@ -168,7 +170,7 @@ def repair_plan(
 # ---------------------------------------------------------------------------
 
 
-class RepairStrategy:
+class RepairStrategy(SteppedStrategy):
     """Plan-repair wrapper around any inner :class:`PlanningStrategy`.
 
     On the first planning call (``prior_plan=None``), delegates to the
@@ -197,7 +199,7 @@ class RepairStrategy:
 
         return rebind_inner_tracer(self, tracer, record_expansions)
 
-    def plan(
+    def plan_steps(
         self,
         start: PlanningState,
         goal: GoalSpec,
@@ -206,8 +208,12 @@ class RepairStrategy:
         blacklisted_actions: list[str] | None = None,
         prior_plan: Plan | None = None,
         current_step: int = 0,
-    ) -> Plan | None:
+    ) -> Steps[Plan | None]:
         """Return a plan, attempting repair when ``prior_plan`` is given.
+
+        The inner strategy runs through
+        :func:`~langgoap.planner.steps.strategy_steps`, so its I/O is
+        forwarded; the repair itself is plain search.
 
         Args:
             start: Current world state.
@@ -223,9 +229,14 @@ class RepairStrategy:
             A :class:`~langgoap.planner.types.Plan` or ``None``.
         """
         if prior_plan is None:
-            return self._inner.plan(
-                start, goal, actions, blacklisted_actions=blacklisted_actions
+            fresh: Plan | None = yield from strategy_steps(
+                self._inner,
+                start,
+                goal,
+                actions,
+                blacklisted_actions=blacklisted_actions,
             )
+            return fresh
 
         result = repair_plan(
             prior_plan,
@@ -252,9 +263,10 @@ class RepairStrategy:
 
         # Suffix replanning failed, or the inner strategy owns the semantics
         # of a from-scratch plan; delegate to it for a full replan.
-        return self._inner.plan(
-            start, goal, actions, blacklisted_actions=blacklisted_actions
+        replanned: Plan | None = yield from strategy_steps(
+            self._inner, start, goal, actions, blacklisted_actions=blacklisted_actions
         )
+        return replanned
 
 
 __all__ = ["RepairResult", "repair_plan", "RepairStrategy"]

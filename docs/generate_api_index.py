@@ -319,6 +319,14 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "ReplanKind",
         "ReplanStrategy",
     ),
+    "langgoap.planner.steps": (
+        "RunInWorker",
+        "RunStrategy",
+        "SearchEvent",
+        "SteppedStrategy",
+        "strategy_steps",
+        "WorkerResult",
+    ),
     "langgoap.viz": (
         "render_ascii",
         "render_ascii_gantt",

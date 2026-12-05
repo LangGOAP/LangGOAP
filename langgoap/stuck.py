@@ -191,14 +191,6 @@ class MulticastStuckHandler:
     handlers: Sequence[StuckHandler | AsyncStuckHandler]
     name: str = "multicast"
 
-    @property
-    def has_async_handlers(self) -> bool:
-        """True when at least one child can only run as a coroutine."""
-        return any(
-            not hasattr(h, "handle_stuck") and hasattr(h, "ahandle_stuck")
-            for h in self.handlers
-        )
-
     def handle_stuck(self, state: Any, reason: Any) -> StuckHandlerResult:
         tried_names: list[str] = []
         for handler in self.handlers:
