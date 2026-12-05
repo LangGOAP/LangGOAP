@@ -31,6 +31,7 @@ from typing import Any, Protocol, TypeVar, runtime_checkable
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.astar import plan as astar_plan
+from langgoap.planner.heuristics import HeuristicName, validate_heuristic
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.planner.types import Plan
 from langgoap.score import SimpleScore
@@ -117,6 +118,9 @@ class AStarStrategy:
             the strategy its own tracer, so passing ``strategy=AStarStrategy()``
             explicitly keeps the same tracing as the default (#63).
         record_expansions: Emit ``on_search_expand`` per expanded node.
+        heuristic: The search heuristic: ``"count"`` (default), the
+            admissible ``"hmax"`` / ``"lmcut"``, or the faster, inadmissible
+            ``"ff"``.  See :func:`langgoap.planner.astar.plan`.
     """
 
     def __init__(
@@ -125,10 +129,13 @@ class AStarStrategy:
         time_budget_ms: float | None = None,
         tracer: Any = None,
         record_expansions: bool = False,
+        heuristic: HeuristicName = "count",
     ) -> None:
         self._time_budget_ms = time_budget_ms
         self._tracer = tracer
         self._record_expansions = record_expansions
+        validate_heuristic(heuristic)
+        self._heuristic: HeuristicName = heuristic
 
     def _with_tracer(self, tracer: Any, record_expansions: bool) -> AStarStrategy:
         """A copy reporting to ``tracer``, unless one was set at construction."""
@@ -153,6 +160,7 @@ class AStarStrategy:
             time_budget_ms=self._time_budget_ms,
             tracer=self._tracer,
             record_expansions=self._record_expansions,
+            heuristic=self._heuristic,
         )
 
 

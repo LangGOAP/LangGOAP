@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Delete-relaxation search heuristics (#156): `plan(..., heuristic=...)` and
+  `AStarStrategy(heuristic=...)` take `"count"` (the default, unchanged),
+  the admissible `"hmax"` and `"lmcut"` (landmark cut; plans stay optimal),
+  or the inadmissible `"ff"` (relaxed plan; fewest expansions, cost may
+  exceed optimal). A state the relaxation proves unreachable is pruned;
+  with dynamic effects among the relevant actions they fall back to
+  `"count"`. Measured with `tests/benchmarks/test_heuristic_bench.py`
+  (mean): seven independent five-step chains take 8.3 s and 279,936
+  expansions with `"count"`, 60 ms (36 expansions) with `"lmcut"` and
+  2.9 ms with `"ff"`; six four-step chains 296 ms, 18.8 ms and 1.4 ms. On
+  small classical domains LM-cut's per-node cost dominates: 4-ball gripper
+  3.2 ms (`count`) vs 22 ms (`lmcut`, 2.5x fewer expansions) vs 3.0 ms
+  (`ff`); 4-block reversal 0.21 / 1.5 / 0.37 ms. The default path is
+  within benchmark noise of 0.4.0 (`test_astar_bench.py`, ±7%).
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as

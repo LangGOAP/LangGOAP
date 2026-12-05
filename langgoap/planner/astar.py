@@ -7,6 +7,8 @@ Forward-chaining A* search over GOAP state space. Includes:
   by the largest per-action goal coverage and the smallest action cost),
   so the first goal state popped is cost-optimal
 - Dynamic costs asked once per distinct input for the whole planning call
+- Optional delete-relaxation heuristics (``hmax``, ``lmcut``, ``ff``;
+  see :mod:`langgoap.planner.heuristics`)
 - Action specificity tie-breaking
 - Two-pass plan optimization: backward relevance + forward simulation
 """
@@ -17,13 +19,19 @@ import heapq
 import logging
 import math
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.costs import CostMemo
+from langgoap.planner.heuristics import (
+    ADMISSIBLE,
+    HeuristicName,
+    RelaxedTask,
+    validate_heuristic,
+)
 from langgoap.planner.types import Plan, PlanMetadata
 from langgoap.score import SimpleScore
 from langgoap.state import PlanningState
@@ -56,6 +64,10 @@ class _SearchNode:
     # edges without coupling to the heap internals.
     counter: int = field(compare=False)
     state: PlanningState = field(compare=False)
+    # Second key among equal ``f``: the relaxed heuristics set it to ``h``
+    # so the search dives along one optimal path instead of fanning out
+    # over all of them.  The default heuristic leaves it at 0 (FIFO).
+    tie: float = field(compare=False, default=0.0)
     actions: tuple[ActionSpec, ...] = field(compare=False, default=())
     trace_parent_id: int | None = field(compare=False, default=None)
     trace_action_name: str | None = field(compare=False, default=None)
@@ -63,6 +75,8 @@ class _SearchNode:
     def __lt__(self, other: _SearchNode) -> bool:
         if self.f_score != other.f_score:
             return self.f_score < other.f_score
+        if self.tie != other.tie:
+            return self.tie < other.tie
         return self.counter < other.counter
 
 
@@ -351,6 +365,69 @@ def _forward_optimization(
 # ---------------------------------------------------------------------------
 
 
+def _cost_floors(
+    actions: list[ActionSpec], start: PlanningState, memo: CostMemo
+) -> list[float]:
+    """A lower bound on each action's cost for the whole search.
+
+    Static costs as declared; a dynamic cost whose ``cost_keys`` no action
+    writes is constant, so its value at ``start``; any other dynamic cost
+    ``0``.
+    """
+    written = frozenset().union(*(a.effect_key_set() for a in actions))
+    start_dict: dict[str, Any] | None = None
+    floors: list[float] = []
+    for a in actions:
+        cost: Any = a.cost
+        if callable(cost):
+            if a.cost_keys is None or a.cost_keys & written:
+                floors.append(0.0)
+                continue
+            if start_dict is None:
+                start_dict = start.as_context()
+            cost = memo.cost(a, start, start_dict)
+        floors.append(max(0.0, float(cost)))
+    return floors
+
+
+Estimate = Callable[[PlanningState], float]
+
+
+def _make_estimate(
+    heuristic: str,
+    goal_conditions: Mapping[str, Any],
+    actions: list[ActionSpec],
+    start: PlanningState,
+    memo: CostMemo,
+    per_action: int,
+    min_cost: float,
+) -> tuple[Estimate, bool]:
+    """The search's heuristic and whether it breaks ``f`` ties on ``h``.
+
+    ``"count"`` is :func:`_heuristic`.  The relaxed heuristics need static
+    effects; when a relevant action has dynamic effects they fall back to
+    ``"count"``.  An admissible relaxed estimate is combined with the count
+    by ``max`` (both are lower bounds).
+    """
+
+    def count(state: PlanningState) -> float:
+        return _heuristic(
+            state, goal_conditions, per_action=per_action, min_cost=min_cost
+        )
+
+    if heuristic == "count" or any(a.has_dynamic_effects for a in actions):
+        return count, False
+    task = RelaxedTask(goal_conditions, actions, _cost_floors(actions, start, memo))
+    relaxed = {"hmax": task.hmax, "lmcut": task.lmcut, "ff": task.ff}[heuristic]
+    if heuristic not in ADMISSIBLE:
+        return relaxed, True
+
+    def admissible(state: PlanningState) -> float:
+        return max(count(state), relaxed(state))
+
+    return admissible, True
+
+
 def _search(
     start: PlanningState,
     goal_conditions: Mapping[str, Any],
@@ -363,6 +440,7 @@ def _search(
     attempt: int = 1,
     weight: float = 1.0,
     memo: CostMemo | None = None,
+    heuristic: str = "count",
 ) -> tuple[Plan | None, int]:
     """Core A* search loop.
 
@@ -435,9 +513,24 @@ def _search(
     per_action, min_cost = _heuristic_scale(
         goal_conditions, sorted_actions, start=start, memo=memo
     )
-    h0 = _heuristic(start, goal_conditions, per_action=per_action, min_cost=min_cost)
+    estimate, tie_on_h = _make_estimate(
+        heuristic, goal_conditions, sorted_actions, start, memo, per_action, min_cost
+    )
+    h0 = estimate(start)
+    if h0 == math.inf:
+        # Unreachable even under the delete relaxation: no plan exists.
+        if on_dead_end is not None:
+            on_dead_end(
+                "not_reachable",
+                {"goal_conditions": dict(goal_conditions), "attempt": attempt},
+            )
+        return None, 0
     root = _SearchNode(
-        f_score=weight * h0, g_score=0.0, counter=counter[0], state=start
+        f_score=weight * h0,
+        g_score=0.0,
+        counter=counter[0],
+        state=start,
+        tie=h0 if tie_on_h else 0.0,
     )
     open_list: list[_SearchNode] = [root]
     # Map from state → best g_score seen
@@ -466,9 +559,12 @@ def _search(
             )
 
         if current.state.satisfies(goal_conditions):
-            # With ``weight == 1`` and an admissible, consistent heuristic the
-            # first goal popped is optimal; with ``weight > 1`` it is a
-            # complete plan whose cost is at most ``weight`` times optimal.
+            # With ``weight == 1`` and an admissible heuristic the first goal
+            # popped is optimal (LM-cut is admissible but not consistent;
+            # a state reached again more cheaply is re-opened, see
+            # ``best_g``); with ``weight > 1`` it is a complete plan whose
+            # cost is at most ``weight`` times optimal.  ``"ff"`` gives no
+            # such bound.
             built = _build_plan_from_node(
                 current, start, goal_conditions, nodes_explored, t0, memo
             )
@@ -486,8 +582,8 @@ def _search(
             open_list,
             counter,
             has_single_use_actions=has_single_use_actions,
-            per_action=per_action,
-            min_cost=min_cost,
+            estimate=estimate,
+            tie_on_h=tie_on_h,
             weight=weight,
             memo=memo,
         )
@@ -564,8 +660,8 @@ def _expand_neighbors(
     counter: list[int],
     *,
     has_single_use_actions: bool = False,
-    per_action: int = 1,
-    min_cost: float = 1.0,
+    estimate: Estimate | None = None,
+    tie_on_h: bool = False,
     weight: float = 1.0,
     memo: CostMemo | None = None,
 ) -> None:
@@ -579,7 +675,16 @@ def _expand_neighbors(
     skips any successor whose action has ``can_rerun=False``.  The flag
     is hoisted to the caller so the common case (every action is
     rerunnable) pays no per-expansion cost.
+
+    ``estimate`` is the search's heuristic (the unscaled goal count when
+    omitted).  A successor it rates ``inf`` is a relaxed dead end and is
+    dropped.
     """
+    if estimate is None:
+
+        def estimate(state: PlanningState) -> float:
+            return _heuristic(state, goal_conditions)
+
     current_dict = current.state.as_context()
     used_names: frozenset[str] = (
         frozenset(a.name for a in current.actions)
@@ -609,9 +714,9 @@ def _expand_neighbors(
         if tentative_g >= best_g.get(new_state, float("inf")):
             continue
         best_g[new_state] = tentative_g
-        h = _heuristic(
-            new_state, goal_conditions, per_action=per_action, min_cost=min_cost
-        )
+        h = estimate(new_state)
+        if h == math.inf:
+            continue  # unreachable even relaxed: a dead end
         counter[0] += 1
         heapq.heappush(
             open_list,
@@ -623,6 +728,7 @@ def _expand_neighbors(
                 actions=current.actions + (action,),
                 trace_parent_id=current.counter,
                 trace_action_name=action.name,
+                tie=h if tie_on_h else 0.0,
             ),
         )
 
@@ -647,6 +753,7 @@ def _run_search(
     record_expansions: bool,
     attempt: int,
     memo: CostMemo | None = None,
+    heuristic: str = "count",
 ) -> tuple[Plan | None, int]:
     """One logical search: plain A* without a deadline, anytime A* with one.
 
@@ -668,6 +775,7 @@ def _run_search(
             record_expansions=record_expansions,
             attempt=attempt,
             memo=memo,
+            heuristic=heuristic,
         )
     best: Plan | None = None
     total = 0
@@ -685,6 +793,7 @@ def _run_search(
             attempt=attempt,
             weight=weight,
             memo=memo,
+            heuristic=heuristic,
         )
         total += n
         if result is None:
@@ -707,6 +816,7 @@ def plan(
     tracer: Any = None,
     record_expansions: bool = False,
     blacklist_fallback: bool | None = None,
+    heuristic: HeuristicName = "count",
 ) -> Plan | None:
     """Find an optimal action sequence from start to goal using A*.
 
@@ -736,10 +846,22 @@ def plan(
             ``record_expansions`` is also ``True``.
         record_expansions: Opt-in gate for the search-tree firehose.
             Off by default so production planning stays zero-overhead.
+        heuristic: The search's estimate of the remaining cost.
+            ``"count"`` (default) counts unsatisfied goal conditions:
+            cheapest per node, but blind to precondition chains.
+            ``"hmax"`` and ``"lmcut"`` are admissible delete-relaxation
+            heuristics, so the plan stays optimal; LM-cut costs more per
+            node and expands far fewer on domains with chains of
+            preconditions.  ``"ff"`` is the relaxed-plan heuristic: not
+            admissible, so the plan may cost more than optimal, but it
+            expands the fewest nodes.  The relaxed heuristics fall back
+            to ``"count"`` when a relevant action has dynamic effects.
+            See :mod:`langgoap.planner.heuristics`.
 
     Returns:
         A Plan if a path exists, None if the goal is unreachable.
     """
+    validate_heuristic(heuristic)
     if isinstance(start, dict):
         start = PlanningState.from_dict(start)
     t0 = _clock()
@@ -792,6 +914,7 @@ def plan(
             record_expansions=record_expansions,
             attempt=1,
             memo=memo,
+            heuristic=heuristic,
         )
         if result is not None or not blacklist_fallback:
             _emit_complete(result is not None, n1)
@@ -809,6 +932,7 @@ def plan(
             record_expansions=record_expansions,
             attempt=2,
             memo=memo,
+            heuristic=heuristic,
         )
         _emit_complete(result is not None, n1 + n2)
         # Report the whole planning effort, not just the second search
@@ -825,6 +949,7 @@ def plan(
         record_expansions=record_expansions,
         attempt=1,
         memo=memo,
+        heuristic=heuristic,
     )
     _emit_complete(result is not None, n)
     return result
