@@ -415,6 +415,33 @@ def _history_channel(existing: Any, new: Any) -> list[dict[str, Any]]:
     return list(existing or []) + history_to_state(items)
 
 
+def _history_batch(existing: Any, writes: Sequence[Any]) -> list[dict[str, Any]]:
+    """:func:`_history_channel` folded over a batch of writes, in order.
+
+    The batch form :class:`~langgraph.channels.delta.DeltaChannel` needs.
+    A fold is batching-invariant (``f(f(s, xs), ys) == f(s, xs + ys)``),
+    which is what lets LangGraph replay checkpointed writes in larger
+    batches than they were written.
+    """
+    value: list[dict[str, Any]] = list(existing or [])
+    for write in writes:
+        value = _history_channel(value, write)
+    return value
+
+
+try:  # LangGraph >= 1.2
+    from langgraph.channels.delta import DeltaChannel as _DeltaChannel
+except ImportError:  # pragma: no cover - LangGraph 1.0 / 1.1
+    _HISTORY_CHANNEL: Any = _history_channel
+else:
+    # Checkpoints store only the entries each step appended, plus a full
+    # snapshot every ``snapshot_frequency`` updates, instead of the whole
+    # history at every step: storage grows linearly with the run, not
+    # quadratically (issue #142).  Threads checkpointed before keep
+    # working: a plain stored list is read as the starting value.
+    _HISTORY_CHANNEL = _DeltaChannel(_history_batch, list, snapshot_frequency=50)
+
+
 class GoapState(TypedDict, total=False):
     """The GOAP execution state as Python objects.
 
@@ -622,7 +649,7 @@ class GoapStateChannels(TypedDict, total=False):
     goal: Annotated[dict[str, Any], _goal_channel]
     plan: dict[str, Any] | None
     current_step: int
-    execution_history: Annotated[list[dict[str, Any]], _history_channel]
+    execution_history: Annotated[list[dict[str, Any]], _HISTORY_CHANNEL]
     replan_count: int
     failure_replan_count: int
     replan_reason: str | None
