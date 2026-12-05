@@ -32,6 +32,16 @@ from langgoap.actions import (
     GoapAction,
     goap_action,
 )
+from langgoap.calibration import (
+    DURATION_MS,
+    ActionStats,
+    CalibrationDiff,
+    CalibrationSnapshot,
+    CalibrationTracer,
+    CostMetric,
+    EmpiricalTransitionModel,
+    build_snapshot,
+)
 from langgoap.callbacks import DEFAULT_COST_PER_1K_TOKENS, CostAccumulator
 from langgoap.conditions import (
     AsyncConditionResolver,
@@ -428,6 +438,15 @@ __all__ = [
     "GoapStreamEvent",
     "STREAM_EVENTS",
     "current_idempotency_key",
+    # Calibration (measured costs and outcomes from real runs)
+    "ActionStats",
+    "CalibrationDiff",
+    "CalibrationSnapshot",
+    "CalibrationTracer",
+    "CostMetric",
+    "DURATION_MS",
+    "EmpiricalTransitionModel",
+    "build_snapshot",
     # Execution history
     "ExecutionRecord",
     "StoreExecutionHistory",

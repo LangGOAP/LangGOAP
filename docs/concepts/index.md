@@ -797,6 +797,33 @@ a number rather than failing the render. In Jupyter a `Plan` displays as
 Markdown offline; set `LANGGOAP_DISPLAY_PNG=1` to fetch a PNG from
 mermaid.ink instead.
 
+**Calibration.** Declared costs and effects are guesses; real runs say
+what actions cost, how long they take, how often they fail and what they
+do. `CalibrationTracer(by=("region",), cost="total_cost_usd", path=...)`
+records one observation per attempt. The cost is a measured metric, never
+the declared cost: `"duration_ms"` (wall-clock time), the growth of a
+numeric world-state key over the attempt (`"total_cost_usd"` and
+`"total_tokens"` are the keys `CostAccumulator` keeps; a key absent before
+the attempt counts from zero), or a callable `(record, state_before) ->
+float | None` (named by `cost_name=` or its `__qualname__`). Failed attempts
+are measured too. `tracer.snapshot()` (or `build_snapshot(observations)`,
+or `langgoap calibrate obs.jsonl -o snap.json --previous old.json`) freezes
+them into a `CalibrationSnapshot` whose version is a hash of its
+planning-relevant content and cost metric, chained to the snapshot it
+replaces and diffable against it, per context as well as per action.
+`snapshot.apply_costs(actions)` returns the actions with the mean measured
+cost per attempt (a frozen per-feature cost function when `by` is set);
+`account_for_failures=True` divides it by the success rate, the expected
+cost per success with retries, capping the failure rate at 0.99 so an
+action that never succeeded costs 100 attempts. Calibrated costs are in the
+metric's unit, so calibrate every action a plan compares. A snapshot
+recorded without a cost metric refuses `apply_costs`.
+`snapshot.transition_model()` gives an `EmpiricalTransitionModel` that MCTS
+rollouts sample observed outcomes from. The tracer is thread-safe, so one
+can be shared by concurrent runs. Plan from a snapshot, never from live
+statistics, so a run plans the same way tomorrow; a snapshot edited by hand
+is refused on load.
+
 ## Command line and deployment
 
 The `langgoap` CLI loads actions from a Python module. `langgoap plan`

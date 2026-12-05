@@ -9,6 +9,7 @@ import click
 
 from langgoap._version import __version__
 from langgoap.cli.actions_cmd import actions
+from langgoap.cli.calibrate_cmd import calibrate
 from langgoap.cli.deploy_init_cmd import deploy_init
 from langgoap.cli.explain_cmd import explain
 from langgoap.cli.lint_cmd import lint
@@ -32,3 +33,4 @@ cli.add_command(lint)
 cli.add_command(mcp)
 cli.add_command(deploy_init)
 cli.add_command(verify)
+cli.add_command(calibrate)

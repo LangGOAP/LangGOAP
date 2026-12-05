@@ -421,6 +421,26 @@ Constants:
 
 - `langgoap.STREAM_EVENTS` (`tuple`)
 
+## Calibration (measured costs and outcomes from real runs)
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.ActionStats
+   langgoap.CalibrationDiff
+   langgoap.CalibrationSnapshot
+   langgoap.CalibrationTracer
+   langgoap.CostMetric
+   langgoap.EmpiricalTransitionModel
+   langgoap.build_snapshot
+```
+
+Constants:
+
+- `langgoap.DURATION_MS` (`str`)
+
 ## Execution history
 
 ```{eval-rst}
