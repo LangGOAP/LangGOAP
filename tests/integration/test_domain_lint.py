@@ -427,12 +427,25 @@ def test_create_goap_agent_refuses_a_per_tool_key_that_is_not_a_tool() -> None:
         """Fetch the data."""
         return "x"
 
-    with pytest.raises(ValueError, match=r"costs=\['fecth'\]"):
+    # The deprecated per-tool maps name the map holding the typo.
+    with (
+        pytest.warns(DeprecationWarning),
+        pytest.raises(ValueError, match=r"costs=\['fecth'\]"),
+    ):
         create_goap_agent(
             [fetch],
             goal=GoalSpec({"data": True}),
             effects={"fetch": {"data": True}},
             costs={"fecth": 2.0},
+        )
+    # ``actions=`` refuses an unknown tool name too.
+    from langgoap.integrations.tools import ActionOverrides
+
+    with pytest.raises(ValueError, match="fecth"):
+        create_goap_agent(
+            [fetch],
+            goal=GoalSpec({"data": True}),
+            actions={"fecth": ActionOverrides(cost=2.0)},
         )
 
 

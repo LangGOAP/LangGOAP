@@ -15,6 +15,7 @@ import pytest
 from langchain_core.tools import tool
 
 from langgoap import (
+    ActionOverrides,
     ActionResult,
     ActionSpec,
     GoalSpec,
@@ -57,8 +58,12 @@ def _agent() -> Any:
     return create_goap_agent(
         [research, write],
         GOAL,
-        preconditions={"write": {"have_brief": True}},
-        effects={"research": {"have_brief": True}, "write": {"published": True}},
+        actions={
+            "research": ActionOverrides(effects={"have_brief": True}),
+            "write": ActionOverrides(
+                preconditions={"have_brief": True}, effects={"published": True}
+            ),
+        },
     )
 
 

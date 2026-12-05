@@ -303,6 +303,12 @@ class GoalSpec:
     """
 
     def __post_init__(self) -> None:
+        if not isinstance(self.conditions, Mapping):
+            raise TypeError(
+                "GoalSpec(conditions=...) takes a mapping of state keys to the "
+                f"values the goal needs, e.g. GoalSpec({{'done': True}}); got "
+                f"{type(self.conditions).__name__} {self.conditions!r}."
+            )
         # Accept plain dicts from callers and silently wrap conditions.
         conditions = dict(self.conditions)
         if self.closed_world:

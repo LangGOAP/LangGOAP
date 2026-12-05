@@ -23,7 +23,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 from typing_extensions import TypedDict
 
-from langgoap import ActionSpec, GoalSpec
+from langgoap import ActionOverrides, ActionSpec, GoalSpec
 from langgoap.graph.state import rehydrate_state
 from langgoap.integrations import (
     GoapSubgraph,
@@ -102,8 +102,12 @@ def _agent(**kwargs: Any) -> Any:
     return create_goap_agent(
         tools=[gather_data, write_report],
         goal=_GOAL,
-        effects=_EFFECTS,
-        preconditions=_PRECONDITIONS,
+        actions={
+            name: ActionOverrides(
+                preconditions=_PRECONDITIONS.get(name), effects=_EFFECTS.get(name)
+            )
+            for name in _EFFECTS
+        },
         **kwargs,
     )
 
@@ -190,7 +194,7 @@ class TestCreateGoapAgentGraphOptions:
         agent = create_goap_agent(
             tools=[gather_data],
             goal=_GOAL,  # report_written is unreachable with one tool
-            effects={"gather_data": {"has_data": True}},
+            actions={"gather_data": ActionOverrides(effects={"has_data": True})},
             stuck_handlers=[FunctionalStuckHandler(name="relax", fn=relax)],
         )
         result = agent.invoke({"goal": _GOAL, "world_state": {}})
@@ -234,14 +238,25 @@ class TestCreateGoapAgentGraphOptions:
 class TestCreateGoapAgentPerToolOptions:
     def test_per_tool_fields_reach_the_action_specs(self) -> None:
         qos = ActionQos(max_attempts=3)
-        agent = _agent(
-            qos={"gather_data": qos},
-            require_human_approval={"write_report": True},
-            human_input_key={"write_report": "sign_off"},
-            can_rerun={"write_report": False},
-            read_only={"gather_data": True},
-            utility={"write_report": 2.0},
-            metadata={"gather_data": {"team": "ops"}},
+        agent = create_goap_agent(
+            tools=[gather_data, write_report],
+            goal=_GOAL,
+            actions={
+                "gather_data": ActionOverrides(
+                    effects=_EFFECTS["gather_data"],
+                    qos=qos,
+                    read_only=True,
+                    metadata={"team": "ops"},
+                ),
+                "write_report": ActionOverrides(
+                    preconditions=_PRECONDITIONS["write_report"],
+                    effects=_EFFECTS["write_report"],
+                    require_human_approval=True,
+                    human_input_key="sign_off",
+                    can_rerun=False,
+                    utility=2.0,
+                ),
+            },
         )
         specs = _by_name(agent)
         assert specs["gather_data"].qos is qos
@@ -256,8 +271,17 @@ class TestCreateGoapAgentPerToolOptions:
         assert specs["gather_data"].require_human_approval is False
 
     def test_require_human_approval_pauses_and_resumes(self) -> None:
-        agent = _agent(
-            require_human_approval={"write_report": True},
+        agent = create_goap_agent(
+            tools=[gather_data, write_report],
+            goal=_GOAL,
+            actions={
+                "gather_data": ActionOverrides(effects=_EFFECTS["gather_data"]),
+                "write_report": ActionOverrides(
+                    preconditions=_PRECONDITIONS["write_report"],
+                    effects=_EFFECTS["write_report"],
+                    require_human_approval=True,
+                ),
+            },
             checkpointer=MemorySaver(),
         )
         config = {"configurable": {"thread_id": "t-hitl-prebuilt"}}

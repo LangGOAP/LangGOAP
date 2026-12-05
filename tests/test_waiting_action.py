@@ -23,7 +23,7 @@ class TestWaitingAction:
             [ActionSpec.wait("hold", {"x": False}, {"x": True})],
             goal=GOAL,
             sensors=[_sensor(False)],
-            effects="observed",
+            effect_mode="observed",
         )
         graph.start(world_state={"x": False}, thread_id="t")
         assert graph.waiting_action("t") == "hold"
@@ -76,7 +76,7 @@ class TestWaitingAction:
             [ActionSpec.wait("hold", {"x": False}, {"x": True})],
             goal=GOAL,
             sensors=[_sensor(False)],
-            effects="observed",
+            effect_mode="observed",
         )
         await graph.astart(world_state={"x": False}, thread_id="t")
         assert graph.waiting_action("t") == "hold"

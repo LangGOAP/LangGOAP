@@ -28,7 +28,7 @@ def _waiting_graph(checkpointer: Any = None) -> tuple[GoapGraph, dict[str, bool]
         [ActionSpec.wait("hold", {"x": False}, {"x": True})],
         goal=GOAL,
         sensors=[sense],
-        effects="observed",
+        effect_mode="observed",
         checkpointer=checkpointer,
     )
     return graph, cell

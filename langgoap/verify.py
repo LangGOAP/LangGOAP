@@ -20,7 +20,7 @@ Sensors, observed effects, guards, human denials and LLM-backed actions can
 take a run elsewhere at run time; dynamic effects are evaluated on the
 abstract state like the planner does, and are listed in the report so a
 reader knows which parts of the model are code.  Pair verification with
-``effects="observed"`` and fail-closed guards.  The search ignores CSP
+``effect_mode="observed"`` and fail-closed guards.  The search ignores CSP
 ``resources`` (as A* does) and is reachability from the start state, a
 superset of the plans the planner would choose.
 """

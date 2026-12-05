@@ -339,7 +339,7 @@ def observed_effects(tracer: EventRecorder, executor: Executor) -> Built:
     graph = GoapGraph(
         [action],
         sensors=[lambda ws: dict(world)],
-        effects="observed",
+        effect_mode="observed",
         tracer=tracer,
         executor=executor,
     )

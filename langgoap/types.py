@@ -54,7 +54,7 @@ class FailureKind(str, enum.Enum):
       next time, so it is retried up to ``max_retries``, then blacklisted.
     * ``REJECTED``: the action's ``effect_validator`` refused the outcome;
       counted like a transient failure.
-    * ``CONTRACT_VIOLATION``: under ``effects="declared"`` the returned dict
+    * ``CONTRACT_VIOLATION``: under ``effect_mode="declared"`` the returned dict
       does not set a declared effect key.  That is a bug in the action or its
       declaration, not the world: it is blacklisted at once and raised under
       ``GoapGraph(strict_contracts=True)``.

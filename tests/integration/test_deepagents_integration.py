@@ -165,11 +165,13 @@ class TestCreateGoapTool:
         from langgoap.integrations.deepagents import create_goap_tool
 
         # tracer=None is a valid graph kwarg; just verifying it doesn't error.
-        tool = create_goap_tool(
-            _simple_actions(),
-            llm=_fake_llm(),
-            graph_kwargs={"tracer": None},
-        )
+        # graph_kwargs= is the deprecated spelling of options= (#148).
+        with pytest.warns(DeprecationWarning, match="options"):
+            tool = create_goap_tool(
+                _simple_actions(),
+                llm=_fake_llm(),
+                graph_kwargs={"tracer": None},
+            )
         assert isinstance(tool, BaseTool)
 
 

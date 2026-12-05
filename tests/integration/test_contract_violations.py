@@ -4,7 +4,7 @@ Every failed :class:`ActionResult` carries a typed ``failure_kind``:
 
 * ``transient``: ``execute`` raised (retried, then blacklisted);
 * ``rejected``: the action's ``effect_validator`` refused the outcome;
-* ``contract_violation``: under ``effects="declared"`` the returned dict
+* ``contract_violation``: under ``effect_mode="declared"`` the returned dict
   does not set a declared effect key, a bug in the action, so it is
   blacklisted at once, explained as such, and raised under
   ``strict_contracts=True``;
@@ -74,7 +74,7 @@ def test_a_partial_dict_is_a_contract_violation_named_with_its_remedy(
     (failure,) = _failures(result)
     assert failure.failure_kind is FailureKind.CONTRACT_VIOLATION
     assert "['open']" in failure.error
-    assert 'effects="merged"' in failure.error
+    assert 'effect_mode="merged"' in failure.error
 
 
 def test_a_contract_violation_is_not_retried(driver: Any) -> None:
@@ -104,7 +104,7 @@ def test_the_explanation_names_the_broken_contract_not_max_retries(
     suggestion = explanation["suggestion"]
     assert "push_door" in suggestion
     assert "contract" in suggestion
-    assert 'effects="merged"' in suggestion
+    assert 'effect_mode="merged"' in suggestion
     assert "max_retries" not in suggestion
 
 
@@ -139,7 +139,7 @@ def test_strict_contracts_leave_a_world_failure_alone(driver: Any) -> None:
 
 
 def test_merged_effects_accept_a_partial_dict(driver: Any) -> None:
-    graph = GoapGraph([_cheap_but_broken()], effects="merged")
+    graph = GoapGraph([_cheap_but_broken()], effect_mode="merged")
     result = driver.invoke(graph, GOAL, {})
 
     assert result.status == "goal_achieved"

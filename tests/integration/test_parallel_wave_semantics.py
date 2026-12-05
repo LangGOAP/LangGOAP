@@ -219,7 +219,7 @@ def test_differing_readings_of_an_always_observed_key_are_no_conflict(
         [_action("a", mk("a")), _action("b", mk("b"))],
         executor="parallel",
         sensors=[clock],
-        effects="observed",
+        effect_mode="observed",
         always_observe=["clock"],
     )
 

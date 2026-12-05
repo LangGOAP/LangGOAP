@@ -64,7 +64,7 @@ def _graph(dispatch: _Dispatch, **kwargs: Any) -> GoapGraph:
     return GoapGraph(
         [_assign(dispatch)],
         sensors=[FunctionalSensor("dispatch", dispatch.sense)],
-        effects="observed",
+        effect_mode="observed",
         **kwargs,
     )
 

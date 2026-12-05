@@ -28,9 +28,10 @@ from langgoap.integrations.deepagents import (
 from langgoap.integrations.langgraph_deploy import scaffold_deployment
 from langgoap.integrations.prebuilt import create_goap_agent
 from langgoap.integrations.subgraph import GoapSubgraph, add_goap_subgraph
-from langgoap.integrations.tools import EffectValidator, goapify_tool
+from langgoap.integrations.tools import ActionOverrides, EffectValidator, goapify_tool
 
 __all__ = [
+    "ActionOverrides",
     "create_goap_agent",
     "create_goap_tool",
     "create_goap_subagent",

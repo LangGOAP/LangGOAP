@@ -86,6 +86,8 @@ when the two drift apart.
 
    langgoap.EffectValidator
    langgoap.create_goap_agent
+   langgoap.ActionOverrides
+   langgoap.GoapOptions
    langgoap.create_goap_tool
    langgoap.create_goap_subagent
    langgoap.format_goap_result
