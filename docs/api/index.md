@@ -124,6 +124,7 @@ when the two drift apart.
    langgoap.GoapState
    langgoap.GoapResult
    langgoap.GoapStateChannels
+   langgoap.GoalUnavailableError
    langgoap.ActionResult
    langgoap.rehydrate_state
    langgoap.successful_action_names

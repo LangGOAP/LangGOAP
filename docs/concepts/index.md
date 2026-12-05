@@ -94,10 +94,13 @@ need their callables rebound. Two consequences follow:
   a `GoalSpec` object, and the stock serializer refuses it.
 - Callables are never read from a checkpoint. Plan actions are stored by
   their declarative fields and rebound by name to the live action list;
-  a goal's callable `value` and its plan-quality `metrics` are kept
-  reachable for the lifetime of the process, and a checkpoint restored
-  in another process falls back to `value=1.0` and drops the metrics
-  with a warning.
+  a goal's callable `value` and its plan-quality `metrics` are kept in
+  the process, pinned for as long as a `GoapGraph` run needs them (an
+  `invoke` call, a thread until it stops). A run resumed in another
+  process gets them back when the graph has the same goal as
+  `GoapGraph(goal=...)`, rebound by its declarative form. Otherwise the
+  run fails with `GoalUnavailableError` rather than planning on with
+  `value=1.0` and no metrics.
 
 ### Replanning, retries and blacklisting
 

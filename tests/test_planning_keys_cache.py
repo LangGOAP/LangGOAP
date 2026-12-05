@@ -24,3 +24,13 @@ def test_planning_keys_are_remembered_per_action_list() -> None:
         ActionSpec("c", {"q": True}, {"r": True})
     )  # the same list object, new names
     assert _planning_keys(actions, GoalSpec(conditions={})) == {"x", "y", "z", "q", "r"}
+
+
+def test_a_new_list_at_a_reused_address_is_not_given_stale_keys() -> None:
+    # Once a list is collected its id() can be reused; a new list with the same
+    # action names but other conditions must not get the old list's keys (#131).
+    new = [ActionSpec("a", {"p": True}, {"q": True})]
+    stale = [ActionSpec("a", {"x": True}, {"y": True})]
+    _ACTION_KEYS.clear()
+    _ACTION_KEYS[id(new)] = (stale, ("a",), frozenset({"x", "y"}))
+    assert _planning_keys(new, GoalSpec(conditions={})) == {"p", "q"}
