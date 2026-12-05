@@ -12,7 +12,12 @@ from typing import Any, Callable, Iterable, cast
 
 from langgoap._strict_costs import evaluate_cost
 from langgoap._worker import run_in_worker
-from langgoap.predicates import Predicate, decode_conditions, encode_conditions
+from langgoap.predicates import (
+    Predicate,
+    closed_world_conditions,
+    decode_conditions,
+    encode_conditions,
+)
 from langgoap.qos import ActionQos
 from langgoap.state import require_hashable_values
 from langgoap.types import CostFunction
@@ -189,6 +194,8 @@ class ActionSpec:
     on_resume: Callable[..., Any] | None = None
     wait_payload: Mapping[str, Any] | None = None
     wakes_on: tuple[str, ...] | Callable[[Any], bool] | None = None
+    # Read a missing key as None for the preconditions (#157, phase 2).
+    closed_world: bool = False
     # Whether a precondition is a predicate (#157); A* reads it per search.
     _has_predicates: bool = field(init=False, default=False, repr=False, compare=False)
 
@@ -241,7 +248,13 @@ class ActionSpec:
         if self.wakes_on is not None and not callable(self.wakes_on):
             object.__setattr__(self, "wakes_on", tuple(self.wakes_on))
         # preconditions is always a Mapping; wrap for immutability.
-        if not isinstance(self.preconditions, MappingProxyType):
+        if self.closed_world:
+            object.__setattr__(
+                self,
+                "preconditions",
+                MappingProxyType(closed_world_conditions(self.preconditions)),
+            )
+        elif not isinstance(self.preconditions, MappingProxyType):
             object.__setattr__(
                 self, "preconditions", MappingProxyType(dict(self.preconditions))
             )
@@ -367,6 +380,7 @@ class ActionSpec:
                 if self.wakes_on is not None and not callable(self.wakes_on)
                 else None
             ),
+            "closed_world": self.closed_world,
         }
 
     @classmethod
@@ -411,6 +425,7 @@ class ActionSpec:
             wakes_on=(
                 tuple(data["wakes_on"]) if data.get("wakes_on") is not None else None
             ),
+            closed_world=bool(data.get("closed_world", False)),
         )
 
     @classmethod
@@ -635,6 +650,7 @@ def goap_action(
     on_resume: Callable[..., Any] | None = None,
     wait_payload: Mapping[str, Any] | None = None,
     wakes_on: Iterable[str] | Callable[[Any], bool] | None = None,
+    closed_world: bool = False,
 ) -> Callable[[Callable[..., Any]], ActionSpec]:
     """Decorator that converts a function into an ActionSpec.
 
@@ -707,6 +723,7 @@ def goap_action(
             on_resume=on_resume,
             wait_payload=wait_payload,
             wakes_on=cast(Any, wakes_on),
+            closed_world=closed_world,
         )
 
     return wrapper
@@ -765,6 +782,7 @@ class GoapAction:
     wait_payload: dict[str, Any] | None = None
     #: For a wait, the event kinds that can end it (see :meth:`ActionSpec.wait`).
     wakes_on: tuple[str, ...] | None = None
+    closed_world: bool = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -876,4 +894,5 @@ class GoapAction:
             on_resume=custom_on_resume,
             wait_payload=self.wait_payload,
             wakes_on=self.wakes_on,
+            closed_world=self.closed_world,
         )
