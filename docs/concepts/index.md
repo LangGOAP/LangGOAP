@@ -430,7 +430,18 @@ instances inherit the planner's tracer, so tracing does not disappear
 when you name the default strategy. `CostAccumulator` is a LangChain
 callback that totals tokens and USD per run from a bundled price
 snapshot, warns once per unknown model, and raises instead when
-`require_known_pricing=True`. `ReflexionTracer` turns action failures
+`require_known_pricing=True`. It also splits them by role under
+`world_state["llm_calls_by_role"]`: an action declares
+`metadata={"llm_role": "perception"}` (or `"language"`) and every model
+call made while it runs counts there; one call can say otherwise with
+`config={"metadata": {"llm_role": ...}}`; `GoalInterpreter` counts as
+`decision`; `with llm_role(...)` covers code outside an action; the rest
+is `unattributed`. `GoapResult.summary()` lists the split with
+`decision` always shown, because a planner that orchestrates by search
+should keep it at zero. `DecisionLogTracer(path=..., store=...)` writes
+one JSON record per plan, re-plan and failed planning round (thread,
+reason and kind, previous and new actions, cost, planning time) to a
+JSONL file and/or a `BaseStore` namespace per thread. `ReflexionTracer` turns action failures
 into `Reflection`s and persists them in the history's store so later
 runs can read them back.
 
