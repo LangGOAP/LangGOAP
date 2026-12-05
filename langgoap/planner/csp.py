@@ -171,6 +171,11 @@ class CSPMetadata:
             across the full action catalog — only over the ``plans_evaluated``
             candidates examined.
         scale_factor: Integer scaling factor used for CP-SAT (float → int).
+        proven: ``True`` when the status holds over the whole catalog,
+            relative to the model, because the resource-constrained search
+            (:mod:`langgoap.planner.rcsp`) decided it: the plan is the
+            cheapest within the hard limits, or no plan fits them.
+            ``False`` when it holds only over the candidates evaluated.
         explanation: Explanation of why the plan is infeasible, or ``None``
             when the plan is feasible or when no explanation has been
             computed.
@@ -187,6 +192,7 @@ class CSPMetadata:
     plans_evaluated: int = 0
     candidates_truncated: bool = False
     scale_factor: int = 1000
+    proven: bool = False
     explanation: Any = None
 
     def __post_init__(self) -> None:
@@ -218,6 +224,7 @@ class CSPMetadata:
             "plans_evaluated": self.plans_evaluated,
             "candidates_truncated": self.candidates_truncated,
             "scale_factor": self.scale_factor,
+            "proven": self.proven,
             "explanation": explanation,
         }
 
@@ -249,6 +256,7 @@ class CSPMetadata:
             plans_evaluated=int(data.get("plans_evaluated", 0)),
             candidates_truncated=bool(data.get("candidates_truncated", False)),
             scale_factor=int(data.get("scale_factor", 1000)),
+            proven=bool(data.get("proven", False)),
             explanation=explanation,
         )
 
@@ -268,6 +276,8 @@ class CSPMetadata:
             parts.append(f"plans_evaluated={self.plans_evaluated}")
         if self.candidates_truncated:
             parts.append("candidates_truncated=True")
+        if self.proven:
+            parts.append("proven=True")
         return f"CSPMetadata({', '.join(parts)})"
 
 

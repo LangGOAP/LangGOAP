@@ -155,8 +155,26 @@ two-phase pipeline (`langgoap.pipeline_plan`):
    temporal precedence, and weighted objectives — the *refinement
    phase*.
 
+**Resource-constrained search.** When the goal has hard `max` limits, no
+hard `min`, and every action's resources are non-negative, the pipeline
+searches with the resources instead of around them
+(`langgoap.planner.rcsp.resource_constrained_plan`). Each search label
+carries the accumulated resource vector; labels over a hard `max` are
+pruned (sound, since usage only grows along a path) and labels another
+label at the same state dominates on cost and every resource are dropped.
+The first label to reach the goal is the cheapest plan within the limits,
+and an exhausted search proves that no plan fits, relative to the model.
+Either way `CSPMetadata.proven` is `True`, and a proven `INFEASIBLE` run
+explains itself as such instead of suggesting `max_alternatives`. The
+search stops at `max_labels` (200,000 by default, also on
+`TwoPhasePipelineStrategy`); past it, or when the conditions above do not
+hold, the pipeline falls back to the enumeration described next.
+`langgoap.planner.rcsp.pareto_frontier` is the multi-objective form
+(NAMOA\*): every plan not dominated on cost and the goal's `Minimize`
+objectives, the true frontier rather than one over enumerated candidates.
+
 A goal that states only hard limits is satisfied by the first feasible
-A\* plan. A goal that states *preferences* — objectives, soft
+plan. A goal that states *preferences* — objectives, soft
 constraints or soft goals (`pipeline.needs_selection`) — compares that
 plan against alternative plans and lets CP-SAT pick the best one, with
 total cost as a strict tie-breaker. Alternatives come from excluding
@@ -164,7 +182,8 @@ actions of the A\* plan breadth-first, one swap away, then two, up to
 `max_alternatives` (8 by default), so that budget bounds how far the
 comparison reaches.
 
-**What selection guarantees.** Because A\* ignores `ActionSpec.resources`,
+**What selection guarantees.** Outside the resource-constrained search
+(`proven` is `False`), A\* ignores `ActionSpec.resources`, so
 the two-phase pipeline guarantees feasibility and optimality *only over
 the `plans_evaluated` candidates it actually inspected* (the primary plan
 plus up to `max_alternatives` breadth-first alternatives). Whenever

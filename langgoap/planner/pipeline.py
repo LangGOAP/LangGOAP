@@ -24,6 +24,11 @@ from langgoap.planner.csp import (
     validate_plan,
 )
 from langgoap.planner.explain import explain_candidate_exhaustion
+from langgoap.planner.rcsp import (
+    DEFAULT_MAX_LABELS,
+    resource_constrained_plan,
+    supports_resource_search,
+)
 from langgoap.planner.types import Plan
 from langgoap.score import HardSoftScore
 from langgoap.state import PlanningState
@@ -243,6 +248,7 @@ def plan(
     tracer: Any = None,
     record_expansions: bool = False,
     blacklist_fallback: bool | None = None,
+    max_labels: int = DEFAULT_MAX_LABELS,
 ) -> Plan | None:
     """Two-phase planning: A* finds sequences, CSP validates/optimizes.
 
@@ -268,9 +274,18 @@ def plan(
             Must be ``True`` *and* a tracer supplied for any hook to fire.
         blacklist_fallback: Forwarded to :func:`langgoap.planner.astar.plan`
             for the primary search; ``None`` reads the goal policy.
+        max_labels: Cap on the labels the resource-constrained search may
+            generate when the goal has hard ``max`` limits (see
+            :mod:`langgoap.planner.rcsp`).  Past it the pipeline falls back
+            to validating the A* plan and enumerating alternatives.
 
     Returns:
-        A ``Plan`` with ``metadata.csp`` attached.  A* ignores resources, so
+        A ``Plan`` with ``metadata.csp`` attached.  When the goal has hard
+        ``max`` limits, no hard ``min`` and every resource is non-negative,
+        the resource-constrained search decides feasibility over the whole
+        catalog and sets ``metadata.csp.proven``: the plan is the cheapest
+        that fits, or ``CSPStatus.INFEASIBLE`` proves none does.  Otherwise
+        (or past ``max_labels``): A* ignores resources, so
         this pipeline guarantees selection only over the ``plans_evaluated``
         candidates it actually inspects (the primary plan plus up to
         ``max_alternatives`` breadth-first alternatives).  When no inspected
@@ -323,8 +338,67 @@ def plan(
     if len(primary) == 0:
         return primary
 
+    # Phase 1b: with hard ``max`` limits, search with the resources (#152).
+    # A complete search either replaces the primary with the cheapest plan
+    # that fits or proves that none does; a capped one changes nothing.
+    proven = False
+    if supports_resource_search(goal, actions):
+        rcsp = resource_constrained_plan(
+            start, goal, actions, blacklisted_actions, max_labels=max_labels
+        )
+        fallback = (
+            goal.policy.blacklist_fallback
+            if blacklist_fallback is None
+            else blacklist_fallback
+        )
+        if rcsp.complete and rcsp.plan is None and blacklisted_actions and fallback:
+            # Mirror A*'s blacklist fallback: no plan fits without the
+            # blacklisted actions, so try them before claiming a proof.
+            rcsp = resource_constrained_plan(
+                start, goal, actions, None, max_labels=max_labels
+            )
+        if rcsp.complete and rcsp.plan is None:
+            logger.info("Resource-constrained search proves no plan fits the limits")
+            proof = replace(
+                validate_plan(primary, goal),
+                status=CSPStatus.INFEASIBLE,
+                plans_evaluated=1,
+                candidates_truncated=False,
+                proven=True,
+            )
+            if on_dead_end is not None:
+                on_dead_end(
+                    "csp_infeasible",
+                    {
+                        "plan": list(primary.action_names),
+                        "status": proof.status.value,
+                        "proven": True,
+                    },
+                )
+            return _augment_plan(primary, goal, proof)
+        if rcsp.complete and rcsp.plan is not None:
+            primary = replace(
+                rcsp.plan,
+                metadata=replace(
+                    rcsp.plan.metadata,
+                    nodes_explored=primary.metadata.nodes_explored
+                    + rcsp.plan.metadata.nodes_explored,
+                ),
+            )
+            # Optimal within the limits; with preferences the selection
+            # below may still pick another candidate, which proves nothing.
+            proven = not needs_selection(goal)
+        elif not rcsp.complete:
+            logger.info(
+                "Resource-constrained search hit max_labels=%d; falling back to "
+                "candidate enumeration",
+                max_labels,
+            )
+
     # Phase 2: CSP validation
     csp_meta = validate_plan(primary, goal)
+    if proven:
+        csp_meta = replace(csp_meta, proven=True)
     logger.debug(
         "CSP validation: status=%s for plan %s",
         csp_meta.status.value,

@@ -32,6 +32,7 @@ from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.astar import plan as astar_plan
 from langgoap.planner.pipeline import plan as pipeline_plan
+from langgoap.planner.rcsp import DEFAULT_MAX_LABELS
 from langgoap.planner.types import Plan
 from langgoap.score import SimpleScore
 from langgoap.state import PlanningState
@@ -218,10 +219,12 @@ class TwoPhasePipelineStrategy:
         self,
         *,
         max_alternatives: int = 8,
+        max_labels: int = DEFAULT_MAX_LABELS,
         tracer: Any = None,
         record_expansions: bool = False,
     ) -> None:
         self._max_alternatives = max_alternatives
+        self._max_labels = max_labels
         self._tracer = tracer
         self._record_expansions = record_expansions
 
@@ -248,6 +251,7 @@ class TwoPhasePipelineStrategy:
             actions,
             blacklisted_actions=blacklisted_actions,
             max_alternatives=self._max_alternatives,
+            max_labels=self._max_labels,
             tracer=self._tracer,
             record_expansions=self._record_expansions,
         )
