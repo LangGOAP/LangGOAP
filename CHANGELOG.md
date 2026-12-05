@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Predicate support in domain lint (`langgoap.lint.validate_domain`), delete-relaxation
+  heuristics (`h_max`, `lm_cut`, `h_add`, `h_ff`), and Strong Stubborn Set
+  partial-order reduction (`StubbornSetPruner`) (#157, phase 3):
+  - `validate_domain` evaluates predicates (`Eq`, `Gt`/`Ge`/`Lt`/`Le`, `In`,
+    `Not`, `Absent`, `AnyOf`, and `closed_world=True`) via `condition_met` /
+    `satisfied_by`, respects strict effect typing and predicate implication in
+    `dominated-action`, treats dynamic effects as unable to achieve `Absent()`,
+    and emits a new `unsatisfiable-predicate` error (powered by exact
+    decidable `is_satisfiable` / `is_satisfiable_when_present` in
+    `langgoap.predicates`) for contradictory predicates such as
+    `Not(AnyOf(Not(Gt(5)), Not(Lt(3))))` or `Gt(float("inf"))`.
+  - `RelaxedTask` and `StubbornSetPruner` compile predicate conditions as
+    derived condition facts achieved by any effect satisfying them (preserving
+    the zero-overhead plain-catalog fast path), fixing admissibility,
+    completeness, and `h_ff` relaxed-plan layer ordering on predicate and
+    closed-world catalogs.
+
 - `GoapGraph.cancel(thread_id)` drops a thread's queued calls and cancels
   its in-flight async run (`ThreadCancelled`), and `timeout=` on `start`,
   `notify`, `resume` and their async forms bounds a call: the wait for the

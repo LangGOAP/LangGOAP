@@ -175,8 +175,9 @@ Each phase is one PR with its own integration tests, written first, and
    Tests: every predicate
    against a brute-force evaluator on seeded random states; the sensor
    examples above rewritten as predicates, with the same plans.
-2. **`closed_world=True`** on goals and actions.
-3. **Lint and relaxed heuristics** understand predicates.
+2. **`closed_world=True`** on goals and actions. Done in #230.
+3. **Lint and relaxed heuristics** (plus partial-order reduction) understand
+   predicates, with exact `unsatisfiable-predicate` detection. Done in phase 3.
 4. **Numeric effects** (`Inc`, `Dec`), with reachability by direction and
    a seeded comparison against exhaustive search on small bounded domains.
 5. **Strict equality**: the warning release, then the switch.

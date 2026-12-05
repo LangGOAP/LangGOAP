@@ -23,26 +23,40 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from langgoap.actions import ActionSpec
+from langgoap.predicates import Predicate, condition_met, satisfied_by, strict_key
 from langgoap.state import PlanningState
 
 
-def _actions_interfere(a: ActionSpec, b: ActionSpec) -> bool:
+def _actions_interfere(a: ActionSpec, b: ActionSpec, *, strict: bool = False) -> bool:
     """True when static actions *a* and *b* do not safely commute."""
     eff_a = cast(Mapping[str, Any], a.effects)
     eff_b = cast(Mapping[str, Any], b.effects)
 
     # 1. Effect-effect conflict on a shared key with differing values.
-    for k, va in eff_a.items():
-        if k in eff_b and eff_b[k] != va:
-            return True
+    if strict:
+        for k, va in eff_a.items():
+            if k in eff_b and strict_key(eff_b[k]) != strict_key(va):
+                return True
+    else:
+        for k, va in eff_a.items():
+            if k in eff_b and eff_b[k] != va:
+                return True
 
     # 2. Disabling conflict: a's effect contradicts b's precondition or vice versa.
-    for k, va in eff_a.items():
-        if k in b.preconditions and b.preconditions[k] != va:
-            return True
-    for k, vb in eff_b.items():
-        if k in a.preconditions and a.preconditions[k] != vb:
-            return True
+    if strict:
+        for k, va in eff_a.items():
+            if k in b.preconditions and not satisfied_by(b.preconditions[k], va):
+                return True
+        for k, vb in eff_b.items():
+            if k in a.preconditions and not satisfied_by(a.preconditions[k], vb):
+                return True
+    else:
+        for k, va in eff_a.items():
+            if k in b.preconditions and b.preconditions[k] != va:
+                return True
+        for k, vb in eff_b.items():
+            if k in a.preconditions and a.preconditions[k] != vb:
+                return True
 
     # 3. Cost interaction: one writes a key that affects the other's cost.
     if b.cost_keys and any(k in b.cost_keys for k in eff_a):
@@ -62,6 +76,7 @@ class StubbornSetPruner:
         "_name_to_idx",
         "_achievers",
         "_interferes",
+        "_has_predicates",
     )
 
     def __init__(
@@ -69,14 +84,17 @@ class StubbornSetPruner:
         goal_items: tuple[tuple[str, Any], ...],
         actions: tuple[ActionSpec, ...],
         name_to_idx: dict[str, int],
-        achievers: dict[tuple[str, Any], tuple[int, ...]],
+        achievers: dict[Any, tuple[int, ...]],
         interferes: tuple[tuple[int, ...], ...],
+        *,
+        has_predicates: bool = False,
     ) -> None:
         self._goal_items = goal_items
         self._actions = actions
         self._name_to_idx = name_to_idx
         self._achievers = achievers
         self._interferes = interferes
+        self._has_predicates = has_predicates
 
     @classmethod
     def build(
@@ -95,19 +113,38 @@ class StubbornSetPruner:
 
         act_tuple = tuple(actions)
         name_to_idx = {a.name: idx for idx, a in enumerate(act_tuple)}
+        has_predicates = any(
+            isinstance(v, Predicate) for v in goal_conditions.values()
+        ) or any(a._has_predicates for a in act_tuple)
 
-        achiever_lists: dict[tuple[str, Any], list[int]] = {}
-        for idx, action in enumerate(act_tuple):
-            for kv in cast(Mapping[str, Any], action.effects).items():
-                achiever_lists.setdefault(kv, []).append(idx)
-        achievers = {kv: tuple(lst) for kv, lst in achiever_lists.items()}
+        if has_predicates:
+            achievers: dict[Any, tuple[int, ...]] = {}
+            all_conds: list[tuple[str, Any]] = list(goal_conditions.items())
+            for action in act_tuple:
+                all_conds.extend(action.preconditions.items())
+            for k, cond in all_conds:
+                ckey = (k, isinstance(cond, Predicate), cond)
+                if ckey in achievers:
+                    continue
+                achievers[ckey] = tuple(
+                    idx
+                    for idx, action in enumerate(act_tuple)
+                    if k in cast(Mapping[str, Any], action.effects)
+                    and satisfied_by(cond, cast(Mapping[str, Any], action.effects)[k])
+                )
+        else:
+            achiever_lists: dict[tuple[str, Any], list[int]] = {}
+            for idx, action in enumerate(act_tuple):
+                for kv in cast(Mapping[str, Any], action.effects).items():
+                    achiever_lists.setdefault(kv, []).append(idx)
+            achievers = {kv: tuple(lst) for kv, lst in achiever_lists.items()}
 
         n = len(act_tuple)
         adj: list[list[int]] = [[] for _ in range(n)]
         for i in range(n):
             ai = act_tuple[i]
             for j in range(i + 1, n):
-                if _actions_interfere(ai, act_tuple[j]):
+                if _actions_interfere(ai, act_tuple[j], strict=has_predicates):
                     adj[i].append(j)
                     adj[j].append(i)
 
@@ -117,6 +154,7 @@ class StubbornSetPruner:
             name_to_idx=name_to_idx,
             achievers=achievers,
             interferes=tuple(tuple(row) for row in adj),
+            has_predicates=has_predicates,
         )
 
     def prune(
@@ -130,18 +168,27 @@ class StubbornSetPruner:
         if len(applicable) <= 1:
             return applicable
 
-        conditions = state.conditions
-        unsat_goals = [kv for kv in self._goal_items if kv not in conditions]
-        if not unsat_goals:
+        achievers = self._achievers
+        state_dict: dict[str, Any] | None = None
+        if self._has_predicates:
+            state_dict = state.as_context()
+            unsat_goal_keys: list[Any] = [
+                (k, isinstance(cond, Predicate), cond)
+                for k, cond in self._goal_items
+                if not condition_met(state_dict, k, cond)
+            ]
+        else:
+            conditions = state.conditions
+            unsat_goal_keys = [kv for kv in self._goal_items if kv not in conditions]
+        if not unsat_goal_keys:
             return applicable
 
-        achievers = self._achievers
         # Pick the unsatisfied goal condition with the fewest achievers to
         # keep the stubborn set small (ties preserve deterministic goal order).
-        seed_kv = min(unsat_goals, key=lambda kv: len(achievers.get(kv, ())))
+        seed_key = min(unsat_goal_keys, key=lambda key: len(achievers.get(key, ())))
 
         applicable_idxs = {self._name_to_idx[a.name] for a in applicable}
-        stubborn: set[int] = set(achievers.get(seed_kv, ()))
+        stubborn: set[int] = set(achievers.get(seed_key, ()))
         queue: list[int] = list(stubborn)
         actions = self._actions
         interferes = self._interferes
@@ -160,13 +207,24 @@ class StubbornSetPruner:
                     continue
                 # Pick one unsatisfied precondition (fewest achievers first).
                 best_nes: tuple[int, ...] | None = None
-                for kv in act.preconditions.items():
-                    if kv not in conditions:
-                        nes = achievers.get(kv, ())
-                        if best_nes is None or len(nes) < len(best_nes):
-                            best_nes = nes
-                            if not best_nes:
-                                break
+                if state_dict is not None:
+                    for k, cond in act.preconditions.items():
+                        if not condition_met(state_dict, k, cond):
+                            nes = achievers.get(
+                                (k, isinstance(cond, Predicate), cond), ()
+                            )
+                            if best_nes is None or len(nes) < len(best_nes):
+                                best_nes = nes
+                                if not best_nes:
+                                    break
+                else:
+                    for kv in act.preconditions.items():
+                        if kv not in conditions:
+                            nes = achievers.get(kv, ())
+                            if best_nes is None or len(nes) < len(best_nes):
+                                best_nes = nes
+                                if not best_nes:
+                                    break
                 if best_nes:
                     for enabler in best_nes:
                         if enabler not in stubborn:

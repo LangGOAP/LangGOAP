@@ -53,6 +53,7 @@ import typing
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 
 __all__ = [
     "Absent",
@@ -68,12 +69,15 @@ __all__ = [
     "canonical_condition",
     "closed_world_condition",
     "closed_world_conditions",
+    "condition_implies",
     "condition_met",
     "decode_condition",
     "decode_conditions",
     "describe_condition",
     "encode_condition",
     "encode_conditions",
+    "is_satisfiable",
+    "is_satisfiable_when_present",
     "satisfied_by",
     "strict_key",
 ]
@@ -475,6 +479,110 @@ def describe_condition(key: str, condition: typing.Any) -> str:
     if isinstance(condition, Predicate):
         return condition.describe(key)
     return f"{key} == {condition!r}"
+
+
+_FRESH_NON_NUMBER = object()
+
+
+def _collect_constants(
+    condition: typing.Any,
+    nums: list[Fraction],
+    others: list[typing.Any],
+) -> None:
+    """Collect numeric bounds and non-numeric constants mentioned in *condition*."""
+    if not isinstance(condition, Predicate):
+        if _is_number(condition):
+            if math.isfinite(condition):
+                nums.append(Fraction(condition))
+        else:
+            others.append(condition)
+        return
+    if isinstance(condition, Eq):
+        _collect_constants(condition.value, nums, others)
+    elif isinstance(condition, _Compare):
+        if math.isfinite(condition.bound):
+            nums.append(Fraction(condition.bound))
+    elif isinstance(condition, In):
+        for val in condition.values:
+            _collect_constants(val, nums, others)
+    elif isinstance(condition, Not):
+        _collect_constants(condition.inner, nums, others)
+    elif isinstance(condition, AnyOf):
+        for opt in condition.options:
+            _collect_constants(opt, nums, others)
+
+
+def _present_witnesses(*conditions: typing.Any) -> list[typing.Any]:
+    """Finite complete witness set of present values for *conditions*."""
+    nums: list[Fraction] = []
+    others: list[typing.Any] = []
+    for cond in conditions:
+        _collect_constants(cond, nums, others)
+
+    witnesses: list[typing.Any] = [_FRESH_NON_NUMBER, True, False, None]
+    seen_others: set[typing.Any] = {strict_key(v) for v in (True, False, None)}
+    for val in others:
+        k = strict_key(val)
+        if k not in seen_others:
+            seen_others.add(k)
+            witnesses.append(val)
+
+    witnesses.append(float("-inf"))
+    witnesses.append(float("inf"))
+    unique_nums = sorted(set(nums))
+    if not unique_nums:
+        witnesses.append(Fraction(0))
+    else:
+        witnesses.append(unique_nums[0] - 1)
+        for idx, pt in enumerate(unique_nums):
+            witnesses.append(pt)
+            if idx + 1 < len(unique_nums):
+                witnesses.append((pt + unique_nums[idx + 1]) / 2)
+        witnesses.append(unique_nums[-1] + 1)
+    return witnesses
+
+
+def _holds_raw(condition: typing.Any, present: bool, value: typing.Any) -> bool:
+    if isinstance(condition, Predicate):
+        return condition.holds(present, value)
+    return present and bool(value == condition)
+
+
+def is_satisfiable(condition: typing.Any) -> bool:
+    """Whether *condition* can hold for at least one key state (present or absent).
+
+    Decidable and exact over the closed predicate algebra (#157, phase 3):
+    catches contradictions such as ``Not(AnyOf(Not(Gt(5)), Not(Lt(3))))``
+    (``x > 5 and x < 3``), ``Gt(float("inf"))``, and ``Not(AnyOf(p, Not(p)))``.
+    """
+    if not isinstance(condition, Predicate):
+        return not (_is_number(condition) and condition != condition)
+    if condition.holds(False, None):
+        return True
+    return any(condition.holds(True, w) for w in _present_witnesses(condition))
+
+
+def is_satisfiable_when_present(condition: typing.Any) -> bool:
+    """Whether some present value can satisfy *condition*.
+
+    Used to check whether an action effect (including a dynamic effect) can
+    ever achieve *condition* — setting a key never makes it ``Absent()``.
+    """
+    if not isinstance(condition, Predicate):
+        return not (_is_number(condition) and condition != condition)
+    return any(condition.holds(True, w) for w in _present_witnesses(condition))
+
+
+def condition_implies(stronger: typing.Any, weaker: typing.Any) -> bool:
+    """Whether every key state (present or absent) meeting *stronger* meets *weaker*."""
+    if not isinstance(stronger, Predicate) and not isinstance(weaker, Predicate):
+        return bool(stronger == weaker)
+    if _holds_raw(stronger, False, None) and not _holds_raw(weaker, False, None):
+        return False
+    for w in _present_witnesses(stronger, weaker):
+        if _holds_raw(stronger, True, w) and not _holds_raw(weaker, True, w):
+            return False
+    return True
 
 
 def encode_condition(condition: typing.Any) -> typing.Any:

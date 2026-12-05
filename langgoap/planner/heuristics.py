@@ -33,6 +33,12 @@ from typing import Any, Literal, Union, cast
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.costs import CostMemo
+from langgoap.predicates import (
+    Predicate,
+    condition_met,
+    is_satisfiable_when_present,
+    satisfied_by,
+)
 from langgoap.state import PlanningState
 
 HeuristicName = Literal["auto", "goal_count", "h_max", "h_add", "h_ff", "lm_cut"]
@@ -200,11 +206,48 @@ def _state_fact_ids(
     return out
 
 
+def _has_predicate_conditions(
+    goal_conditions: Mapping[str, Any], actions: list[ActionSpec]
+) -> bool:
+    return any(isinstance(v, Predicate) for v in goal_conditions.values()) or any(
+        a._has_predicates for a in actions
+    )
+
+
+def _collect_predicate_facts(
+    goal_conditions: Mapping[str, Any], actions: list[ActionSpec]
+) -> tuple[
+    dict[tuple[str, bool, Any], int],
+    tuple[tuple[str, Any, int], ...],
+    dict[str, list[tuple[Any, int]]],
+]:
+    """Index every condition atom ``(key, condition)`` for predicate-aware relaxation."""
+    cond_to_id: dict[tuple[str, bool, Any], int] = {}
+    cond_facts: list[tuple[str, Any, int]] = []
+    key_to_conds: dict[str, list[tuple[Any, int]]] = {}
+
+    def _intern(key: str, cond: Any) -> None:
+        ckey = (key, isinstance(cond, Predicate), cond)
+        if ckey not in cond_to_id:
+            fid = len(cond_to_id)
+            cond_to_id[ckey] = fid
+            cond_facts.append((key, cond, fid))
+            key_to_conds.setdefault(key, []).append((cond, fid))
+
+    for k, v in goal_conditions.items():
+        _intern(k, v)
+    for action in actions:
+        for k, v in action.preconditions.items():
+            _intern(k, v)
+    return cond_to_id, tuple(cond_facts), key_to_conds
+
+
 class RelaxedTask:
     """Compiled delete-relaxed planning task for fast repeated heuristic calls."""
 
     __slots__ = (
         "_fact_to_id",
+        "_cond_facts",
         "_num_facts",
         "_goal_ids",
         "_ops",
@@ -222,14 +265,24 @@ class RelaxedTask:
         zero_pre_ops: tuple[int, ...],
         *,
         degenerate: bool = False,
+        cond_facts: tuple[tuple[str, Any, int], ...] | None = None,
     ) -> None:
         self._fact_to_id = fact_to_id
-        self._num_facts = len(fact_to_id)
+        self._cond_facts = cond_facts
+        self._num_facts = len(cond_facts) if cond_facts is not None else len(fact_to_id)
         self._goal_ids = goal_ids
         self._ops = ops
         self._pre_of = pre_of
         self._zero_pre_ops = zero_pre_ops
         self._degenerate = degenerate
+
+    def _state_facts(self, state: PlanningState) -> set[int]:
+        if self._cond_facts is None:
+            return _state_fact_ids(state, self._fact_to_id)
+        sd = state.as_context()
+        return {
+            fid for key, cond, fid in self._cond_facts if condition_met(sd, key, cond)
+        }
 
     @classmethod
     def compile(
@@ -242,8 +295,26 @@ class RelaxedTask:
         admissible: bool = True,
     ) -> RelaxedTask:
         """Compile *goal_conditions* and *actions* into a :class:`RelaxedTask`."""
-        fact_to_id, key_to_facts = _collect_facts(goal_conditions, actions)
-        goal_ids = tuple(fact_to_id[kv] for kv in goal_conditions.items())
+        use_predicates = _has_predicate_conditions(goal_conditions, actions)
+        cond_facts: tuple[tuple[str, Any, int], ...] | None
+        if use_predicates:
+            cond_to_id, cond_facts, key_to_conds = _collect_predicate_facts(
+                goal_conditions, actions
+            )
+            fact_to_id: dict[tuple[str, Any], int] = {}
+            key_to_facts: dict[str, list[int]] = {}
+            goal_ids = tuple(
+                cond_to_id[(k, isinstance(v, Predicate), v)]
+                for k, v in goal_conditions.items()
+            )
+            num_facts = len(cond_facts)
+        else:
+            fact_to_id, key_to_facts = _collect_facts(goal_conditions, actions)
+            cond_to_id = {}
+            cond_facts = None
+            key_to_conds = {}
+            goal_ids = tuple(fact_to_id[kv] for kv in goal_conditions.items())
+            num_facts = len(fact_to_id)
 
         has_callable_cost = any(callable(a.cost) for a in actions)
         written_keys: frozenset[str] = (
@@ -268,26 +339,52 @@ class RelaxedTask:
             )
             if saw_negative and admissible:
                 degenerate = True
-            pre = tuple(fact_to_id[kv] for kv in action.preconditions.items())
-            if action.has_dynamic_effects:
-                if not action.effect_keys:
-                    if admissible:
-                        degenerate = True
-                    eff: tuple[int, ...] = ()
-                else:
-                    dyn_fids: list[int] = []
-                    for key in action.effect_keys:
-                        dyn_fids.extend(key_to_facts.get(key, ()))
-                    eff = tuple(dyn_fids)
-            else:
-                static_eff = cast(Mapping[str, Any], action.effects)
-                eff = tuple(
-                    fact_to_id[kv] for kv in static_eff.items() if kv in fact_to_id
+            if use_predicates:
+                pre = tuple(
+                    cond_to_id[(k, isinstance(v, Predicate), v)]
+                    for k, v in action.preconditions.items()
                 )
+                if action.has_dynamic_effects:
+                    if not action.effect_keys:
+                        if admissible:
+                            degenerate = True
+                        eff: tuple[int, ...] = ()
+                    else:
+                        dyn_fids: list[int] = []
+                        for key in action.effect_keys:
+                            for cond, fid in key_to_conds.get(key, ()):
+                                if is_satisfiable_when_present(cond):
+                                    dyn_fids.append(fid)
+                        eff = tuple(dyn_fids)
+                else:
+                    static_eff = cast(Mapping[str, Any], action.effects)
+                    pre_set = set(pre)
+                    matched: list[int] = []
+                    for key, eff_val in static_eff.items():
+                        for cond, fid in key_to_conds.get(key, ()):
+                            if fid not in pre_set and satisfied_by(cond, eff_val):
+                                matched.append(fid)
+                    eff = tuple(matched)
+            else:
+                pre = tuple(fact_to_id[kv] for kv in action.preconditions.items())
+                if action.has_dynamic_effects:
+                    if not action.effect_keys:
+                        if admissible:
+                            degenerate = True
+                        eff = ()
+                    else:
+                        dyn_fids = []
+                        for key in action.effect_keys:
+                            dyn_fids.extend(key_to_facts.get(key, ()))
+                        eff = tuple(dyn_fids)
+                else:
+                    static_eff = cast(Mapping[str, Any], action.effects)
+                    eff = tuple(
+                        fact_to_id[kv] for kv in static_eff.items() if kv in fact_to_id
+                    )
             if eff:
                 ops.append(_RelaxedOp(pre=pre, eff=eff, cost=cost))
 
-        num_facts = len(fact_to_id)
         pre_lists: list[list[int]] = [[] for _ in range(num_facts)]
         zero_pre: list[int] = []
         for op_idx, op in enumerate(ops):
@@ -304,6 +401,7 @@ class RelaxedTask:
             pre_of=tuple(tuple(lst) for lst in pre_lists),
             zero_pre_ops=tuple(zero_pre),
             degenerate=degenerate,
+            cond_facts=cond_facts if use_predicates else None,
         )
 
     def _dijkstra_h_max(
@@ -396,7 +494,7 @@ class RelaxedTask:
         """Admissible, consistent delete-relaxation max heuristic."""
         if self._degenerate or not self._goal_ids:
             return 0.0
-        state_facts = _state_fact_ids(state, self._fact_to_id)
+        state_facts = self._state_facts(state)
         if all(g in state_facts for g in self._goal_ids):
             return 0.0
         op_costs = [op.cost for op in self._ops]
@@ -407,7 +505,7 @@ class RelaxedTask:
         """Inadmissible additive delete-relaxation heuristic."""
         if not self._goal_ids:
             return 0.0
-        state_facts = _state_fact_ids(state, self._fact_to_id)
+        state_facts = self._state_facts(state)
         if all(g in state_facts for g in self._goal_ids):
             return 0.0
         fact_cost, _ = self._dijkstra_h_add(state_facts, record_supporters=False)
@@ -423,7 +521,7 @@ class RelaxedTask:
         """Fast-Forward relaxed-plan heuristic (Hoffmann & Nebel 2001)."""
         if not self._goal_ids:
             return 0.0
-        state_facts = _state_fact_ids(state, self._fact_to_id)
+        state_facts = self._state_facts(state)
         if all(g in state_facts for g in self._goal_ids):
             return 0.0
         fact_cost, supporter = self._dijkstra_h_add(state_facts, record_supporters=True)
@@ -447,7 +545,14 @@ class RelaxedTask:
             used_ops.add(op_idx)
             op = ops[op_idx]
             total += op.cost
-            marked.update(op.eff)
+            # Only mark effects that are not strictly earlier than ``fid`` in
+            # the relaxed graph: a later action that also satisfies a weaker
+            # earlier predicate (e.g. setting 40 satisfies Ge(10)) cannot
+            # justify an earlier action's preconditions.
+            fid_cost = fact_cost[fid]
+            for eff_fid in op.eff:
+                if fact_cost[eff_fid] >= fid_cost - _EPS:
+                    marked.add(eff_fid)
             for pre_fid in op.pre:
                 if pre_fid not in marked:
                     stack.append(pre_fid)
@@ -532,7 +637,7 @@ class RelaxedTask:
         """Admissible landmark-cut heuristic (Helmert & Domshlak 2009)."""
         if self._degenerate or not self._goal_ids:
             return 0.0
-        state_facts = _state_fact_ids(state, self._fact_to_id)
+        state_facts = self._state_facts(state)
         if all(g in state_facts for g in self._goal_ids):
             return 0.0
 
