@@ -12,7 +12,7 @@ from typing import Any, Iterable, Protocol
 
 from langgraph.errors import GraphBubbleUp
 
-from langgoap._sansio import Outcome, Steps, drive_async, drive_sync
+from langgoap._sansio import Steps, drive_async, drive_sync
 from langgoap._worker import run_in_worker
 from langgoap.actions import ActionSpec, ensure_unique_action_names
 from langgoap.graph.nodes._execution import (
@@ -31,7 +31,13 @@ from langgoap.graph.nodes._execution import (
     _still_waiting,
     _validate_history_state,
 )
-from langgoap.graph.nodes._helpers import logger
+from langgoap.graph.nodes._helpers import (
+    Hook,
+    fire_hook_async,
+    fire_hook_sync,
+    logger,
+    ok,
+)
 from langgoap.graph.state import GoapState, rehydrate_state, serialize_updates
 from langgoap.guards import (
     ActionGuard,
@@ -252,12 +258,12 @@ def act_steps(
     ``interrupt()`` is LangGraph's, the same on both paths, so it stays
     inline.
     """
-    _ok((yield _TraceStart(action, world_state)))
+    ok((yield Hook("action_start", (action, world_state))))
     state_before = dict(world_state)
 
     # GuardRails: run all registered guards before executing.
     if runner._guards:
-        guard_results = _ok((yield _RunGuards(action, world_state)))
+        guard_results = ok((yield _RunGuards(action, world_state)))
         if has_blocking_failure(guard_results):
             result = _build_guard_block(
                 action,
@@ -266,7 +272,7 @@ def act_steps(
                 world_state,
                 failure_counts=state.get("action_failure_counts", {}),
             )
-            _ok((yield _TraceComplete(result)))
+            ok((yield Hook("action_complete", (result,))))
             return result
 
     # Human-in-the-loop gate: interrupt() raises GraphInterrupt on
@@ -279,7 +285,7 @@ def act_steps(
         failure_counts=state.get("action_failure_counts", {}),
     )
     if denial is not None:
-        _ok((yield _TraceComplete(denial)))
+        ok((yield Hook("action_complete", (denial,))))
         return denial
     # The state the action runs in includes the operator's answer (#75).
     state_before = dict(world_state)
@@ -287,9 +293,9 @@ def act_steps(
     try:
         raw = None  # a wait sent back to its step after a resume: prepared
         if not _is_prepared(state, action):
-            _ok((yield _Runnable(action)))
+            ok((yield _Runnable(action)))
             raw = yield from _retry_steps(action, world_state, runner._backoff_rng)
-        returned_dict = _ok((yield _Settle(raw, action, world_state)))
+        returned_dict = ok((yield _Settle(raw, action, world_state)))
         result = _build_success(
             action,
             current_step,
@@ -303,16 +309,14 @@ def act_steps(
         raise  # the node turns it into a step that changes nothing
     except Exception as e:
         result = _build_failure(action, e, state_before, world_state)
-    _ok((yield _TraceComplete(result)))
+    ok((yield Hook("action_complete", (result,))))
     return result
 
 
 def answer_sync(runner: StepRunner, request: Any) -> Any:
     """Answer one :func:`act_steps` request on the sync path."""
-    if isinstance(request, _TraceStart):
-        return runner._tracer.on_action_start(request.action, request.world_state)
-    if isinstance(request, _TraceComplete):
-        return runner._tracer.on_action_complete(request.result)
+    if isinstance(request, Hook):
+        return fire_hook_sync(runner._tracer, request)
     if isinstance(request, _RunGuards):
         return run_guards_sync(runner._guards, request.action, request.world_state)
     if isinstance(request, _Settle):
@@ -328,12 +332,8 @@ def answer_sync(runner: StepRunner, request: Any) -> Any:
 
 async def answer_async(runner: StepRunner, request: Any) -> Any:
     """Answer one :func:`act_steps` request on the async path."""
-    if isinstance(request, _TraceStart):
-        return await runner._tracer.aon_action_start(
-            request.action, request.world_state
-        )
-    if isinstance(request, _TraceComplete):
-        return await runner._tracer.aon_action_complete(request.result)
+    if isinstance(request, Hook):
+        return await fire_hook_async(runner._tracer, request)
     if isinstance(request, _RunGuards):
         return await run_guards_async(
             runner._guards, request.action, request.world_state
@@ -356,17 +356,6 @@ async def answer_async(runner: StepRunner, request: Any) -> Any:
 
 
 @dataclass(frozen=True)
-class _TraceStart:
-    action: ActionSpec
-    world_state: dict[str, Any]
-
-
-@dataclass(frozen=True)
-class _TraceComplete:
-    result: dict[str, Any]
-
-
-@dataclass(frozen=True)
 class _RunGuards:
     action: ActionSpec
     world_state: dict[str, Any]
@@ -386,14 +375,6 @@ class _Attempt:
 
 
 @dataclass(frozen=True)
-class _Retried:
-    action: ActionSpec
-    attempt: int
-    error: Exception
-    backoff_ms: float
-
-
-@dataclass(frozen=True)
 class _Sleep:
     seconds: float
 
@@ -403,13 +384,6 @@ class _Settle:
     raw: Any
     action: ActionSpec
     world_state: dict[str, Any]
-
-
-def _ok(outcome: Outcome) -> Any:
-    """The outcome's value; its error is raised in the step function."""
-    if outcome.error is not None:
-        raise outcome.error
-    return outcome.value
 
 
 def _retry_steps(
@@ -441,8 +415,8 @@ def _retry_steps(
         ):
             raise error
         backoff_ms = qos.compute_backoff_ms(attempt, rng=backoff_rng)
-        _ok((yield _Retried(action, attempt, error, backoff_ms)))
-        _ok((yield _Sleep(backoff_ms / 1000.0)))
+        ok((yield Hook("action_retry", (action, attempt, error, backoff_ms))))
+        ok((yield _Sleep(backoff_ms / 1000.0)))
     raise AssertionError("unreachable: should_retry is False on the last attempt")
 
 
@@ -464,10 +438,8 @@ def _answer_retry_sync(request: Any, tracer: PlanningTracer) -> Any:
     if isinstance(request, _Attempt):
         execute = request.action.execute
         return execute(request.world_state) if execute is not None else None
-    if isinstance(request, _Retried):
-        return tracer.on_action_retry(
-            request.action, request.attempt, request.error, request.backoff_ms
-        )
+    if isinstance(request, Hook):
+        return fire_hook_sync(tracer, request)
     if isinstance(request, _Sleep):
         return time.sleep(request.seconds)
     if isinstance(request, _Runnable):
@@ -478,10 +450,8 @@ def _answer_retry_sync(request: Any, tracer: PlanningTracer) -> Any:
 async def _answer_retry_async(request: Any, tracer: PlanningTracer) -> Any:
     if isinstance(request, _Attempt):
         return await async_execute_action(request.action, request.world_state)
-    if isinstance(request, _Retried):
-        return await tracer.aon_action_retry(
-            request.action, request.attempt, request.error, request.backoff_ms
-        )
+    if isinstance(request, Hook):
+        return await fire_hook_async(tracer, request)
     if isinstance(request, _Sleep):
         return await asyncio.sleep(request.seconds)
     if isinstance(request, _Runnable):

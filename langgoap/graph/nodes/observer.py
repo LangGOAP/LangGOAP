@@ -9,6 +9,7 @@ After each action execution the observer decides whether to:
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -18,13 +19,21 @@ if TYPE_CHECKING:
 from langgraph.graph import END
 from langgraph.types import Command
 
+from langgoap._sansio import Steps, drive_async, drive_sync
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.graph.nodes._execution import (
     GUARD_BLOCKED_ERROR_PREFIX,
     HUMAN_APPROVAL_DENIED_ERROR_PREFIX,
 )
-from langgoap.graph.nodes._helpers import _planning_keys, logger
+from langgoap.graph.nodes._helpers import (
+    Hook,
+    _planning_keys,
+    fire_hook_async,
+    fire_hook_sync,
+    logger,
+    ok,
+)
 from langgoap.graph.state import ActionResult, GoapState, rehydrate_state
 from langgoap.history import (
     ExecutionRecord,
@@ -269,39 +278,45 @@ class GoapObserver:
         return None
 
     def __call__(self, state: GoapState) -> Command[str]:
-        state = rehydrate_state(state, self._actions)
-        cmd = self._route(state)
-        self._fire_sync_tracer(state, cmd)
-        self._maybe_record_sync(state, cmd)
-        return cmd
+        return drive_sync(self._observe_steps(state), self._answer_sync)
 
     async def acall(self, state: GoapState) -> Command[str]:
-        """Async variant \u2014 mirrors :meth:`__call__` but fires async hooks."""
+        """Async variant: the same steps, with async hooks and history."""
+        return await drive_async(self._observe_steps(state), self._answer_async)
+
+    def _observe_steps(self, state: GoapState) -> Steps[Command[str]]:
+        """Route, then report a terminal command: ``__call__`` and ``acall``
+        both run this (see :mod:`langgoap._sansio`)."""
         state = rehydrate_state(state, self._actions)
         cmd = self._route(state)
-        await self._fire_async_tracer(state, cmd)
-        await self._maybe_record_async(state, cmd)
+        if cmd.goto == END:
+            update = cmd.update or {}
+            status = update.get("status")
+            if status == "goal_achieved":
+                ok((yield Hook("goal_achieved", (state.get("world_state", {}),))))
+            elif status in {"failed", "no_plan", "error", "terminated"}:
+                reason = update.get("replan_reason") or status
+                ok((yield Hook("plan_failed", (reason, 0.0))))
+        record = self._build_record(state, cmd) if self._history is not None else None
+        if record is not None:
+            outcome = yield _Record(record)
+            if outcome.error is not None:  # history must never fail the run
+                logger.error(
+                    "Failed to record execution history", exc_info=outcome.error
+                )
         return cmd
 
-    def _fire_sync_tracer(self, state: GoapState, cmd: Command[str]) -> None:
-        update = cmd.update or {}
-        if cmd.goto == END:
-            status = update.get("status")
-            if status == "goal_achieved":
-                self._tracer.on_goal_achieved(state.get("world_state", {}))
-            elif status in {"failed", "no_plan", "error", "terminated"}:
-                reason = update.get("replan_reason") or status
-                self._tracer.on_plan_failed(reason, 0.0)
+    def _answer_sync(self, request: Any) -> Any:
+        if isinstance(request, Hook):
+            return fire_hook_sync(self._tracer, request)
+        assert isinstance(request, _Record) and self._history is not None
+        return self._history.record(request.record)
 
-    async def _fire_async_tracer(self, state: GoapState, cmd: Command[str]) -> None:
-        update = cmd.update or {}
-        if cmd.goto == END:
-            status = update.get("status")
-            if status == "goal_achieved":
-                await self._tracer.aon_goal_achieved(state.get("world_state", {}))
-            elif status in {"failed", "no_plan", "error", "terminated"}:
-                reason = update.get("replan_reason") or status
-                await self._tracer.aon_plan_failed(reason, 0.0)
+    async def _answer_async(self, request: Any) -> Any:
+        if isinstance(request, Hook):
+            return await fire_hook_async(self._tracer, request)
+        assert isinstance(request, _Record) and self._history is not None
+        return await self._history.arecord(request.record)
 
     def _build_record(
         self, state: GoapState, cmd: Command[str]
@@ -355,28 +370,6 @@ class GoapObserver:
             },
             failed_actions=tuple(h.action_name for h in failures),
         )
-
-    def _maybe_record_sync(self, state: GoapState, cmd: Command[str]) -> None:
-        if self._history is None:
-            return
-        record = self._build_record(state, cmd)
-        if record is None:
-            return
-        try:
-            self._history.record(record)
-        except Exception:  # pragma: no cover - defensive
-            logger.exception("Failed to record execution history")
-
-    async def _maybe_record_async(self, state: GoapState, cmd: Command[str]) -> None:
-        if self._history is None:
-            return
-        record = self._build_record(state, cmd)
-        if record is None:
-            return
-        try:
-            await self._history.arecord(record)
-        except Exception:  # pragma: no cover - defensive
-            logger.exception("Failed to record execution history")
 
     def _route(self, state: GoapState) -> Command[str]:
         raw_goal: GoalSpec | MultiGoal | None = state.get("goal")
@@ -575,6 +568,13 @@ class GoapObserver:
                 },
             )
         return None
+
+
+@dataclass(frozen=True)
+class _Record:
+    """Store ``record`` in the execution history."""
+
+    record: ExecutionRecord
 
 
 __all__ = ["GoapObserver"]
