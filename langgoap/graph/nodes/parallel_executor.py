@@ -25,26 +25,22 @@ from __future__ import annotations
 
 import asyncio
 import random
+from functools import partial
 from typing import Any, Iterable, Mapping, Sequence
 
 from langgraph.errors import (
     ErrorCode,
-    GraphBubbleUp,
     InvalidUpdateError,
     create_error_message,
 )
 
+from langgoap._sansio import drive_async, drive_sync
 from langgoap.actions import ActionSpec, ensure_unique_action_names
 from langgoap.graph.nodes._execution import (
     HistoryState,
     Observation,
     StillWaiting,
-    _build_failure,
-    _build_guard_block,
-    _build_success,
-    _check_human_approval,
     _compact_history,
-    _is_prepared,
     _planning_keys_for,
     _prepare_execution,
     _settle_wait,
@@ -52,10 +48,7 @@ from langgoap.graph.nodes._execution import (
     _validate_history_state,
 )
 from langgoap.graph.nodes._helpers import logger
-from langgoap.graph.nodes.executor import (
-    _execute_with_retries_async,
-    _execute_with_retries_sync,
-)
+from langgoap.graph.nodes.executor import act_steps, answer_async, answer_sync
 from langgoap.graph.state import (
     ActionResult,
     GoapState,
@@ -65,9 +58,6 @@ from langgoap.graph.state import (
 from langgoap.guards import (
     ActionGuard,
     AsyncActionGuard,
-    has_blocking_failure,
-    run_guards_async,
-    run_guards_sync,
 )
 from langgoap.planner.transitions import TransitionModel
 from langgoap.planner.types import Plan
@@ -418,64 +408,10 @@ class ParallelGoapExecutor:
         idx: int,
     ) -> dict[str, Any]:
         """Run one wave member against its own copy of the wave-start state."""
-        ws_snapshot = dict(world_state)
-        self._tracer.on_action_start(action, ws_snapshot)
-        state_before = dict(ws_snapshot)
-
-        if self._guards:
-            guard_results = run_guards_sync(self._guards, action, ws_snapshot)
-            if has_blocking_failure(guard_results):
-                result = _build_guard_block(
-                    action,
-                    guard_results,
-                    state_before,
-                    ws_snapshot,
-                    failure_counts=state.get("action_failure_counts", {}),
-                )
-                self._tracer.on_action_complete(result)
-                return result
-
-        denial = _check_human_approval(
-            action,
-            ws_snapshot,
-            state_before,
-            failure_counts=state.get("action_failure_counts", {}),
+        return drive_sync(
+            act_steps(self, state, dict(world_state), idx, action),
+            partial(answer_sync, self),
         )
-        if denial is not None:
-            self._tracer.on_action_complete(denial)
-            return denial
-        state_before = dict(ws_snapshot)  # includes the operator's answer (#75)
-
-        try:
-            raw = (
-                None  # a prepared wait, back at its step after a resume
-                if _is_prepared(state, action)
-                else _execute_with_retries_sync(
-                    action,
-                    ws_snapshot,
-                    tracer=self._tracer,
-                    rng=self._backoff_rng,
-                )
-            )
-            returned_dict = self._observation.settle_sync(
-                raw,
-                action,
-                ws_snapshot,
-                transition_model=self._transition_model,
-                rng=self._rng,
-            )
-            result = _build_success(
-                action, idx, state_before, ws_snapshot, check_effects=returned_dict
-            )
-        except GraphBubbleUp:  # interrupt() inside an action: let LangGraph pause
-            raise
-        except StillWaiting:
-            raise  # handled by _run_wave_sync
-        except Exception as exc:
-            result = _build_failure(action, exc, state_before, ws_snapshot)
-
-        self._tracer.on_action_complete(result)
-        return result
 
     def _finish_wave(
         self,
@@ -575,71 +511,15 @@ class ParallelGoapExecutor:
         action: ActionSpec,
         idx: int,
     ) -> dict[str, Any]:
-        """Async sibling of :meth:`_run_member_sync`."""
-        # Each parallel action gets a snapshot of the world-state as it
-        # was at the start of this wave (independent actions don't see
-        # each other's in-progress effects).
-        ws_snapshot = dict(world_state)
+        """Async :meth:`_run_member_sync`.
 
-        await self._tracer.aon_action_start(action, ws_snapshot)
-        state_before = dict(ws_snapshot)
-
-        if self._guards:
-            guard_results = await run_guards_async(self._guards, action, ws_snapshot)
-            if has_blocking_failure(guard_results):
-                result = _build_guard_block(
-                    action,
-                    guard_results,
-                    state_before,
-                    ws_snapshot,
-                    failure_counts=state.get("action_failure_counts", {}),
-                )
-                await self._tracer.aon_action_complete(result)
-                return result
-
-        denial = _check_human_approval(
-            action,
-            ws_snapshot,
-            state_before,
-            failure_counts=state.get("action_failure_counts", {}),
+        Each member gets a copy of the wave-start state: independent
+        actions do not see each other's in-progress effects.
+        """
+        return await drive_async(
+            act_steps(self, state, dict(world_state), idx, action),
+            partial(answer_async, self),
         )
-        if denial is not None:
-            await self._tracer.aon_action_complete(denial)
-            return denial
-        state_before = dict(ws_snapshot)  # includes the operator's answer (#75)
-
-        try:
-            raw = (
-                None
-                if _is_prepared(state, action)
-                else await _execute_with_retries_async(
-                    action,
-                    ws_snapshot,
-                    tracer=self._tracer,
-                    rng=self._backoff_rng,
-                )
-            )
-            returned_dict = await self._observation.settle_async(
-                raw,
-                action,
-                ws_snapshot,
-                transition_model=self._transition_model,
-                rng=self._rng,
-            )
-            result = _build_success(
-                action, idx, state_before, ws_snapshot, check_effects=returned_dict
-            )
-        except (
-            GraphBubbleUp
-        ):  # interrupt() inside an action: let LangGraph pause the graph
-            raise
-        except StillWaiting:
-            raise  # handled by _run_wave_async
-        except Exception as exc:
-            result = _build_failure(action, exc, state_before, ws_snapshot)
-
-        await self._tracer.aon_action_complete(result)
-        return result
 
 
 __all__ = ["ParallelGoapExecutor", "_find_parallel_group"]
