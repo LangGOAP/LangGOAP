@@ -1,0 +1,576 @@
+"""Delete-relaxation heuristics for the GOAP A* planner (#156).
+
+Provides four classical planning heuristics operating over LangGOAP's
+``(key, value)`` state model:
+
+* :func:`h_max` — admissible and consistent delete-relaxation max heuristic
+  (Bonet & Geffner 2001).
+* :func:`lm_cut` — admissible landmark-cut heuristic (Helmert & Domshlak 2009),
+  which dominates ``h_max`` and solves independent precondition chains in linear
+  expansions while preserving optimal A* guarantees.
+* :func:`h_add` — inadmissible additive delete-relaxation heuristic.
+* :func:`h_ff` — inadmissible Fast-Forward relaxed-plan heuristic
+  (Hoffmann & Nebel 2001), which extracts a relaxed plan to avoid double-counting
+  shared subplans; ideal for weighted and anytime search phases.
+
+All four compile the action catalog once into an integer-indexed
+:class:`RelaxedTask` per planning call so per-state evaluations run in
+tight loops without dict allocations.
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal, cast
+
+from langgoap.actions import ActionSpec
+from langgoap.goals import GoalSpec
+from langgoap.planner.costs import CostMemo
+from langgoap.state import PlanningState
+
+HeuristicName = Literal["auto", "goal_count", "h_max", "h_add", "h_ff", "lm_cut"]
+
+VALID_HEURISTICS: frozenset[str] = frozenset(
+    {"auto", "goal_count", "h_max", "h_add", "h_ff", "lm_cut"}
+)
+
+_INF = math.inf
+_EPS = 1e-12
+
+
+@dataclass(frozen=True, slots=True)
+class _RelaxedOp:
+    """Integer-indexed delete-relaxed operator."""
+
+    pre: tuple[int, ...]
+    eff: tuple[int, ...]
+    cost: float
+
+
+def _resolve_op_cost(
+    action: ActionSpec,
+    *,
+    written_keys: frozenset[str],
+    start: PlanningState | None,
+    start_dict: dict[str, Any] | None,
+    memo: CostMemo | None,
+    admissible: bool,
+) -> tuple[float, bool]:
+    """Return ``(non_negative_cost, saw_negative)`` for *action* in relaxation."""
+    raw: Any = action.cost
+    if callable(raw):
+        if (
+            start is not None
+            and memo is not None
+            and action.cost_keys is not None
+            and not (action.cost_keys & written_keys)
+        ):
+            val = float(memo.cost(action, start, start_dict))
+            if val < 0.0:
+                return 0.0, True
+            return val, False
+        # State-dependent or undeclared callable cost: 0.0 is the only sound
+        # lower bound for admissible search; 1.0 gives step-count guidance for
+        # inadmissible search without calling the cost function mid-relaxation.
+        return (0.0 if admissible else 1.0), False
+    val = float(raw)
+    if val < 0.0:
+        return 0.0, True
+    return val, False
+
+
+def _collect_facts(
+    goal_conditions: Mapping[str, Any], actions: list[ActionSpec]
+) -> tuple[dict[tuple[str, Any], int], dict[str, list[int]]]:
+    """Index every relevant ``(key, value)`` atom appearing in the task."""
+    fact_to_id: dict[tuple[str, Any], int] = {}
+    key_to_facts: dict[str, list[int]] = {}
+
+    def _intern(kv: tuple[str, Any]) -> None:
+        if kv not in fact_to_id:
+            fid = len(fact_to_id)
+            fact_to_id[kv] = fid
+            key_to_facts.setdefault(kv[0], []).append(fid)
+
+    for kv in goal_conditions.items():
+        _intern(kv)
+    for action in actions:
+        for kv in action.preconditions.items():
+            _intern(kv)
+        if not action.has_dynamic_effects:
+            for kv in cast(Mapping[str, Any], action.effects).items():
+                _intern(kv)
+    return fact_to_id, key_to_facts
+
+
+def _state_fact_ids(
+    state: PlanningState, fact_to_id: Mapping[tuple[str, Any], int]
+) -> set[int]:
+    """Fact IDs that hold in *state*."""
+    out: set[int] = set()
+    for kv in state.conditions:
+        fid = fact_to_id.get(kv)
+        if fid is not None:
+            out.add(fid)
+    return out
+
+
+class RelaxedTask:
+    """Compiled delete-relaxed planning task for fast repeated heuristic calls."""
+
+    __slots__ = (
+        "_fact_to_id",
+        "_num_facts",
+        "_goal_ids",
+        "_ops",
+        "_pre_of",
+        "_zero_pre_ops",
+        "_degenerate",
+    )
+
+    def __init__(
+        self,
+        fact_to_id: dict[tuple[str, Any], int],
+        goal_ids: tuple[int, ...],
+        ops: tuple[_RelaxedOp, ...],
+        pre_of: tuple[tuple[int, ...], ...],
+        zero_pre_ops: tuple[int, ...],
+        *,
+        degenerate: bool = False,
+    ) -> None:
+        self._fact_to_id = fact_to_id
+        self._num_facts = len(fact_to_id)
+        self._goal_ids = goal_ids
+        self._ops = ops
+        self._pre_of = pre_of
+        self._zero_pre_ops = zero_pre_ops
+        self._degenerate = degenerate
+
+    @classmethod
+    def compile(
+        cls,
+        goal_conditions: Mapping[str, Any],
+        actions: list[ActionSpec],
+        *,
+        start: PlanningState | None = None,
+        memo: CostMemo | None = None,
+        admissible: bool = True,
+    ) -> RelaxedTask:
+        """Compile *goal_conditions* and *actions* into a :class:`RelaxedTask`."""
+        fact_to_id, key_to_facts = _collect_facts(goal_conditions, actions)
+        goal_ids = tuple(fact_to_id[kv] for kv in goal_conditions.items())
+
+        has_callable_cost = any(callable(a.cost) for a in actions)
+        written_keys: frozenset[str] = (
+            frozenset().union(*(a.effect_key_set() for a in actions))
+            if has_callable_cost
+            else frozenset()
+        )
+        start_dict = (
+            start.as_context() if (has_callable_cost and start is not None) else None
+        )
+
+        ops: list[_RelaxedOp] = []
+        degenerate = False
+        for action in actions:
+            cost, saw_negative = _resolve_op_cost(
+                action,
+                written_keys=written_keys,
+                start=start,
+                start_dict=start_dict,
+                memo=memo,
+                admissible=admissible,
+            )
+            if saw_negative and admissible:
+                degenerate = True
+            pre = tuple(fact_to_id[kv] for kv in action.preconditions.items())
+            if action.has_dynamic_effects:
+                if not action.effect_keys:
+                    if admissible:
+                        degenerate = True
+                    eff: tuple[int, ...] = ()
+                else:
+                    dyn_fids: list[int] = []
+                    for key in action.effect_keys:
+                        dyn_fids.extend(key_to_facts.get(key, ()))
+                    eff = tuple(dyn_fids)
+            else:
+                static_eff = cast(Mapping[str, Any], action.effects)
+                eff = tuple(
+                    fact_to_id[kv] for kv in static_eff.items() if kv in fact_to_id
+                )
+            if eff:
+                ops.append(_RelaxedOp(pre=pre, eff=eff, cost=cost))
+
+        num_facts = len(fact_to_id)
+        pre_lists: list[list[int]] = [[] for _ in range(num_facts)]
+        zero_pre: list[int] = []
+        for op_idx, op in enumerate(ops):
+            if not op.pre:
+                zero_pre.append(op_idx)
+            else:
+                for fid in op.pre:
+                    pre_lists[fid].append(op_idx)
+
+        return cls(
+            fact_to_id=fact_to_id,
+            goal_ids=goal_ids,
+            ops=tuple(ops),
+            pre_of=tuple(tuple(lst) for lst in pre_lists),
+            zero_pre_ops=tuple(zero_pre),
+            degenerate=degenerate,
+        )
+
+    def _dijkstra_h_max(
+        self,
+        state_facts: set[int],
+        op_costs: list[float],
+    ) -> list[float]:
+        """Compute per-fact ``h_max`` values using Dijkstra propagation."""
+        num_facts = self._num_facts
+        fact_cost = [_INF] * num_facts
+        heap: list[tuple[float, int]] = []
+        for fid in state_facts:
+            fact_cost[fid] = 0.0
+            heapq.heappush(heap, (0.0, fid))
+
+        ops = self._ops
+        unsat = [len(op.pre) for op in ops]
+
+        for op_idx in self._zero_pre_ops:
+            c = op_costs[op_idx]
+            for eff_fid in ops[op_idx].eff:
+                if c < fact_cost[eff_fid]:
+                    fact_cost[eff_fid] = c
+                    heapq.heappush(heap, (c, eff_fid))
+
+        pre_of = self._pre_of
+        while heap:
+            d, fid = heapq.heappop(heap)
+            if d > fact_cost[fid]:
+                continue
+            for op_idx in pre_of[fid]:
+                rem = unsat[op_idx] - 1
+                unsat[op_idx] = rem
+                if rem == 0:
+                    new_c = d + op_costs[op_idx]
+                    for eff_fid in ops[op_idx].eff:
+                        if new_c < fact_cost[eff_fid]:
+                            fact_cost[eff_fid] = new_c
+                            heapq.heappush(heap, (new_c, eff_fid))
+        return fact_cost
+
+    def _dijkstra_h_add(
+        self,
+        state_facts: set[int],
+        *,
+        record_supporters: bool = False,
+    ) -> tuple[list[float], list[int]]:
+        """Compute per-fact ``h_add`` values and optional best supporters."""
+        num_facts = self._num_facts
+        fact_cost = [_INF] * num_facts
+        supporter = [-1] * num_facts if record_supporters else []
+        heap: list[tuple[float, int]] = []
+        for fid in state_facts:
+            fact_cost[fid] = 0.0
+            heapq.heappush(heap, (0.0, fid))
+
+        ops = self._ops
+        unsat = [len(op.pre) for op in ops]
+        pre_sum = [0.0] * len(ops)
+
+        for op_idx in self._zero_pre_ops:
+            c = ops[op_idx].cost
+            for eff_fid in ops[op_idx].eff:
+                if c < fact_cost[eff_fid]:
+                    fact_cost[eff_fid] = c
+                    if record_supporters:
+                        supporter[eff_fid] = op_idx
+                    heapq.heappush(heap, (c, eff_fid))
+
+        pre_of = self._pre_of
+        while heap:
+            d, fid = heapq.heappop(heap)
+            if d > fact_cost[fid]:
+                continue
+            for op_idx in pre_of[fid]:
+                pre_sum[op_idx] += d
+                rem = unsat[op_idx] - 1
+                unsat[op_idx] = rem
+                if rem == 0:
+                    new_c = pre_sum[op_idx] + ops[op_idx].cost
+                    for eff_fid in ops[op_idx].eff:
+                        if new_c < fact_cost[eff_fid]:
+                            fact_cost[eff_fid] = new_c
+                            if record_supporters:
+                                supporter[eff_fid] = op_idx
+                            heapq.heappush(heap, (new_c, eff_fid))
+        return fact_cost, supporter
+
+    def h_max(self, state: PlanningState) -> float:
+        """Admissible, consistent delete-relaxation max heuristic."""
+        if self._degenerate or not self._goal_ids:
+            return 0.0
+        state_facts = _state_fact_ids(state, self._fact_to_id)
+        if all(g in state_facts for g in self._goal_ids):
+            return 0.0
+        op_costs = [op.cost for op in self._ops]
+        fact_cost = self._dijkstra_h_max(state_facts, op_costs)
+        return max(fact_cost[g] for g in self._goal_ids)
+
+    def h_add(self, state: PlanningState) -> float:
+        """Inadmissible additive delete-relaxation heuristic."""
+        if not self._goal_ids:
+            return 0.0
+        state_facts = _state_fact_ids(state, self._fact_to_id)
+        if all(g in state_facts for g in self._goal_ids):
+            return 0.0
+        fact_cost, _ = self._dijkstra_h_add(state_facts, record_supporters=False)
+        total = 0.0
+        for g in self._goal_ids:
+            c = fact_cost[g]
+            if math.isinf(c):
+                return _INF
+            total += c
+        return total
+
+    def h_ff(self, state: PlanningState) -> float:
+        """Fast-Forward relaxed-plan heuristic (Hoffmann & Nebel 2001)."""
+        if not self._goal_ids:
+            return 0.0
+        state_facts = _state_fact_ids(state, self._fact_to_id)
+        if all(g in state_facts for g in self._goal_ids):
+            return 0.0
+        fact_cost, supporter = self._dijkstra_h_add(state_facts, record_supporters=True)
+        for g in self._goal_ids:
+            if math.isinf(fact_cost[g]):
+                return _INF
+
+        marked: set[int] = set(state_facts)
+        used_ops: set[int] = set()
+        stack: list[int] = [g for g in self._goal_ids if g not in marked]
+        ops = self._ops
+        total = 0.0
+        while stack:
+            fid = stack.pop()
+            if fid in marked:
+                continue
+            marked.add(fid)
+            op_idx = supporter[fid]
+            if op_idx < 0 or op_idx in used_ops:
+                continue
+            used_ops.add(op_idx)
+            op = ops[op_idx]
+            total += op.cost
+            marked.update(op.eff)
+            for pre_fid in op.pre:
+                if pre_fid not in marked:
+                    stack.append(pre_fid)
+        return total
+
+    def _lm_cut_iteration(
+        self,
+        state_facts: set[int],
+        op_costs: list[float],
+        fact_cost: list[float],
+    ) -> tuple[set[int], float]:
+        """Run one LM-cut justification-graph pass; return ``(cut_ops, min_cost)``."""
+        num_facts = self._num_facts
+        start_node = num_facts
+        goal_node = num_facts + 1
+        ops = self._ops
+
+        # Precondition choice function (pcf): for every reachable operator pick
+        # the precondition maximising h_max; zero-pre ops attach to start_node.
+        fwd: list[list[tuple[int, int]]] = [[] for _ in range(num_facts + 2)]
+        zero_rev: list[list[int]] = [[] for _ in range(num_facts + 2)]
+
+        for op_idx, op in enumerate(ops):
+            if not op.pre:
+                sup = start_node
+            else:
+                sup = op.pre[0]
+                best_d = fact_cost[sup]
+                if math.isinf(best_d):
+                    continue
+                reachable = True
+                for fid in op.pre[1:]:
+                    d = fact_cost[fid]
+                    if math.isinf(d):
+                        reachable = False
+                        break
+                    if d > best_d:
+                        best_d = d
+                        sup = fid
+                if not reachable:
+                    continue
+            is_zero = op_costs[op_idx] <= _EPS
+            for eff_fid in op.eff:
+                fwd[sup].append((eff_fid, op_idx))
+                if is_zero:
+                    zero_rev[eff_fid].append(sup)
+
+        # Virtual zero-cost GOAL_OP: max-cost goal fact -> goal_node.
+        goal_sup = max(self._goal_ids, key=lambda g: fact_cost[g])
+        zero_rev[goal_node].append(goal_sup)
+
+        # Backward search from goal_node over zero-cost justification edges -> N_goal.
+        goal_zone: set[int] = {goal_node}
+        bstack = [goal_node]
+        while bstack:
+            node = bstack.pop()
+            for pred in zero_rev[node]:
+                if pred not in goal_zone:
+                    goal_zone.add(pred)
+                    bstack.append(pred)
+
+        # Forward search from state_facts U {start_node} avoiding goal_zone -> cut L.
+        before_zone: set[int] = set(state_facts)
+        before_zone.add(start_node)
+        fstack = list(before_zone)
+        cut: set[int] = set()
+        while fstack:
+            node = fstack.pop()
+            for nxt, op_idx in fwd[node]:
+                if nxt in goal_zone:
+                    cut.add(op_idx)
+                elif nxt not in before_zone:
+                    before_zone.add(nxt)
+                    fstack.append(nxt)
+
+        if not cut:
+            return cut, 0.0
+        min_cut = min(op_costs[op_idx] for op_idx in cut)
+        return cut, min_cut
+
+    def lm_cut(self, state: PlanningState) -> float:
+        """Admissible landmark-cut heuristic (Helmert & Domshlak 2009)."""
+        if self._degenerate or not self._goal_ids:
+            return 0.0
+        state_facts = _state_fact_ids(state, self._fact_to_id)
+        if all(g in state_facts for g in self._goal_ids):
+            return 0.0
+
+        op_costs = [op.cost for op in self._ops]
+        total = 0.0
+        max_iters = len(op_costs) + 1
+        for _ in range(max_iters):
+            fact_cost = self._dijkstra_h_max(state_facts, op_costs)
+            goal_h = max(fact_cost[g] for g in self._goal_ids)
+            if math.isinf(goal_h):
+                return _INF
+            if goal_h <= _EPS:
+                break
+            cut, min_cut = self._lm_cut_iteration(state_facts, op_costs, fact_cost)
+            if min_cut <= _EPS:
+                break
+            total += min_cut
+            for op_idx in cut:
+                rem = op_costs[op_idx] - min_cut
+                op_costs[op_idx] = 0.0 if rem <= _EPS else rem
+        return total
+
+
+def _coerce_start_and_goal(
+    start: PlanningState | dict[str, Any],
+    goal: GoalSpec | Mapping[str, Any],
+) -> tuple[PlanningState, Mapping[str, Any]]:
+    st = PlanningState.from_dict(start) if isinstance(start, dict) else start
+    conds = goal.conditions if isinstance(goal, GoalSpec) else goal
+    return st, conds
+
+
+def h_max(
+    start: PlanningState | dict[str, Any],
+    goal: GoalSpec | Mapping[str, Any],
+    actions: list[ActionSpec],
+) -> float:
+    """Evaluate the admissible ``h_max`` heuristic at *start*."""
+    st, conds = _coerce_start_and_goal(start, goal)
+    return RelaxedTask.compile(conds, actions, start=st, admissible=True).h_max(st)
+
+
+def lm_cut(
+    start: PlanningState | dict[str, Any],
+    goal: GoalSpec | Mapping[str, Any],
+    actions: list[ActionSpec],
+) -> float:
+    """Evaluate the admissible ``LM-cut`` heuristic at *start*."""
+    st, conds = _coerce_start_and_goal(start, goal)
+    return RelaxedTask.compile(conds, actions, start=st, admissible=True).lm_cut(st)
+
+
+def h_add(
+    start: PlanningState | dict[str, Any],
+    goal: GoalSpec | Mapping[str, Any],
+    actions: list[ActionSpec],
+) -> float:
+    """Evaluate the inadmissible additive ``h_add`` heuristic at *start*."""
+    st, conds = _coerce_start_and_goal(start, goal)
+    return RelaxedTask.compile(conds, actions, start=st, admissible=False).h_add(st)
+
+
+def h_ff(
+    start: PlanningState | dict[str, Any],
+    goal: GoalSpec | Mapping[str, Any],
+    actions: list[ActionSpec],
+) -> float:
+    """Evaluate the inadmissible Fast-Forward ``h_FF`` heuristic at *start*."""
+    st, conds = _coerce_start_and_goal(start, goal)
+    return RelaxedTask.compile(conds, actions, start=st, admissible=False).h_ff(st)
+
+
+def build_heuristic(
+    name: HeuristicName,
+    goal_conditions: Mapping[str, Any],
+    actions: list[ActionSpec],
+    *,
+    start: PlanningState,
+    memo: CostMemo,
+    weight: float = 1.0,
+    goal_count_fn: Callable[[], Callable[[PlanningState], float]],
+) -> Callable[[PlanningState], float]:
+    """Build a per-search heuristic function ``(PlanningState) -> float``.
+
+    ``"auto"`` selects :meth:`RelaxedTask.lm_cut` for optimal search
+    (``weight <= 1.0``) and :meth:`RelaxedTask.h_ff` for weighted / anytime
+    phases (``weight > 1.0``).
+    """
+    if name not in VALID_HEURISTICS:
+        raise ValueError(
+            f"Unknown heuristic {name!r}; expected one of {sorted(VALID_HEURISTICS)}"
+        )
+    resolved = ("lm_cut" if weight <= 1.0 else "h_ff") if name == "auto" else name
+    if resolved == "goal_count":
+        return goal_count_fn()
+
+    admissible = resolved in ("h_max", "lm_cut")
+    task = RelaxedTask.compile(
+        goal_conditions,
+        actions,
+        start=start,
+        memo=memo,
+        admissible=admissible,
+    )
+    if resolved == "h_max":
+        return task.h_max
+    if resolved == "lm_cut":
+        return task.lm_cut
+    if resolved == "h_add":
+        return task.h_add
+    return task.h_ff
+
+
+__all__ = [
+    "HeuristicName",
+    "RelaxedTask",
+    "VALID_HEURISTICS",
+    "build_heuristic",
+    "h_add",
+    "h_ff",
+    "h_max",
+    "lm_cut",
+]

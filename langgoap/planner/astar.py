@@ -17,13 +17,19 @@ import heapq
 import logging
 import math
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.costs import CostMemo
+from langgoap.planner.heuristics import (
+    VALID_HEURISTICS,
+    HeuristicName,
+    build_heuristic,
+)
+from langgoap.planner.por import StubbornSetPruner
 from langgoap.planner.types import Plan, PlanMetadata
 from langgoap.score import SimpleScore
 from langgoap.state import PlanningState
@@ -50,19 +56,23 @@ class _SearchNode:
 
     f_score: float
     g_score: float
-    # Tie-breaker: lower counter = earlier insertion (FIFO among equal f).
-    # Also doubles as the stable ``node_id`` reported via search tracer
-    # hooks so observability consumers can reconstruct parent/child
+    # Tie-breaker: prefer smaller h (deeper / closer to goal) on equal f,
+    # then lower counter (FIFO among equal f and h).
+    # ``counter`` also doubles as the stable ``node_id`` reported via search
+    # tracer hooks so observability consumers can reconstruct parent/child
     # edges without coupling to the heap internals.
     counter: int = field(compare=False)
     state: PlanningState = field(compare=False)
     actions: tuple[ActionSpec, ...] = field(compare=False, default=())
     trace_parent_id: int | None = field(compare=False, default=None)
     trace_action_name: str | None = field(compare=False, default=None)
+    h_score: float = field(compare=False, default=0.0)
 
     def __lt__(self, other: _SearchNode) -> bool:
-        if self.f_score != other.f_score:
+        if abs(self.f_score - other.f_score) > 1e-12:
             return self.f_score < other.f_score
+        if abs(self.h_score - other.h_score) > 1e-12:
+            return self.h_score < other.h_score
         return self.counter < other.counter
 
 
@@ -363,6 +373,8 @@ def _search(
     attempt: int = 1,
     weight: float = 1.0,
     memo: CostMemo | None = None,
+    heuristic: HeuristicName = "auto",
+    partial_order_reduction: bool = True,
 ) -> tuple[Plan | None, int]:
     """Core A* search loop.
 
@@ -432,12 +444,51 @@ def _search(
     # across calls.
     counter = [0]
 
-    per_action, min_cost = _heuristic_scale(
-        goal_conditions, sorted_actions, start=start, memo=memo
+    def _make_goal_count() -> Callable[[PlanningState], float]:
+        per_action, min_cost = _heuristic_scale(
+            goal_conditions, sorted_actions, start=start, memo=memo
+        )
+        return lambda st: _heuristic(
+            st, goal_conditions, per_action=per_action, min_cost=min_cost
+        )
+
+    if heuristic == "goal_count":
+        heuristic_fn = _make_goal_count()
+    else:
+        heuristic_fn = build_heuristic(
+            heuristic,
+            goal_conditions,
+            sorted_actions,
+            start=start,
+            memo=memo,
+            weight=weight,
+            goal_count_fn=_make_goal_count,
+        )
+
+    h0 = heuristic_fn(start)
+    if math.isinf(h0):
+        if on_dead_end is not None:
+            on_dead_end(
+                "not_reachable",
+                {
+                    "goal_conditions": dict(goal_conditions),
+                    "attempt": attempt,
+                },
+            )
+        return None, 0
+
+    pruner = (
+        StubbornSetPruner.build(goal_conditions, sorted_actions)
+        if partial_order_reduction
+        else None
     )
-    h0 = _heuristic(start, goal_conditions, per_action=per_action, min_cost=min_cost)
+
     root = _SearchNode(
-        f_score=weight * h0, g_score=0.0, counter=counter[0], state=start
+        f_score=weight * h0,
+        g_score=0.0,
+        counter=counter[0],
+        state=start,
+        h_score=h0,
     )
     open_list: list[_SearchNode] = [root]
     # Map from state → best g_score seen
@@ -466,9 +517,9 @@ def _search(
             )
 
         if current.state.satisfies(goal_conditions):
-            # With ``weight == 1`` and an admissible, consistent heuristic the
-            # first goal popped is optimal; with ``weight > 1`` it is a
-            # complete plan whose cost is at most ``weight`` times optimal.
+            # With ``weight == 1`` and an admissible heuristic the first goal
+            # popped is optimal; with ``weight > 1`` it is a complete plan
+            # found faster for weighted / anytime search.
             built = _build_plan_from_node(
                 current, start, goal_conditions, nodes_explored, t0, memo
             )
@@ -481,13 +532,12 @@ def _search(
         _expand_neighbors(
             current,
             sorted_actions,
-            goal_conditions,
             best_g,
             open_list,
             counter,
+            heuristic_fn=heuristic_fn,
+            pruner=pruner,
             has_single_use_actions=has_single_use_actions,
-            per_action=per_action,
-            min_cost=min_cost,
             weight=weight,
             memo=memo,
         )
@@ -558,14 +608,13 @@ def _build_plan_from_node(
 def _expand_neighbors(
     current: _SearchNode,
     sorted_actions: list[ActionSpec],
-    goal_conditions: Mapping[str, Any],
     best_g: dict[PlanningState, float],
     open_list: list[_SearchNode],
     counter: list[int],
     *,
+    heuristic_fn: Callable[[PlanningState], float],
+    pruner: StubbornSetPruner | None = None,
     has_single_use_actions: bool = False,
-    per_action: int = 1,
-    min_cost: float = 1.0,
     weight: float = 1.0,
     memo: CostMemo | None = None,
 ) -> None:
@@ -586,11 +635,16 @@ def _expand_neighbors(
         if has_single_use_actions
         else frozenset()
     )
-    for action in sorted_actions:
-        if not action.can_rerun and action.name in used_names:
-            continue
-        if not current.state.satisfies(action.preconditions):
-            continue
+    applicable = [
+        action
+        for action in sorted_actions
+        if (action.can_rerun or action.name not in used_names)
+        and current.state.satisfies(action.preconditions)
+    ]
+    if pruner is not None and len(applicable) > 1:
+        applicable = pruner.prune(current.state, applicable, used_names=used_names)
+
+    for action in applicable:
         effects = action.get_effects(current_dict)
         if current.state.satisfies(effects):
             continue  # no-op transition: every effect already holds, nothing to copy
@@ -608,10 +662,10 @@ def _expand_neighbors(
         tentative_g = current.g_score + cost
         if tentative_g >= best_g.get(new_state, float("inf")):
             continue
+        h = heuristic_fn(new_state)
+        if math.isinf(h):
+            continue  # dead-end state proven unreachable under delete relaxation
         best_g[new_state] = tentative_g
-        h = _heuristic(
-            new_state, goal_conditions, per_action=per_action, min_cost=min_cost
-        )
         counter[0] += 1
         heapq.heappush(
             open_list,
@@ -623,6 +677,7 @@ def _expand_neighbors(
                 actions=current.actions + (action,),
                 trace_parent_id=current.counter,
                 trace_action_name=action.name,
+                h_score=h,
             ),
         )
 
@@ -647,15 +702,18 @@ def _run_search(
     record_expansions: bool,
     attempt: int,
     memo: CostMemo | None = None,
+    heuristic: HeuristicName = "auto",
+    partial_order_reduction: bool = True,
+    weight: float = 1.0,
 ) -> tuple[Plan | None, int]:
-    """One logical search: plain A* without a deadline, anytime A* with one.
+    """One logical search: plain/weighted A* without a deadline, anytime A* with one.
 
     The anytime loop runs weighted A* over :data:`ANYTIME_WEIGHTS`.  Each
     iteration is complete, so the first one that finishes yields a usable
     plan; later, tighter iterations can only improve it and the ``1.0``
-    iteration is optimal.  When the deadline fires the best complete plan
-    found so far is returned (``None`` only if not even the loosest
-    iteration finished), with ``nodes_explored`` summed over iterations.
+    iteration is optimal.  Under ``heuristic="auto"``, weighted iterations
+    (``weight > 1``) use ``h_ff`` for fast guidance while the final ``1.0``
+    iteration uses admissible ``lm_cut`` to prove optimality.
     """
     if deadline is None:
         return _search(
@@ -667,11 +725,14 @@ def _run_search(
             tracer=tracer,
             record_expansions=record_expansions,
             attempt=attempt,
+            weight=weight,
             memo=memo,
+            heuristic=heuristic,
+            partial_order_reduction=partial_order_reduction,
         )
     best: Plan | None = None
     total = 0
-    for weight in ANYTIME_WEIGHTS:
+    for w in ANYTIME_WEIGHTS:
         if _clock() >= deadline:
             break
         result, n = _search(
@@ -683,8 +744,10 @@ def _run_search(
             tracer=tracer,
             record_expansions=record_expansions,
             attempt=attempt,
-            weight=weight,
+            weight=w,
             memo=memo,
+            heuristic=heuristic,
+            partial_order_reduction=partial_order_reduction,
         )
         total += n
         if result is None:
@@ -707,8 +770,11 @@ def plan(
     tracer: Any = None,
     record_expansions: bool = False,
     blacklist_fallback: bool | None = None,
+    heuristic: HeuristicName = "auto",
+    partial_order_reduction: bool = True,
+    weight: float = 1.0,
 ) -> Plan | None:
-    """Find an optimal action sequence from start to goal using A*.
+    """Find an optimal (or weighted/anytime) action sequence from start to goal using A*.
 
     Args:
         start: Current world state.  Accepts a plain ``dict`` for
@@ -726,20 +792,34 @@ def plan(
         time_budget_ms: Optional wall-clock budget in milliseconds.
             When set, the search is *anytime*: weighted A* runs with the
             tightening schedule :data:`ANYTIME_WEIGHTS`, so a complete
-            (bounded-suboptimal) plan is available early and is improved
-            while the budget lasts; the final iteration is optimal A*.
-            On expiry the best complete plan found so far is returned, or
-            ``None`` when not even the loosest iteration finished.
-            ``None`` (the default) means no limit — plain optimal A*.
+            plan is available early and is improved while the budget lasts;
+            the final iteration is optimal A*.
+            ``None`` (the default) means no limit — plain A* at *weight*.
         tracer: Optional :class:`~langgoap.tracing.PlanningTracer` that
             receives per-expansion, dead-end, and completion events when
             ``record_expansions`` is also ``True``.
         record_expansions: Opt-in gate for the search-tree firehose.
             Off by default so production planning stays zero-overhead.
+        heuristic: Heuristic to guide search: ``"auto"`` (default — admissible
+            ``lm_cut`` for optimal ``weight <= 1`` and ``h_ff`` for weighted /
+            anytime phases), ``"lm_cut"``, ``"h_max"``, ``"h_ff"``,
+            ``"h_add"``, or ``"goal_count"`` (#156).
+        partial_order_reduction: Enable Strong Stubborn Set pruning of
+            commuting actions (default ``True``).  Sound and optimal-preserving;
+            automatically bypassed for dynamic effects or undeclared callable
+            costs (#156).
+        weight: Heuristic inflation factor ``f = g + weight * h`` when
+            ``time_budget_ms`` is ``None`` (default ``1.0`` = optimal).
 
     Returns:
         A Plan if a path exists, None if the goal is unreachable.
     """
+    if heuristic not in VALID_HEURISTICS:
+        raise ValueError(
+            f"Unknown heuristic {heuristic!r}; expected one of {sorted(VALID_HEURISTICS)}"
+        )
+    if weight < 1.0:
+        raise ValueError(f"weight must be >= 1.0, got {weight!r}")
     if isinstance(start, dict):
         start = PlanningState.from_dict(start)
     t0 = _clock()
@@ -792,6 +872,9 @@ def plan(
             record_expansions=record_expansions,
             attempt=1,
             memo=memo,
+            heuristic=heuristic,
+            partial_order_reduction=partial_order_reduction,
+            weight=weight,
         )
         if result is not None or not blacklist_fallback:
             _emit_complete(result is not None, n1)
@@ -809,6 +892,9 @@ def plan(
             record_expansions=record_expansions,
             attempt=2,
             memo=memo,
+            heuristic=heuristic,
+            partial_order_reduction=partial_order_reduction,
+            weight=weight,
         )
         _emit_complete(result is not None, n1 + n2)
         # Report the whole planning effort, not just the second search
@@ -825,6 +911,9 @@ def plan(
         record_expansions=record_expansions,
         attempt=1,
         memo=memo,
+        heuristic=heuristic,
+        partial_order_reduction=partial_order_reduction,
+        weight=weight,
     )
     _emit_complete(result is not None, n)
     return result

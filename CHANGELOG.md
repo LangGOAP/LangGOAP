@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Delete-relaxation planner heuristics (`h_max`, `lm_cut`, `h_add`, `h_ff`) in
+  `langgoap.planner.heuristics` and Strong Stubborn Set partial-order reduction
+  (`StubbornSetPruner`) in `langgoap.planner.por`, wired into `plan()`,
+  `AStarStrategy`, and `AnytimePlanningStrategy` (#156). Under the default
+  `heuristic="auto"` and `partial_order_reduction=True`, optimal search uses
+  admissible `lm_cut` with `h`-ascending tie-breaking and weighted / anytime
+  phases use `h_ff` before proving optimality at `w = 1.0`. Classical STRIPS
+  benchmarks (independent chains, blocks world, gripper, logistics) live in
+  `tests/benchmarks/test_classical_domains_bench.py`:
+
+  | Domain | `goal_count` (no POR) | `lm_cut` + POR (optimal) | `h_ff` (`w=2`, POR) |
+  |--------|-----------------------|--------------------------|---------------------|
+  | Chains 4x4 (cost 16) | 611 nodes (46.0 ms) | 17 nodes (1.5 ms) | 17 nodes (0.5 ms) |
+  | Chains 6x4 (cost 24) | 15,563 nodes (293.4 ms) | 25 nodes (4.4 ms) | 25 nodes (0.8 ms) |
+  | Chains 7x5 (cost 35) | 279,936 nodes (8.6–21 s) | 36 nodes (11.9 ms) | 36 nodes (1.5 ms) |
+  | Blocks Sussman (cost 6) | 12 nodes | 8 nodes | 9 nodes |
+  | Gripper 4 balls (cost 11) | 241 nodes | 99 nodes | 14 nodes |
+  | Logistics 2c 2p (cost 18) | 363 nodes | 71 nodes | 22 nodes |
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as

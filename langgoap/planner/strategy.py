@@ -31,6 +31,7 @@ from typing import Any, Protocol, TypeVar, runtime_checkable
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.astar import plan as astar_plan
+from langgoap.planner.heuristics import VALID_HEURISTICS, HeuristicName
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.planner.types import Plan
 from langgoap.score import SimpleScore
@@ -117,6 +118,12 @@ class AStarStrategy:
             the strategy its own tracer, so passing ``strategy=AStarStrategy()``
             explicitly keeps the same tracing as the default (#63).
         record_expansions: Emit ``on_search_expand`` per expanded node.
+        heuristic: Heuristic to guide search (``"auto"``, ``"lm_cut"``,
+            ``"h_max"``, ``"h_ff"``, ``"h_add"``, ``"goal_count"``; #156).
+        partial_order_reduction: Enable Strong Stubborn Set pruning of
+            commuting actions (default ``True``; #156).
+        weight: Heuristic inflation factor ``f = g + weight * h`` when
+            ``time_budget_ms`` is ``None`` (default ``1.0`` = optimal).
     """
 
     def __init__(
@@ -125,10 +132,23 @@ class AStarStrategy:
         time_budget_ms: float | None = None,
         tracer: Any = None,
         record_expansions: bool = False,
+        heuristic: HeuristicName = "auto",
+        partial_order_reduction: bool = True,
+        weight: float = 1.0,
     ) -> None:
+        if heuristic not in VALID_HEURISTICS:
+            raise ValueError(
+                f"Unknown heuristic {heuristic!r}; expected one of "
+                f"{sorted(VALID_HEURISTICS)}"
+            )
+        if weight < 1.0:
+            raise ValueError(f"weight must be >= 1.0, got {weight!r}")
         self._time_budget_ms = time_budget_ms
         self._tracer = tracer
         self._record_expansions = record_expansions
+        self._heuristic: HeuristicName = heuristic
+        self._partial_order_reduction = partial_order_reduction
+        self._weight = weight
 
     def _with_tracer(self, tracer: Any, record_expansions: bool) -> AStarStrategy:
         """A copy reporting to ``tracer``, unless one was set at construction."""
@@ -153,6 +173,9 @@ class AStarStrategy:
             time_budget_ms=self._time_budget_ms,
             tracer=self._tracer,
             record_expansions=self._record_expansions,
+            heuristic=self._heuristic,
+            partial_order_reduction=self._partial_order_reduction,
+            weight=self._weight,
         )
 
 
@@ -402,10 +425,14 @@ class AnytimePlanningStrategy:
         time_budget_ms: float,
         *,
         inner: PlanningStrategy | None = None,
+        heuristic: HeuristicName = "auto",
+        partial_order_reduction: bool = True,
     ) -> None:
         self._budget_ms = time_budget_ms
         self._inner: PlanningStrategy = inner or AStarStrategy(
-            time_budget_ms=time_budget_ms
+            time_budget_ms=time_budget_ms,
+            heuristic=heuristic,
+            partial_order_reduction=partial_order_reduction,
         )
 
     def _with_tracer(
