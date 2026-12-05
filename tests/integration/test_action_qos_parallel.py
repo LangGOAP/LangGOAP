@@ -141,9 +141,8 @@ class TestParallelExecutorRebind:
         ``_rebind`` restores the live ActionSpec by name."""
         live, calls = _flaky_action("live", fail_first_n=2, qos=_FAST_QOS)
 
-        # The serialized variant has callables stripped (mirrors what
-        # langgoap.serde does to ActionSpec.execute on the way through
-        # msgpack).
+        # The serialized variant has callables stripped, as a plan read back
+        # from a checkpoint has (ActionSpec.from_dict drops them).
         from types import MappingProxyType
 
         stripped = ActionSpec(

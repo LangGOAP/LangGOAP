@@ -21,11 +21,11 @@ from langgoap.planner.csp import (
     CSPMetadata,
     compute_resource_totals,
 )
+from langgoap.state import PlanningState
 
 if TYPE_CHECKING:
     from langgoap.actions import ActionSpec
     from langgoap.planner.types import Plan
-    from langgoap.state import PlanningState
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,11 +310,16 @@ class NoPlanExplanation:
             that neither appear in the start state nor can be produced by any
             other action.  These create unsatisfiable prerequisite chains.
         suggestion: Human-readable explanation and corrective advice.
+        reachable_plan: When the static checks find nothing wrong, the action
+            names of the plan A* finds over the full action set (``()`` when
+            the goal already holds at the start), or ``None`` when there is
+            none.  Also ``None`` when a static cause was found.
     """
 
     unreachable_conditions: tuple[str, ...]
     missing_preconditions: tuple[str, ...]
     suggestion: str
+    reachable_plan: tuple[str, ...] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise to a plain dict safe for storage in :class:`~langgoap.graph.state.GoapState`."""
@@ -322,22 +327,36 @@ class NoPlanExplanation:
             "unreachable_conditions": list(self.unreachable_conditions),
             "missing_preconditions": list(self.missing_preconditions),
             "suggestion": self.suggestion,
+            "reachable_plan": (
+                None if self.reachable_plan is None else list(self.reachable_plan)
+            ),
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> NoPlanExplanation:
         """Reconstruct from the dict produced by :meth:`to_dict`."""
+        reachable = data.get("reachable_plan")
         return cls(
             unreachable_conditions=tuple(data.get("unreachable_conditions", [])),
             missing_preconditions=tuple(data.get("missing_preconditions", [])),
             suggestion=data.get("suggestion", ""),
+            reachable_plan=None if reachable is None else tuple(reachable),
         )
 
 
+#: Wall-clock budget for the A* search :func:`explain_no_plan` runs when its
+#: static checks find nothing.  The planner node calls it after its own search
+#: failed, possibly on a time budget, so this one must not be unbounded; any
+#: complete plan answers the question, and anytime A* finds one early.
+EXPLAIN_SEARCH_BUDGET_MS = 1000.0
+
+
 def explain_no_plan(
-    start: PlanningState,
+    start: PlanningState | Mapping[str, Any],
     goal: GoalSpec,
     actions: list[ActionSpec],
+    *,
+    search_budget_ms: float | None = EXPLAIN_SEARCH_BUDGET_MS,
 ) -> NoPlanExplanation:
     """Explain why A* could not find a valid plan.
 
@@ -355,10 +374,21 @@ def explain_no_plan(
     Comparisons are value-aware: ``x=False`` is not satisfied by an action
     that sets ``x=True``, and ``0``/``""`` count as present.
 
+    When neither is found, A* is run over the full action set, within
+    *search_budget_ms*.  A goal that plans is reported as reachable, with the
+    plan in :attr:`NoPlanExplanation.reachable_plan`: a run that ended
+    without a plan then failed for another reason (blacklisted actions,
+    constraints, a strategy's search limits).
+
     Args:
-        start: The initial world state from which A* searched.
+        start: The initial world state from which A* searched: a
+            :class:`PlanningState` or a plain ``dict``, as :func:`plan`
+            accepts.
         goal: Goal specification whose conditions A* failed to satisfy.
         actions: The full set of actions A* had available.
+        search_budget_ms: Wall-clock budget for that search
+            (:data:`EXPLAIN_SEARCH_BUDGET_MS` by default); ``None`` searches
+            without a limit.
 
     Returns:
         A :class:`NoPlanExplanation` with categorised unreachable conditions,
@@ -379,6 +409,8 @@ def explain_no_plan(
             )
         required.extend((str(k), v) for k, v in a.preconditions.items())
     producible_keys = {k for k, _ in producible} | dynamic_keys
+    if not isinstance(start, PlanningState):
+        start = PlanningState.from_dict(dict(start))
     start_dict = start.to_dict()
 
     def unavailable(key: str, value: Any) -> bool:
@@ -405,15 +437,40 @@ def explain_no_plan(
         {key for key, value in required if unavailable(key, value)}
     )
 
+    reachable: tuple[str, ...] | None = None
+    if not unreachable and not missing:
+        from langgoap.planner.astar import plan
+
+        found = plan(start, goal, actions, time_budget_ms=search_budget_ms)
+        if found is not None:
+            reachable = tuple(found.action_names)
+
     return NoPlanExplanation(
         unreachable_conditions=tuple(unreachable),
         missing_preconditions=tuple(missing),
-        suggestion=_build_no_plan_suggestion(unreachable, missing),
+        suggestion=_build_no_plan_suggestion(
+            unreachable, missing, reachable, search_budget_ms
+        ),
+        reachable_plan=reachable,
     )
 
 
-def _build_no_plan_suggestion(unreachable: list[str], missing: list[str]) -> str:
+def _build_no_plan_suggestion(
+    unreachable: list[str],
+    missing: list[str],
+    reachable: tuple[str, ...] | None = None,
+    search_budget_ms: float | None = None,
+) -> str:
     """Assemble the human-readable suggestion for ``explain_no_plan``."""
+    if reachable == ():
+        return "The goal conditions already hold in the start state."
+    if reachable is not None:
+        return (
+            f"The goal is reachable with this action set: A* finds the plan "
+            f"{list(reachable)}. If a run ended without a plan, the cause lies "
+            f"elsewhere: blacklisted actions, the goal's constraints or the "
+            f"strategy's search limits."
+        )
     parts: list[str] = []
     if unreachable:
         parts.append(
@@ -428,9 +485,12 @@ def _build_no_plan_suggestion(unreachable: list[str], missing: list[str]) -> str
             f"any other action. Check the action dependency chain."
         )
     if not parts:
+        within = (
+            f" within {search_budget_ms:g} ms" if search_budget_ms is not None else ""
+        )
         parts.append(
             "The goal conditions appear theoretically reachable but A* found "
-            "no valid action ordering. This may indicate circular precondition "
+            f"no valid action ordering{within}. This may indicate circular precondition "
             "dependencies or conflicting action effects. Review action "
             "preconditions and effects for internal consistency."
         )
@@ -443,4 +503,5 @@ __all__ = [
     "ResourceShortfall",
     "explain_infeasibility",
     "explain_no_plan",
+    "EXPLAIN_SEARCH_BUDGET_MS",
 ]

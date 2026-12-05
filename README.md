@@ -205,10 +205,15 @@ you need without rewriting your action definitions.
   reasoning mode among many. Quickstart:
   [`examples/basics/goap_subgraph.ipynb`](examples/basics/goap_subgraph.ipynb).
 
-All three on-ramps accept the same `GoapGraph` options (`tracer`,
-`strategy`, `history`, `sensors`, `guards`, `resolvers`,
-`transition_model`, `stuck_handlers`, `termination_policies`, …), so
-nothing forces a rewrite to the full API as a project grows.
+`create_goap_agent` and the sub-graph on-ramps forward most `GoapGraph`
+options (`tracer`, `strategy`, `history`, `sensors`, `guards`,
+`resolvers`, `transition_model`, `stuck_handlers`, `termination_policies`,
+`executor`, `history_state`, …); a checkpointer goes in through their
+compile options. Not yet forwarded: the observation mode (`GoapGraph`'s
+`effects=`), `always_observe`, `max_actions` (pass a `MaxActionsPolicy` in
+`termination_policies` instead) and `on_stop` with the thread API, which
+need `GoapGraph` itself. Issue #148 tracks one options object for every
+on-ramp.
 `goapify_tool` exposes every declarative `ActionSpec` field, and
 `create_goap_agent` takes per-tool maps for `qos`,
 `require_human_approval`, `human_input_key`, `can_rerun`, `read_only`,

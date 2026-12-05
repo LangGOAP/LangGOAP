@@ -47,6 +47,20 @@ planning runs without mutation hazards. Precondition, effect and goal
 values must be hashable (scalars, tuples, frozensets); a list or dict
 is rejected at construction with the offending key named.
 
+A condition is met when the world state holds the key with an *equal*
+value, compared with Python's `==`. Two consequences are easy to miss:
+
+- **A missing key is not `False`.** `{"locked": False}` is met only when
+  `locked` is in the world state and is `False`; a world without the key
+  meets neither `{"locked": False}` nor `{"locked": True}`. Seed the start
+  state, or have an action or sensor write the key.
+- **`1 == True` and `0 == False`.** Python treats them as equal, and so does
+  the planner: a world with `{"g": 1}` meets the goal `{"g": True}`. Keep
+  flags boolean and counts numeric, and do not mix them on one key.
+
+Richer conditions (ranges, set membership, absence, type-strict equality)
+are tracked in issue #157.
+
 The planner only hashes and compares *planning keys* (those that appear
 in some precondition, effect or goal condition), but the rest of the
 world state is not lost: `PlanningState` carries it as a `context`, and
@@ -543,7 +557,11 @@ result records its cost at execution time.
 
 A failed planning pass explains itself. `explain_no_plan` performs a
 static reachability analysis and reports the goal values no action
-produces and the precondition values nothing establishes;
+produces and the precondition values nothing establishes. When it finds
+neither, it runs A* over the full action set: a goal that plans is
+reported as reachable, with the plan in `reachable_plan`, so the cause of
+a failed run lies elsewhere (blacklisted actions, constraints, search
+limits);
 `explain_infeasibility` reports every violated constraint of a
 CSP-infeasible plan with its `ResourceShortfall`s. The planner stores the
 result under `no_plan_explanation`, stuck handlers receive it as their

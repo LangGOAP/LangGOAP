@@ -172,11 +172,6 @@ from langgoap.sensors import (
     run_sensors_async,
     run_sensors_sync,
 )
-from langgoap.serde import (
-    LANGGOAP_ALLOWED_MSGPACK_TYPES,
-    LangGOAPSerializer,
-    install_langgoap_serde,
-)
 from langgoap.state import PlanningState, infer_start_state
 from langgoap.stuck import (
     AsyncStuckHandler,
@@ -415,8 +410,4 @@ __all__ = [
     # Reflexion
     "Reflection",
     "ReflexionTracer",
-    # Serde
-    "LANGGOAP_ALLOWED_MSGPACK_TYPES",
-    "LangGOAPSerializer",
-    "install_langgoap_serde",
 ]
