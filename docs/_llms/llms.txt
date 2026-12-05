@@ -1,0 +1,264 @@
+# LangGOAP
+
+> Goal-Oriented Action Planning for LangGraph: a goal and a set of actions (or LangChain tools) become a compiled StateGraph that plans with A* (optionally refined by OR-Tools CP-SAT), executes, observes and replans on failure, with JSON-native state that works with any LangGraph checkpointer.
+
+Every name below is importable from the top-level `langgoap` package. Preconditions, effects and goal conditions are equality matches on hashable values.
+
+## Docs
+
+- [Overview and quickstart](https://langgoap.github.io/LangGOAP/main/index.html)
+- [Concepts](https://langgoap.github.io/LangGOAP/main/concepts/index.html)
+- [Examples](https://langgoap.github.io/LangGOAP/main/examples/index.html)
+- [API reference](https://langgoap.github.io/LangGOAP/main/api/index.html)
+
+- [Full text for LLMs](https://langgoap.github.io/LangGOAP/main/llms-full.txt)
+
+## API: Package
+
+- [set_log_level](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.set_log_level.html): Set the log level for all langgoap loggers.
+
+## API: Actions
+
+- [ActionSpec](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ActionSpec.html): Specification of a GOAP action for planning.
+- [EffectFunction](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.EffectFunction.html)
+- [GoapAction](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GoapAction.html): Base class for object-oriented GOAP action definitions.
+- [goap_action](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.goap_action.html): Decorator that converts a function into an ActionSpec.
+
+## API: Conditions (three-valued logic + LLM-evaluated conditions)
+
+- [AsyncConditionResolver](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.AsyncConditionResolver.html): Asynchronous condition resolver — duck-typed protocol.
+- [ConditionResolver](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ConditionResolver.html): Synchronous condition resolver — duck-typed protocol.
+- [ConditionStatus](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ConditionStatus.html): Three-valued truth value for runtime condition resolution.
+- [FunctionalConditionResolver](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.FunctionalConditionResolver.html): Wrap a plain callable into a :class:`ConditionResolver`.
+- [PromptConditionResolver](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.PromptConditionResolver.html): Resolve a condition key by querying an LLM.
+- [aresolve_conditions](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.aresolve_conditions.html): Async variant of :func:`resolve_conditions`.
+- [resolve_conditions](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.resolve_conditions.html): Run all resolvers against *keys* and return an updated world-state copy.
+
+## API: Goals
+
+- [ConstraintSpec](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ConstraintSpec.html): A resource/budget constraint for CSP optimization.
+- [Goal](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.Goal.html): Specification of a GOAP goal.
+- [GoalSpec](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GoalSpec.html): Specification of a GOAP goal.
+- [GoalPolicy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GoalPolicy.html): Replanning + multi-goal-priority policy for a :class:`GoalSpec`.
+- [MultiGoal](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MultiGoal.html): A composite goal made up of one or more :class:`GoalSpec` children.
+- [SoftGoal](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.SoftGoal.html): An optional goal condition with a utility weight (oversubscription planning).
+
+## API: Constraint builder
+
+- [BuilderOutput](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.BuilderOutput.html): Tagged bundle returned by :meth:`ConstraintBuilder.build`.
+- [ChainOutput](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ChainOutput.html): Output of a single terminated builder chain.
+- [ConstraintBuilder](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ConstraintBuilder.html): Factory and aggregator for :class:`ConstraintChain` instances.
+- [ConstraintChain](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ConstraintChain.html): A single in-progress fluent chain.
+
+## API: Integrations (low-code LangGraph on-ramp)
+
+- [EffectValidator](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.EffectValidator.html)
+- [create_goap_agent](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.create_goap_agent.html): Create a compiled GOAP agent from a list of LangChain tools and a goal.
+- [create_goap_tool](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.create_goap_tool.html): Create a LangChain ``BaseTool`` that runs a GOAP planning loop.
+- [create_goap_subagent](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.create_goap_subagent.html): Create a ``CompiledSubAgent``-compatible dict for DeepAgents.
+- [format_goap_result](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.format_goap_result.html): Format a ``GoapState`` result dict as a compact human-readable report.
+- [goapify_tool](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.goapify_tool.html): Wrap a LangChain :class:`BaseTool` into a LangGOAP :class:`ActionSpec`.
+- [GoapSubgraph](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GoapSubgraph.html): A GOAP planner packaged as a reusable sub-graph.
+- [add_goap_subgraph](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.add_goap_subgraph.html): Attach a GOAP sub-graph as a node inside a parent ``StateGraph``.
+- [scaffold_deployment](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.scaffold_deployment.html): Emit a deployable LangGraph directory for a LangGOAP agent.
+
+## API: Interpreter
+
+- [GoalInterpreter](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GoalInterpreter.html): Converts natural language requests into GoalSpec objects via LLM.
+- [InterpretedConstraint](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.InterpretedConstraint.html): A resource constraint extracted from natural language.
+- [InterpretedGoal](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.InterpretedGoal.html): Structured goal extracted from a natural language request.
+- [InterpretedObjective](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.InterpretedObjective.html): An optimization objective extracted from natural language.
+
+## API: Graph
+
+- [async_execute_action](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.async_execute_action.html): Resolve and await the best async callable for *action*.
+- [GoapGraph](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GoapGraph.html): Builder that produces a compiled LangGraph for GOAP execution.
+- [GoapPlanner](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GoapPlanner.html): LangGraph node that invokes the planner.
+- [GoapExecutor](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GoapExecutor.html): LangGraph node that executes the current action in the plan.
+- [GoapObserver](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GoapObserver.html): LangGraph node that decides the next step via Command routing.
+- [ParallelGoapExecutor](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ParallelGoapExecutor.html): LangGraph node that executes independent plan actions in parallel.
+- [GoapState](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GoapState.html): The GOAP execution state as Python objects.
+- [GoapResult](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GoapResult.html): The state a run stopped in, with the questions people ask of it (issue #101).
+- [GoapStateChannels](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GoapStateChannels.html): LangGraph channel schema for the GOAP loop: the JSON-native state.
+- [ActionResult](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ActionResult.html): Result of executing a single GOAP action.
+- [rehydrate_state](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.rehydrate_state.html): Return a copy of *state* with typed ``goal``, ``plan`` and history.
+- [successful_action_names](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.successful_action_names.html): Return names of successfully executed actions from a GOAP result.
+
+## API: Planning
+
+- [PlanQualityMetric](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.PlanQualityMetric.html): Quality metric evaluated against a :class:`Plan`'s trajectory.
+- [MinimizeFinalStateExpression](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MinimizeFinalStateExpression.html): Minimise ``expression`` evaluated on the final expected state.
+- [MinimizeTrajectorySum](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MinimizeTrajectorySum.html): Minimise the sum of ``expression`` over every expected state.
+- [MinimizeTrajectoryMax](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MinimizeTrajectoryMax.html): Minimise the worst-case (maximum) value of ``expression``.
+- [plan](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.plan.html): Find an optimal action sequence from start to goal using A*.
+- [pipeline_plan](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.pipeline_plan.html): Two-phase planning: A* finds sequences, CSP validates/optimizes.
+- [Plan](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.Plan.html): A sequence of actions that achieves a goal from a given start state.
+- [PlanMetadata](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.PlanMetadata.html): Metadata about how a plan was generated.
+- [PlanningState](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.PlanningState.html): Immutable, hashable representation of a GOAP world state.
+- [infer_start_state](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.infer_start_state.html): Build a clean-slate world state from action preconditions and effects.
+
+## API: Planning strategies
+
+- [PlanningStrategy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.PlanningStrategy.html): A pluggable planning strategy.
+- [AStarStrategy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.AStarStrategy.html): Pure A* construction heuristic.
+- [AnytimePlanningStrategy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.AnytimePlanningStrategy.html): Return the best plan found within a wall-clock time budget.
+- [CSPRefinementStrategy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.CSPRefinementStrategy.html): Deprecated: call :func:`refine_with_csp` instead.
+- [refine_with_csp](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.refine_with_csp.html): Validate ``plan`` against ``goal``'s constraints and attach CSP scoring.
+- [LazyDecompositionStrategy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.LazyDecompositionStrategy.html): ADaPT-style incremental planning.
+- [MCTSStrategy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MCTSStrategy.html): Monte Carlo Tree Search planning strategy.
+- [MCTSExploration](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MCTSExploration.html): Search budget and exploration knobs for :class:`MCTSStrategy`.
+- [MCTSReuseConfig](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MCTSReuseConfig.html): Tree-reuse and variable-depth selection config.
+- [MCTSTracingConfig](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MCTSTracingConfig.html): Observability config for :class:`MCTSStrategy`.
+- [RepairStrategy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.RepairStrategy.html): Plan-repair wrapper around any inner :class:`PlanningStrategy`.
+- [RepairResult](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.RepairResult.html): Outcome of a plan-repair attempt.
+- [repair_plan](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.repair_plan.html): Repair a partially-executed plan by reusing its valid prefix.
+- [TwoPhasePipelineStrategy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.TwoPhasePipelineStrategy.html): A* construction + CSP refinement, composed as a single strategy.
+- [AgentModel](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.AgentModel.html): Predicts an external agent's next action given a world state.
+- [UniformRandomAgentModel](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.UniformRandomAgentModel.html): Baseline :class:`AgentModel` that draws uniformly from a legal set.
+- [ScalarHeuristic](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ScalarHeuristic.html): Continuous state-value function consumed by MCTS rollouts.
+- [RolloutPolicy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.RolloutPolicy.html): Pluggable rollout policy Protocol.
+- [RandomRollout](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.RandomRollout.html): Baseline control condition — uniformly random applicable action.
+- [HeuristicRollout](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.HeuristicRollout.html): Greedy rollout: pick the applicable action minimising ``h``.
+- [StochasticRollout](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.StochasticRollout.html): Rollout policy that advances via a :class:`TransitionModel`.
+
+## API: Utility (greedy) planner
+
+- [NIRVANA_NAME](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.NIRVANA_NAME.html): str(object='') -> str
+- [NirvanaGoal](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.NirvanaGoal.html): Marker goal that is never satisfied.
+- [UtilityStrategy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.UtilityStrategy.html): Greedy one-step utility planner.
+- [is_nirvana](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.is_nirvana.html): Return True iff ``goal`` is a :class:`NirvanaGoal` instance.
+
+## API: Router
+
+- [ProblemFeatures](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ProblemFeatures.html): Cheap-to-compute routing features extracted at plan time.
+- [RuleBasedClassifier](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.RuleBasedClassifier.html): Lexicographic classifier with conservative defaults.
+- [StrategyClassifier](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.StrategyClassifier.html): Maps :class:`ProblemFeatures` to a registered strategy name.
+- [StrategyRouter](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.StrategyRouter.html): Dispatches to a registered :class:`PlanningStrategy` by name.
+- [extract_features](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.extract_features.html): Extract routing features.  Pure function, no side effects.
+
+## API: Transition models
+
+- [DeterministicTransitionModel](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.DeterministicTransitionModel.html): Default model: ``expected`` and ``sample`` both equal the
+- [DivergencePolicy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.DivergencePolicy.html): Declared divergence between ``expected()`` and declared effects.
+- [TransitionModel](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.TransitionModel.html): Separates action specs from world dynamics.
+- [assert_expected_matches_declared](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.assert_expected_matches_declared.html): Enforce the ``expected()`` / declared-effects contract.
+
+## API: Guards
+
+- [ActionGuard](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ActionGuard.html): Synchronous action guard protocol.
+- [AsyncActionGuard](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.AsyncActionGuard.html): Asynchronous action guard protocol.
+- [FunctionalGuard](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.FunctionalGuard.html): Wraps a callable into an :class:`ActionGuard`.
+- [GuardResult](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GuardResult.html): Immutable result returned by a guard check.
+- [GuardSeverity](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.GuardSeverity.html): Severity of a guard failure.
+- [has_blocking_failure](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.has_blocking_failure.html): Return ``True`` if any result has ``passed=False`` with ``severity=BLOCK``.
+- [run_guards_async](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.run_guards_async.html): Run all guards concurrently via :func:`asyncio.gather`.
+- [run_guards_sync](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.run_guards_sync.html): Run all guards synchronously and return one :class:`GuardResult` each.
+
+## API: LLM cost / token accounting
+
+- [CostAccumulator](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.CostAccumulator.html): Accumulate LLM cost / tokens / call count into a ``world_state`` dict.
+- [DEFAULT_COST_PER_1K_TOKENS](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.DEFAULT_COST_PER_1K_TOKENS.html): dict() -> new empty dictionary
+
+## API: Action QoS / retry policy
+
+- [ActionQos](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ActionQos.html): Quality-of-service / retry policy for a single action.
+- [DEFAULT_RETRY_POLICY](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.DEFAULT_RETRY_POLICY.html): Quality-of-service / retry policy for a single action.
+- [FIRE_ONCE](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.FIRE_ONCE.html): Quality-of-service / retry policy for a single action.
+
+## API: Stuck-handler protocol
+
+- [FunctionalStuckHandler](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.FunctionalStuckHandler.html): Adapter that turns a callable into a :class:`StuckHandler`.
+- [MulticastStuckHandler](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MulticastStuckHandler.html): Composite handler that consults each child in order.
+- [StuckHandler](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.StuckHandler.html): Recovery hook fired when the planner cannot find a plan.
+- [AsyncStuckHandler](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.AsyncStuckHandler.html): Coroutine-based twin of :class:`StuckHandler` (issue #53).
+- [StuckHandlerResult](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.StuckHandlerResult.html): Outcome of a stuck-handler invocation.
+- [StuckHandlingResultCode](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.StuckHandlingResultCode.html): Whether a handler resolved a stuck situation.
+
+## API: Early-termination policies
+
+- [AllOfPolicy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.AllOfPolicy.html): Composite: terminate only when **every** child policy fires.
+- [EarlyTermination](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.EarlyTermination.html): Termination decision returned by a policy.
+- [FirstOfPolicy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.FirstOfPolicy.html): Composite: terminate when **any** child policy fires.
+- [MaxActionsPolicy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MaxActionsPolicy.html): Terminate after ``max_actions`` actions have been executed.
+- [MaxCostPolicy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MaxCostPolicy.html): Terminate when ``world_state['total_cost_usd']`` exceeds ``usd``.
+- [MaxLLMCallsPolicy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MaxLLMCallsPolicy.html): Terminate when ``world_state['llm_call_count']`` exceeds ``max_calls``.
+- [MaxTokensPolicy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MaxTokensPolicy.html): Terminate when ``world_state['total_tokens']`` exceeds ``tokens``.
+- [MaxWallClockPolicy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MaxWallClockPolicy.html): Terminate after ``seconds`` of wall-clock time since the run started.
+- [OnStuckPolicy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.OnStuckPolicy.html): Convert a ``no_plan`` status into a graceful termination.
+- [TerminationPolicy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.TerminationPolicy.html): Policy that decides whether the GOAP loop should terminate.
+
+## API: Scores
+
+- [Score](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.Score.html): Abstract base for all score types.
+- [SimpleScore](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.SimpleScore.html): A single scalar score.
+- [HardSoftScore](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.HardSoftScore.html): A two-level score with hard and soft components.
+- [BendableScore](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.BendableScore.html): A variable-width score with any number of hard and soft levels.
+
+## API: CSP
+
+- [CSPMetadata](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.CSPMetadata.html): Results from the CSP optimizer.
+- [CSPStatus](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.CSPStatus.html): Status of a CSP solve attempt.
+- [ResourceUsage](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ResourceUsage.html): Per-key resource breakdown for a plan.
+- [ScheduleEntry](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ScheduleEntry.html): Per-action temporal slot in a schedule.
+- [pareto_plans](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.pareto_plans.html): Enumerate the Pareto-optimal subset of candidate plans.
+
+## API: Plan explanation
+
+- [InfeasibilityExplanation](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.InfeasibilityExplanation.html): Explanation of why a plan is infeasible.
+- [NoPlanExplanation](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.NoPlanExplanation.html): Explanation of why A* could not find a valid plan.
+- [ResourceShortfall](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ResourceShortfall.html): A single resource that exceeds its constraint.
+- [explain_infeasibility](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.explain_infeasibility.html): Analyze an INFEASIBLE plan and explain which constraints conflict.
+- [explain_no_plan](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.explain_no_plan.html): Explain why A* could not find a valid plan.
+
+## API: Types
+
+- [CostFunction](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.CostFunction.html): Protocol for dynamic action cost functions.
+- [Maximize](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.Maximize.html): Direction for numeric optimization objectives.
+- [Minimize](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.Minimize.html): Direction for numeric optimization objectives.
+- [ObjectiveDirection](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ObjectiveDirection.html): Direction for numeric optimization objectives.
+- [ReplanKind](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ReplanKind.html): Why a replan was triggered (issues #127, #128).
+- [ReplanStrategy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ReplanStrategy.html): When to trigger replanning during execution.
+
+## API: Visualization
+
+- [render_mermaid](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.render_mermaid.html): Render a Plan as a Mermaid ``flowchart TD`` diagram.
+- [render_mermaid_gantt](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.render_mermaid_gantt.html): Render a Plan's schedule as a Mermaid ``gantt`` chart.
+- [render_dot](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.render_dot.html): Render a Plan as a Graphviz DOT digraph.
+- [render_ascii](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.render_ascii.html): Render a Plan as a top-to-bottom ASCII tree.
+- [render_ascii_gantt](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.render_ascii_gantt.html): Render the plan's schedule as an ASCII Gantt chart.
+- [visualize](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.visualize.html): Render a Plan for display.
+
+## API: Tracing
+
+- [SafeTracerProxy](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.SafeTracerProxy.html): Wrap a :class:`PlanningTracer` so every hook call is exception-safe.
+- [PlanningTracer](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.PlanningTracer.html): Sync + async observability hooks for the GOAP planning loop.
+- [NullTracer](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.NullTracer.html): No-op tracer — the default when no tracer is configured.
+- [LoggingTracer](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.LoggingTracer.html): Tracer that routes every event through stdlib ``logging``.
+- [MultiTracer](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.MultiTracer.html): Fan a single event out to multiple tracers.
+- [LangSmithTracer](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.LangSmithTracer.html): Emit GOAP planning events to LangSmith as a structured run tree.
+- [current_thread_id](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.current_thread_id.html): The ``thread_id`` of the graph run this code is executing in, or ``None``.
+
+## API: Execution history
+
+- [ExecutionRecord](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ExecutionRecord.html): One planner → executor → observer loop outcome.
+- [StoreExecutionHistory](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.StoreExecutionHistory.html): Execution history backed by a LangGraph :class:`BaseStore`.
+- [compute_goal_hash](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.compute_goal_hash.html): Return a stable short hash of a goal's conditions.
+
+## API: Sensors
+
+- [Sensor](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.Sensor.html): Reads external state into the world state before planning.
+- [AsyncSensor](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.AsyncSensor.html): Async variant of :class:`Sensor`.
+- [FunctionalSensor](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.FunctionalSensor.html): Convenience wrapper: construct a :class:`Sensor` from a plain function.
+- [run_sensors_sync](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.run_sensors_sync.html): Run all sensors synchronously and return (name, updates) pairs.
+- [run_sensors_async](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.run_sensors_async.html): Run all sensors asynchronously and return (name, updates) pairs.
+
+## API: Reflexion
+
+- [Reflection](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.Reflection.html): A verbal reflection on an execution failure.
+- [ReflexionTracer](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.ReflexionTracer.html): Tracer that captures failures and generates verbal reflections.
+
+## API: Serde
+
+- [LANGGOAP_ALLOWED_MSGPACK_TYPES](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.LANGGOAP_ALLOWED_MSGPACK_TYPES.html): Built-in immutable sequence.
+- [LangGOAPSerializer](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.LangGOAPSerializer.html): Deprecated no-op subclass of LangGraph's ``JsonPlusSerializer``.
+- [install_langgoap_serde](https://langgoap.github.io/LangGOAP/main/api/generated/langgoap.install_langgoap_serde.html): Deprecated no-op: returns *checkpointer* unchanged.

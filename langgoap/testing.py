@@ -10,6 +10,9 @@ Currently this module exposes:
   whose ``with_structured_output`` returns a pre-configured response.  Useful
   for exercising :class:`langgoap.GoalInterpreter` and any code path that
   consumes structured LLM output, with no API key dependency.
+- :func:`assert_plan_snapshot` / :func:`plan_snapshot` — snapshot tests for
+  plans (issue #154): planning is deterministic, so CI can fail when a
+  catalog change alters a canonical plan.
 
 The intent is that user-facing tutorials import from here:
 
@@ -23,14 +26,27 @@ package path for installed users).
 
 from __future__ import annotations
 
-from typing import Any
+import difflib
+import json
+import os
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 
-__all__ = ["FakeStructuredModel"]
+if TYPE_CHECKING:
+    from langgoap.planner.types import Plan
+
+__all__ = ["FakeStructuredModel", "assert_plan_snapshot", "plan_snapshot"]
+
+#: Set to a non-empty value other than ``0`` to accept every changed snapshot.
+UPDATE_SNAPSHOTS_ENV = "LANGGOAP_UPDATE_SNAPSHOTS"
+
+#: Costs are rounded to this many decimals, so float noise is not a change.
+_COST_DECIMALS = 9
 
 
 class FakeStructuredModel(BaseChatModel):
@@ -90,3 +106,89 @@ class FakeStructuredModel(BaseChatModel):
             )
         resp = self.response
         return RunnableLambda(lambda x: resp)
+
+
+def plan_snapshot(plan: Plan | None, *, strategy: str | None = None) -> dict[str, Any]:
+    """The parts of *plan* a snapshot pins: action names and total cost.
+
+    ``None`` (no plan) snapshots as ``{"actions": None}``, so a change that
+    makes a goal reachable, or unreachable, shows up too.  *strategy* is
+    recorded when given.  Costs are rounded to nine decimals.
+    """
+    snapshot: dict[str, Any]
+    if plan is None:
+        snapshot = {"actions": None}
+    else:
+        snapshot = {
+            "actions": list(plan.action_names),
+            "total_cost": round(float(plan.total_cost), _COST_DECIMALS),
+        }
+    if strategy is not None:
+        snapshot["strategy"] = strategy
+    return snapshot
+
+
+def render_plan_snapshot(snapshot: dict[str, Any]) -> str:
+    """The file form of a snapshot: sorted, indented JSON with a final newline."""
+    return json.dumps(snapshot, indent=2, sort_keys=True) + "\n"
+
+
+def check_plan_snapshot(
+    snapshot: dict[str, Any], path: str | os.PathLike[str], *, update: bool = False
+) -> str | None:
+    """Compare *snapshot* with the file at *path*; return a diff, or ``None``.
+
+    A missing file is written (the first run records the plan).  With
+    *update* a different snapshot is written instead of reported.
+    """
+    target = Path(path)
+    rendered = render_plan_snapshot(snapshot)
+    if not target.exists() or update:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(rendered, encoding="utf-8")
+        return None
+    recorded = target.read_text(encoding="utf-8")
+    if json.loads(recorded) == snapshot:
+        return None
+    return "".join(
+        difflib.unified_diff(
+            render_plan_snapshot(json.loads(recorded)).splitlines(keepends=True),
+            rendered.splitlines(keepends=True),
+            fromfile=f"{target} (recorded)",
+            tofile=f"{target} (planned now)",
+        )
+    )
+
+
+def assert_plan_snapshot(
+    plan: Plan | None,
+    path: str | os.PathLike[str],
+    *,
+    strategy: str | None = None,
+    update: bool | None = None,
+) -> None:
+    """Fail when *plan* differs from the snapshot recorded at *path* (#154).
+
+    The first run writes the snapshot (commit it).  Later runs raise
+    ``AssertionError`` with a unified diff when the actions or the cost
+    changed, so a catalog change that alters a canonical plan is reviewed
+    in the pull request.  Accept a change with ``update=True`` or by
+    setting ``LANGGOAP_UPDATE_SNAPSHOTS=1``.
+
+    Example::
+
+        def test_checkout_plan():
+            plan_ = plan(START, CHECKOUT_GOAL, ACTIONS)
+            assert_plan_snapshot(plan_, "tests/plans/checkout.json")
+    """
+    if update is None:
+        update = os.environ.get(UPDATE_SNAPSHOTS_ENV, "") not in ("", "0")
+    diff = check_plan_snapshot(
+        plan_snapshot(plan, strategy=strategy), path, update=update
+    )
+    if diff is not None:
+        raise AssertionError(
+            f"The plan changed from the snapshot at {path}:\n{diff}\n"
+            f"If the change is intended, accept it with update=True or "
+            f"{UPDATE_SNAPSHOTS_ENV}=1."
+        )
