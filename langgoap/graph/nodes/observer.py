@@ -59,7 +59,14 @@ def _get_max_retries(action_name: str, actions: list[ActionSpec]) -> int:
 
 
 def _resolve_active_goal(state: GoapState) -> GoalSpec | None:
-    """Resolve the goal that was active at termination (handles ``MultiGoal``)."""
+    """Resolve the goal that was active at termination (handles ``MultiGoal``).
+
+    During compensation the state's goal is the safe goal; the run is still
+    attributed to the goal it set out to achieve.
+    """
+    compensation = state.get("compensation")
+    if compensation:
+        return GoalSpec.from_dict(compensation["goal"])
     raw_goal = state.get("goal")
     if raw_goal is None:
         return None
@@ -75,9 +82,82 @@ def _outcome_from_status(status: str) -> str | None:
     """Map a terminal status string to an ``ExecutionRecord`` outcome, or ``None``."""
     if status == "goal_achieved":
         return "success"
-    if status in {"failed", "no_plan", "error"}:
+    if status in {"failed", "no_plan", "error", "compensated"}:
         return "failed"
     return None
+
+
+#: Terminal statuses that lose the goal and so trigger compensation.
+_LOST_STATUSES = frozenset({"failed", "no_plan"})
+
+
+def _compensate(
+    state: GoapState, cmd: Command[str], actions: Sequence[ActionSpec]
+) -> Command[str]:
+    """Turn a lost run into a re-plan to the policy's ``safe_goal`` (#143).
+
+    Outside compensation, a ``failed`` / ``no_plan`` end of a goal whose
+    policy names a ``safe_goal`` that does not already hold becomes a
+    re-plan to the safe goal, allowing only the actions that compensate one
+    that ran (or any action, per ``compensate_with``).  During compensation,
+    reaching the safe goal ends the run ``compensated``; losing it ends the
+    run ``failed`` with a ``compensation_failed`` reason.
+    """
+    if cmd.goto != END:
+        return cmd
+    update = dict(cmd.update or {})
+    status = update.get("status")
+    compensation = state.get("compensation")
+    if compensation:
+        after = compensation["reason"]
+        if status == "goal_achieved":
+            update["status"] = "compensated"
+            update["replan_reason"] = f"compensated after {after}"
+            return Command(goto=END, update=update)
+        if status in _LOST_STATUSES:
+            why = update.get("replan_reason") or status
+            update["status"] = "failed"
+            update["replan_reason"] = f"compensation_failed ({why}) after {after}"
+        return Command(goto=END, update=update)
+    if status not in _LOST_STATUSES:
+        return cmd
+    goal = state.get("goal")
+    if not isinstance(goal, GoalSpec) or goal.policy.safe_goal is None:
+        return cmd
+    safe = goal.policy.safe_goal
+    if _is_goal_satisfied(safe, state.get("world_state", {})):
+        return cmd  # nothing to undo: keep the original outcome
+    reason = str(update.get("replan_reason") or status)
+    allowed: list[str] | None = None
+    if goal.policy.compensate_with == "compensating":
+        ran = {r.action_name for r in state.get("execution_history", []) if r.success}
+        allowed = sorted(a.name for a in actions if ran.intersection(a.compensates))
+    logger.info(
+        "Goal lost (%s): compensating towards %s", reason, dict(safe.conditions)
+    )
+    return Command(
+        goto="planner",
+        update={
+            "goal": safe.to_dict(),
+            "status": "compensating",
+            "replan_reason": f"compensation: {reason}",
+            "replan_kind": ReplanKind.COMPENSATION.value,
+            # The abandoned goal's plan is no prior plan for the safe goal: a
+            # repair strategy must not patch it.  The planner still counts
+            # the round as a replan through ``replan_kind``.
+            "plan": None,
+            "current_step": 0,
+            # The safe goal gets its own replan budget.
+            "failure_replan_count": 0,
+            "compensation": {
+                "goal": goal.to_dict(),
+                "status": status,
+                "reason": reason,
+                "allowed": allowed,
+                "explanation": state.get("no_plan_explanation"),
+            },
+        },
+    )
 
 
 def _is_goal_satisfied(goal: GoalSpec, world_state: dict[str, Any]) -> bool:
@@ -264,7 +344,7 @@ class GoapObserver:
 
     def __call__(self, state: GoapState) -> Command[str]:
         state = rehydrate_state(state, self._actions, goals=self._goals, strict=True)
-        cmd = self._route(state)
+        cmd = _compensate(state, self._route(state), self._known_actions(state))
         self._fire_sync_tracer(state, cmd)
         self._maybe_record_sync(state, cmd)
         return cmd
@@ -272,10 +352,17 @@ class GoapObserver:
     async def acall(self, state: GoapState) -> Command[str]:
         """Async variant \u2014 mirrors :meth:`__call__` but fires async hooks."""
         state = rehydrate_state(state, self._actions, goals=self._goals, strict=True)
-        cmd = self._route(state)
+        cmd = _compensate(state, self._route(state), self._known_actions(state))
         await self._fire_async_tracer(state, cmd)
         await self._maybe_record_async(state, cmd)
         return cmd
+
+    def _known_actions(self, state: GoapState) -> list[ActionSpec]:
+        """The observer's actions, else (a manual graph) the plan's."""
+        if self._actions:
+            return list(self._actions)
+        plan_obj = state.get("plan")
+        return list(plan_obj.actions) if plan_obj is not None else []
 
     def _fire_sync_tracer(self, state: GoapState, cmd: Command[str]) -> None:
         update = cmd.update or {}
@@ -283,7 +370,7 @@ class GoapObserver:
             status = update.get("status")
             if status == "goal_achieved":
                 self._tracer.on_goal_achieved(state.get("world_state", {}))
-            elif status in {"failed", "no_plan", "error", "terminated"}:
+            elif status in {"failed", "no_plan", "error", "terminated", "compensated"}:
                 reason = update.get("replan_reason") or status
                 self._tracer.on_plan_failed(reason, 0.0)
                 emit_stream_event("failed", status=status, reason=reason)
@@ -294,7 +381,7 @@ class GoapObserver:
             status = update.get("status")
             if status == "goal_achieved":
                 await self._tracer.aon_goal_achieved(state.get("world_state", {}))
-            elif status in {"failed", "no_plan", "error", "terminated"}:
+            elif status in {"failed", "no_plan", "error", "terminated", "compensated"}:
                 reason = update.get("replan_reason") or status
                 await self._tracer.aon_plan_failed(reason, 0.0)
                 emit_stream_event("failed", status=status, reason=reason)

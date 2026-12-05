@@ -272,6 +272,22 @@ def _resolve_replan_kind(state: GoapState) -> ReplanKind:
     return ReplanKind.FAILURE
 
 
+def _explain_compensation(no_plan_dict: dict[str, Any], excluded: list[str]) -> None:
+    """Complete a compensation round's ``no_plan`` explanation.
+
+    The actions excluded because they compensate nothing that ran were not
+    searched at all (they are not blacklisted); report them apart and say
+    what would let the safe goal be reached.
+    """
+    no_plan_dict["excluded_actions"] = list(excluded)
+    no_plan_dict["suggestion"] = (
+        "No plan reaches the safe goal using only the actions that compensate "
+        "one that ran.  Declare ActionSpec(compensates=...) on the actions "
+        "that undo the executed steps, or set "
+        "GoalPolicy(compensate_with='any') to allow the whole catalog."
+    )
+
+
 def _is_strict_suffix(new_actions: list[str], remaining: list[str]) -> bool:
     """True when ``new_actions`` skips at least one step of ``remaining`` and keeps the tail."""
     if len(new_actions) >= len(remaining):
@@ -420,6 +436,7 @@ class GoapPlanner:
         *,
         prior_plan: Plan | None = None,
         current_step: int = 0,
+        actions: list[ActionSpec] | None = None,
     ) -> Plan | None:
         """Run the configured strategy (or automatic routing) once.
 
@@ -432,7 +449,11 @@ class GoapPlanner:
         style strategies (e.g.
         :class:`~langgoap.planner.repair.RepairStrategy`) consume them
         to patch a partially-executed plan instead of replanning.
+
+        ``actions`` narrows the catalog searched (a compensation round's
+        allowed actions); ``None`` searches all of :attr:`actions`.
         """
+        catalog = self.actions if actions is None else actions
         strategy = _STRATEGY_OVERRIDE.get() or self._strategy
         if strategy is not None:
             strategy = self._bind_tracer(strategy)
@@ -448,7 +469,7 @@ class GoapPlanner:
             return strategy.plan(
                 start,
                 goal,
-                self.actions,
+                catalog,
                 blacklisted_actions=blacklisted,
                 **extras,
             )
@@ -460,7 +481,7 @@ class GoapPlanner:
             return pipeline_plan(
                 start,
                 goal,
-                self.actions,
+                catalog,
                 blacklisted_actions=blacklisted,
                 tracer=self._tracer,
                 record_expansions=self._record_expansions,
@@ -468,7 +489,7 @@ class GoapPlanner:
         return astar_plan(
             start,
             goal,
-            self.actions,
+            catalog,
             blacklisted_actions=blacklisted,
             tracer=self._tracer,
             record_expansions=self._record_expansions,
@@ -497,6 +518,7 @@ class GoapPlanner:
         *,
         prior_plan: Plan | None = None,
         current_step: int = 0,
+        actions: list[ActionSpec] | None = None,
     ) -> tuple[Plan | None, dict[str, Any] | None]:
         """Run :meth:`_plan_single` and apply ``GoalPolicy.on_infeasible``.
 
@@ -514,6 +536,7 @@ class GoapPlanner:
             blacklisted,
             prior_plan=prior_plan,
             current_step=current_step,
+            actions=actions,
         )
         if result is None:
             return None, None
@@ -788,7 +811,11 @@ class GoapPlanner:
         # Only count a replan when a prior plan already existed.
         # The initial planning call is not a replan.
         existing_plan = state.get("plan")
-        was_replan = existing_plan is not None
+        # A compensation round re-plans even after ``no_plan`` left no plan.
+        was_replan = (
+            existing_plan is not None
+            or state.get("replan_kind") == ReplanKind.COMPENSATION.value
+        )
         replan_count = state.get("replan_count", 0)
         failure_replan_count = state.get("failure_replan_count", 0)
         replan_counts_by_kind: dict[str, int] = dict(
@@ -827,6 +854,23 @@ class GoapPlanner:
         for name in executed_once:
             if name not in blacklisted:
                 blacklisted.append(name)
+
+        # Compensating (#143): only the allowed actions may reach the safe
+        # goal.  The others are left out of the catalog searched, not
+        # blacklisted, so ``GoalPolicy.blacklist_fallback`` can never
+        # re-admit them.  Never persisted.
+        compensation = state.get("compensation") or {}
+        allowed = compensation.get("allowed")
+        catalog = self.actions
+        excluded: list[str] = []
+        if compensation and allowed is not None:
+            catalog = [a for a in self.actions if a.name in allowed]
+            # Reported apart from the blacklist, which keeps its own names.
+            excluded = [
+                a.name
+                for a in self.actions
+                if a.name not in allowed and a.name not in blacklisted
+            ]
 
         # Resolve ``MultiGoal`` to an effective ``GoalSpec``.  The A*
         # planner and CSP pipeline never see ``MultiGoal`` directly \u2014
@@ -908,6 +952,7 @@ class GoapPlanner:
                 blacklisted,
                 prior_plan=existing_plan if was_replan else None,
                 current_step=state.get("current_step", 0) if was_replan else 0,
+                actions=catalog,
             )
 
         # Detect the opt-in blacklist fallback (``GoalPolicy.blacklist_fallback``):
@@ -975,11 +1020,11 @@ class GoapPlanner:
                     no_plan_dict["suggestion"],
                 )
             else:
-                no_plan_expl = explain_no_plan(start, effective_goal, self.actions)
+                no_plan_expl = explain_no_plan(start, effective_goal, catalog)
                 no_plan_dict = no_plan_expl.to_dict()
                 if blacklisted:
                     no_plan_dict["blacklisted_actions"] = list(blacklisted)
-                    if self._blacklist_is_the_cause(start, effective_goal):
+                    if self._blacklist_is_the_cause(start, effective_goal, catalog):
                         counts = state.get("action_failure_counts", {}) or {}
                         denied = _reasons_of_kind(
                             state, blacklisted, FailureKind.HUMAN_DENIED
@@ -1002,6 +1047,8 @@ class GoapPlanner:
                         no_plan_dict["suggestion"] = _blacklist_suggestion(
                             failed, spent, denied, broken
                         )
+                if excluded:
+                    _explain_compensation(no_plan_dict, excluded)
                 logger.warning(
                     "No plan for goal %s: %s",
                     dict(effective_goal.conditions),
@@ -1058,15 +1105,17 @@ class GoapPlanner:
             ]
         return updates, was_replan
 
-    def _blacklist_is_the_cause(self, start: PlanningState, goal: GoalSpec) -> bool:
-        """True when a plan exists with every action admitted.
+    def _blacklist_is_the_cause(
+        self, start: PlanningState, goal: GoalSpec, actions: list[ActionSpec]
+    ) -> bool:
+        """True when a plan exists with every action of ``actions`` admitted.
 
         Diagnostic only, run on the (rare) no-plan path so the explanation
         can distinguish "unreachable" from "reachable only through a
         blacklisted action".
         """
         try:
-            return astar_plan(start, goal, self.actions) is not None
+            return astar_plan(start, goal, actions) is not None
         except Exception:  # pragma: no cover - diagnostics must not raise
             return False
 

@@ -197,6 +197,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FuzzFailure` with the shrunk fault schedule and the run's events.
   Hypothesis is the optional `fuzz` extra.
 
+- Compensation as planning (#143): `GoalPolicy(safe_goal=..., compensate_with=)`
+  and `ActionSpec(compensates=...)` (also on `goap_action` and `GoapAction`).
+  A run that would end `failed` or `no_plan` re-plans from the current world
+  to the safe goal with the actions that compensate what already ran, and
+  ends `compensated` (or `failed` with a `compensation_failed` reason). The
+  other actions are left out of the search, so a `blacklist_fallback` on the
+  safe goal cannot re-admit them, and the safe goal is planned afresh (a
+  repair strategy never patches the abandoned plan).
+  New `ReplanKind.COMPENSATION`, which does not count against `max_replans`;
+  new `state["compensation"]`.
+
 ### Fixed
 
 - Every published notebook now runs in CI (#136): a `Notebooks` job runs
