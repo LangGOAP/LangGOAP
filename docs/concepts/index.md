@@ -498,12 +498,18 @@ graph.resume(True, thread_id="o-1")   # answers an approval or a form; never end
 graph.waiting("o-1")                  # the interrupt payload, or None
 ```
 
-Runs are serialised through a mailbox: a call made while a run is in
-progress, such as an action that publishes an event, is delivered after it,
-and `on_stop(thread_id, state)` is called each time a run stops. A call
-returns the state when it ran immediately and `None` when it was queued or
-had nothing to do. Calls may come from several OS threads; runs stay
-serialised. `astart`, `anotify`, `aresume` and `awaiting` are the async forms. The initial world state only needs what no
+Each thread has its own mailbox. Different threads run concurrently,
+from several OS threads or as concurrent tasks. Calls on one thread stay
+ordered: a call on a busy thread waits for its turn and returns the result
+of its own run (`timeout=` bounds the wait, and on the async methods the
+run too, which it cancels). A call made *during* a run of the graph, such
+as an action that publishes an event or an `on_stop` reaction, is queued
+and delivered after that run, and returns `None`; `on_stop(thread_id,
+state)` is called each time a run stops. A call that had nothing to do also
+returns `None`. `graph.cancel(thread_id)` drops a thread's queued calls and
+cancels its in-flight async run; their callers raise `ThreadCancelled`
+(from `langgoap.graph.builder`), and `start(..., fresh=True)` begins the
+thread again. `astart`, `anotify`, `aresume` and `awaiting` are the async forms. The initial world state only needs what no
 sensor can derive, since sensors run before the first plan too.
 
 `invoke`, `ainvoke` and the thread calls return a `GoapResult`: the state
