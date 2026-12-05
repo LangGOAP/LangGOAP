@@ -15,18 +15,61 @@ attached to a LangChain LLM client.  Drop it on a ``ChatOpenAI`` /
 ``ChatAnthropic`` / etc., bind the handler to the same dict you pass
 as ``world_state``, and the termination policies see real numbers
 without any further wiring.
+
+It also splits the totals by the *role* of each call (issue #167) under
+``world_state["llm_calls_by_role"]``: ``perception`` (reading the world),
+``language`` (writing for people) and ``decision`` (choosing what to do).
+A planner should make no decision calls; the split makes that measurable.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Mapping
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
 
 logger = logging.getLogger(__name__)
+
+#: The ``world_state`` key :class:`CostAccumulator` writes per-role totals to.
+LLM_CALLS_BY_ROLE_KEY = "llm_calls_by_role"
+#: The ``ActionSpec.metadata`` / run-config ``metadata`` key naming a role.
+LLM_ROLE_METADATA_KEY = "llm_role"
+#: The role of a call nothing attributed.
+UNATTRIBUTED_ROLE = "unattributed"
+
+_ROLE: ContextVar[str | None] = ContextVar("langgoap_llm_role", default=None)
+
+
+@contextmanager
+def llm_role(role: str | None) -> Iterator[None]:
+    """Attribute the model calls made inside the block to *role*.
+
+    The executor enters it with an action's ``metadata["llm_role"]`` while
+    the action runs, and :class:`~langgoap.interpreter.GoalInterpreter`
+    with ``"decision"``.  ``None`` leaves the enclosing role in place.
+    Context variables follow sync calls, ``await`` and LangGraph's worker
+    threads, so the role reaches the callback.
+    """
+    if role is None:
+        yield
+        return
+    token = _ROLE.set(str(role))
+    try:
+        yield
+    finally:
+        _ROLE.reset(token)
+
+
+def current_llm_role() -> str | None:
+    """The role set by the innermost :func:`llm_role` block, or ``None``."""
+    return _ROLE.get()
 
 
 # (input_per_1k, output_per_1k) USD pricing for LangChain models.
@@ -91,6 +134,15 @@ class CostAccumulator(BaseCallbackHandler):
         default_output_price: As above.
         require_known_pricing: When ``True``, an unknown model raises
             ``ValueError`` instead of being priced at the defaults.
+        default_role: The role of a call nothing else attributes.
+
+    Each call's role is, first match wins: the run config's
+    ``metadata["llm_role"]`` (``llm.invoke(..., config={"metadata":
+    {"llm_role": "perception"}})``), the innermost :func:`llm_role` block
+    (an action's ``metadata["llm_role"]`` sets one while it runs),
+    ``default_role``, else ``"unattributed"``.  Totals land in
+    ``world_state["llm_calls_by_role"][role]`` as ``{"calls", "tokens",
+    "cost_usd"}``.
 
     The bundled :data:`DEFAULT_COST_PER_1K_TOKENS` is a convenience
     snapshot, not a maintained price list: pass ``cost_per_1k_tokens`` for
@@ -105,8 +157,13 @@ class CostAccumulator(BaseCallbackHandler):
         default_input_price: float = 0.0,
         default_output_price: float = 0.0,
         require_known_pricing: bool = False,
+        default_role: str | None = None,
     ) -> None:
         self._world_state = world_state
+        self._default_role = default_role
+        # run_id -> role read from the run's metadata at start.
+        self._run_roles: dict[UUID, str] = {}
+        self._roles_lock = threading.Lock()
         self._require_known_pricing = require_known_pricing
         self._warned_models: set[str] = set()
         self._pricing: dict[str, tuple[float, float]] = {
@@ -190,6 +247,51 @@ class CostAccumulator(BaseCallbackHandler):
             llm_output.get("model_name") or llm_output.get("model"),
         )
 
+    def _remember_role(self, run_id: UUID | None, metadata: Any) -> None:
+        role = (metadata or {}).get(LLM_ROLE_METADATA_KEY)
+        if role is not None and run_id is not None:
+            with self._roles_lock:
+                self._run_roles[run_id] = str(role)
+
+    def on_llm_start(
+        self,
+        serialized: dict[str, Any],
+        prompts: list[str],
+        *,
+        run_id: UUID | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        del serialized, prompts  # part of the LangChain callback signature
+        self._remember_role(run_id, metadata)
+
+    def on_chat_model_start(
+        self,
+        serialized: dict[str, Any],
+        messages: list[list[Any]],
+        *,
+        run_id: UUID | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        del serialized, messages  # part of the LangChain callback signature
+        self._remember_role(run_id, metadata)
+
+    def _role_of(self, run_id: UUID | None) -> str:
+        if run_id is not None:
+            with self._roles_lock:
+                role = self._run_roles.pop(run_id, None)
+            if role is not None:
+                return role
+        return current_llm_role() or self._default_role or UNATTRIBUTED_ROLE
+
+    def on_llm_error(
+        self, error: BaseException, *, run_id: UUID | None = None, **kwargs: Any
+    ) -> None:
+        if run_id is not None:
+            with self._roles_lock:
+                self._run_roles.pop(run_id, None)
+
     def on_llm_end(
         self,
         response: Any,
@@ -198,6 +300,7 @@ class CostAccumulator(BaseCallbackHandler):
         parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> None:
+        role = self._role_of(run_id)
         input_tokens, output_tokens, model_name = self._extract_usage(response)
         in_price, out_price = self._resolve_pricing(model_name)
         cost = (input_tokens / 1000.0) * in_price + (output_tokens / 1000.0) * out_price
@@ -208,9 +311,19 @@ class CostAccumulator(BaseCallbackHandler):
             int(ws.get("total_tokens", 0)) + input_tokens + output_tokens
         )
         ws["llm_call_count"] = int(ws.get("llm_call_count", 0)) + 1
+        by_role = dict(ws.get(LLM_CALLS_BY_ROLE_KEY) or {})
+        entry = dict(by_role.get(role) or {"calls": 0, "tokens": 0, "cost_usd": 0.0})
+        entry["calls"] = int(entry.get("calls", 0)) + 1
+        entry["tokens"] = int(entry.get("tokens", 0)) + input_tokens + output_tokens
+        entry["cost_usd"] = float(entry.get("cost_usd", 0.0)) + cost
+        by_role[role] = entry
+        ws[LLM_CALLS_BY_ROLE_KEY] = by_role
 
 
 __all__ = [
     "DEFAULT_COST_PER_1K_TOKENS",
+    "LLM_CALLS_BY_ROLE_KEY",
     "CostAccumulator",
+    "current_llm_role",
+    "llm_role",
 ]

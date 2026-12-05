@@ -27,6 +27,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from langgoap.actions import ActionSpec
+from langgoap.callbacks import llm_role
 from langgoap.goals import ConstraintSpec, GoalSpec
 from langgoap.types import ObjectiveDirection
 
@@ -384,11 +385,13 @@ class GoalInterpreter:
         Preserves the ``reasoning`` field for debugging/transparency.
         """
         messages = self.build_messages(request, world_state)
-        return cast(InterpretedGoal, self._structured_llm.invoke(messages))
+        with llm_role("decision"):
+            return cast(InterpretedGoal, self._structured_llm.invoke(messages))
 
     async def ainterpret_raw(
         self, request: str, world_state: dict[str, Any] | None = None
     ) -> InterpretedGoal:
         """Async variant of :meth:`interpret_raw`."""
         messages = self.build_messages(request, world_state)
-        return cast(InterpretedGoal, await self._structured_llm.ainvoke(messages))
+        with llm_role("decision"):
+            return cast(InterpretedGoal, await self._structured_llm.ainvoke(messages))

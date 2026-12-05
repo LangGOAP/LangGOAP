@@ -245,6 +245,8 @@ Constants:
    :nosignatures:
 
    langgoap.CostAccumulator
+   langgoap.llm_role
+   langgoap.current_llm_role
 ```
 
 Constants:
@@ -384,6 +386,7 @@ Constants:
    langgoap.LoggingTracer
    langgoap.MultiTracer
    langgoap.LangSmithTracer
+   langgoap.DecisionLogTracer
    langgoap.current_thread_id
 ```
 
