@@ -30,12 +30,13 @@ abort execution and trigger replanning.
 
 from __future__ import annotations
 
-import asyncio
 import logging
+from collections.abc import Generator
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, Protocol, runtime_checkable
 
+from langgoap._sansio import Batch, Outcome, drive_async, drive_sync
 from langgoap._worker import run_in_worker
 from langgoap.actions import ActionSpec
 
@@ -224,12 +225,38 @@ def _log_failures(
             )
 
 
+def guard_steps(
+    guards: list[ActionGuard | AsyncActionGuard],
+) -> Generator[Batch[ActionGuard | AsyncActionGuard], list[Outcome], list[GuardResult]]:
+    """The guard check as a sans-IO step function (see :mod:`langgoap._sansio`).
+
+    Yields every guard as one :class:`~langgoap._sansio.Batch` and receives
+    their outcomes in order.  Guards fail closed: an exception, or a result
+    that is not a :class:`GuardResult`, becomes a failed result with the
+    guard's ``on_error`` severity (``BLOCK`` unless it declares ``WARN``).
+    Failures are logged.
+    """
+    if not guards:
+        return []
+    outcomes = yield Batch(guards)
+    results = [
+        (
+            _guard_error(guard, f"raised: {outcome.error}")
+            if outcome.error is not None
+            else _checked(guard, outcome.value)
+        )
+        for guard, outcome in zip(guards, outcomes)
+    ]
+    _log_failures(guards, results)
+    return results
+
+
 def run_guards_sync(
     guards: list[ActionGuard | AsyncActionGuard],
     action: ActionSpec,
     world_state: dict[str, Any],
 ) -> list[GuardResult]:
-    """Run all guards synchronously and return one :class:`GuardResult` each.
+    """Run all guards synchronously, in order; one :class:`GuardResult` each.
 
     Guards fail closed.  A guard that raises, or returns something other than
     a :class:`GuardResult`, yields a failed result with its ``on_error``
@@ -247,45 +274,16 @@ def run_guards_sync(
         TypeError: A guard implements only ``acheck``.  Raised before any
             guard runs: skipping it would let the action through unchecked.
     """
-    # Bind the sync methods up front: this narrows the union for mypy 1.20
-    # and 2.4 (which no longer narrows on ``hasattr``), keeps accepting
-    # duck-typed guards that implement only ``check``, and refuses an
-    # async-only guard before any guard has side effects.
-    checks = []
     for guard in guards:
-        check = getattr(guard, "check", None)
-        if check is None:
+        if getattr(guard, "check", None) is None:
             raise TypeError(
                 f"Guard {guard.name!r} is async-only (it has acheck but no "
                 f"check) and cannot run on the sync path. Use "
                 f"GoapGraph.ainvoke / astart, or give the guard a check method."
             )
-        checks.append(check)
-
-    results: list[GuardResult] = []
-    for guard, check in zip(guards, checks):
-        try:
-            results.append(_checked(guard, check(action, world_state)))
-        except Exception as exc:
-            results.append(_guard_error(guard, f"raised: {exc}"))
-    _log_failures(guards, results)
-    return results
-
-
-async def _run_guard_async(
-    guard: ActionGuard | AsyncActionGuard,
-    action: ActionSpec,
-    world_state: dict[str, Any],
-) -> GuardResult:
-    try:
-        if hasattr(guard, "acheck"):
-            # Protocol duck-typing: hasattr confirms acheck exists on the union.
-            result = await guard.acheck(action, world_state)
-        else:
-            result = await run_in_worker(guard.check, action, world_state)
-    except Exception as exc:
-        return _guard_error(guard, f"raised: {exc}")
-    return _checked(guard, result)
+    return drive_sync(
+        guard_steps(guards), lambda guard: guard.check(action, world_state)
+    )
 
 
 async def run_guards_async(
@@ -295,10 +293,9 @@ async def run_guards_async(
 ) -> list[GuardResult]:
     """Run all guards concurrently via :func:`asyncio.gather`.
 
-    Sync guards are dispatched to a thread executor; async guards are awaited
-    directly.  Guards fail closed: a guard that raises, or returns something
-    other than a :class:`GuardResult`, yields a failed result with its
-    ``on_error`` severity (``BLOCK`` unless the guard declares ``WARN``).
+    Sync guards are dispatched to a worker thread; async guards are awaited
+    directly.  Results and failure handling are those of
+    :func:`run_guards_sync` (one step function serves both).
 
     Args:
         guards:      Guards to run.
@@ -306,17 +303,15 @@ async def run_guards_async(
         world_state: Current world state snapshot.
 
     Returns:
-        :class:`GuardResult` for every guard.
+        :class:`GuardResult` for every guard, in order.
     """
-    if not guards:
-        return []
-    results: list[GuardResult] = list(
-        await asyncio.gather(
-            *(_run_guard_async(g, action, world_state) for g in guards)
-        )
-    )
-    _log_failures(guards, results)
-    return results
+
+    async def call(guard: ActionGuard | AsyncActionGuard) -> Any:
+        if hasattr(guard, "acheck"):
+            return await guard.acheck(action, world_state)
+        return await run_in_worker(guard.check, action, world_state)
+
+    return await drive_async(guard_steps(guards), call)
 
 
 def has_blocking_failure(results: list[GuardResult]) -> bool:

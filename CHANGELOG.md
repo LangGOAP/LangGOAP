@@ -99,6 +99,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed plus its declared effects. Checkpoints nest under the parent's and
   interrupts inside the sub-graph pause the parent. Sync and async.
 
+- Sensors and guards run through one sans-IO step function each
+  (`langgoap._sansio`, `sensor_steps`, `guard_steps`) driven by thin sync and
+  async drivers, so ordering, fail-closed handling and logging exist once
+  (#146, step 1). Behaviour is otherwise unchanged, pinned by a sync/async
+  parity matrix.
+
 ### Fixed
 
 - Every published notebook now runs in CI (#136): a `Notebooks` job runs
@@ -163,6 +169,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that the run reported as achieved at once, with no plan. A serialised
   goal (it has a `kind` key, or the `conditions` / `goals` keys of a
   pre-0.2 one) still passes through unchanged.
+
+- A sensor that returns something other than a mapping is logged and
+  skipped on both paths; it was recorded in the sensor results before the
+  merge into the world state failed (#146).
+
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
   the A* and pipeline strategies do (#178). It had no `_with_tracer` hook, so
   `GoapGraph(strategy=MCTSStrategy(), tracer=t, record_expansions=True)`
