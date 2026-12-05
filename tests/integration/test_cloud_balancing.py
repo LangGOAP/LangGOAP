@@ -158,23 +158,36 @@ class TestCloudBalancingInfeasible:
         )
         assert plan_obj is not None
         assert plan_obj.metadata.csp is not None
-        # Default max_alternatives=8 explores 9 of the 16 placements, so the
-        # pipeline honestly reports candidate exhaustion rather than claiming
-        # global infeasibility (issue #126).
-        assert plan_obj.metadata.csp.status == CSPStatus.NO_FEASIBLE_CANDIDATE
-        assert plan_obj.metadata.csp.plans_evaluated == 9
-        assert plan_obj.metadata.csp.candidates_truncated is True
+        # The resource-constrained search (#152) covers all 16 placements
+        # without enumerating them, so the cap is proven infeasible.
+        assert plan_obj.metadata.csp.status == CSPStatus.INFEASIBLE
+        assert plan_obj.metadata.csp.proven is True
+        assert plan_obj.metadata.csp.candidates_truncated is False
 
-        # Raising max_alternatives past the 15 alternatives exhausts the
-        # frontier and yields INFEASIBLE.
+        # With the search capped, the enumeration fallback still reports
+        # candidate exhaustion honestly (#126), and exhausting the 16
+        # placements yields an unproven INFEASIBLE.
+        bounded = pipeline_plan(
+            PlanningState.from_dict(cloud_balancing_start()),
+            goal,
+            actions,
+            max_labels=1,
+        )
+        assert bounded is not None and bounded.metadata.csp is not None
+        assert bounded.metadata.csp.status == CSPStatus.NO_FEASIBLE_CANDIDATE
+        assert bounded.metadata.csp.plans_evaluated == 9
+        assert bounded.metadata.csp.candidates_truncated is True
+        assert bounded.metadata.csp.proven is False
         exhaustive = pipeline_plan(
             PlanningState.from_dict(cloud_balancing_start()),
             goal,
             actions,
             max_alternatives=20,
+            max_labels=1,
         )
         assert exhaustive is not None
         assert exhaustive.metadata.csp is not None
         assert exhaustive.metadata.csp.status == CSPStatus.INFEASIBLE
         assert exhaustive.metadata.csp.plans_evaluated == 16
         assert exhaustive.metadata.csp.candidates_truncated is False
+        assert exhaustive.metadata.csp.proven is False

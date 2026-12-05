@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Resource-constrained search (#152): with hard `max` limits, no hard `min`
+  and non-negative resources, the pipeline plans with the resources
+  (`langgoap.planner.rcsp.resource_constrained_plan`): labels carry the
+  accumulated resource vector, are pruned over a limit and dropped when
+  dominated. It returns the cheapest plan that fits, or proves none does;
+  `CSPMetadata.proven` marks both, and a proven no-plan explanation says
+  so. `max_labels` (pipeline and `TwoPhasePipelineStrategy`) caps the
+  search, falling back to candidate enumeration. `pareto_frontier` gives
+  the true Pareto frontier over cost and `Minimize` objectives (NAMOA*).
+
+### Changed
+
+- #126's reproduction now plans `vendor15` instead of reporting
+  `NO_FEASIBLE_CANDIDATE`, and impossible hard caps report a proven
+  `INFEASIBLE` rather than candidate exhaustion. On the pipeline with a
+  hard limit the search is also faster than the enumeration it replaces
+  (`tests/benchmarks/test_rcsp_bench.py`, mean: 200 vendors 3.57 ms ->
+  0.89 ms, 12 two-option stages 1.73 ms -> 1.05 ms).
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as

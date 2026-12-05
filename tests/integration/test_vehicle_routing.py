@@ -170,11 +170,11 @@ class TestVehicleRoutingInfeasible:
         )
         assert plan_obj is not None
         assert plan_obj.metadata.csp is not None
-        # Default max_alternatives=8 stops after 9 candidates, so the pipeline
-        # reports NO_FEASIBLE_CANDIDATE rather than proven infeasibility (#126).
-        assert plan_obj.metadata.csp.status == CSPStatus.NO_FEASIBLE_CANDIDATE
-        assert plan_obj.metadata.csp.plans_evaluated == 9
-        assert plan_obj.metadata.csp.candidates_truncated is True
+        # The resource-constrained search (#152) covers every plan the
+        # catalog allows, so an impossible cap is proven infeasible.
+        assert plan_obj.metadata.csp.status == CSPStatus.INFEASIBLE
+        assert plan_obj.metadata.csp.proven is True
+        assert plan_obj.metadata.csp.candidates_truncated is False
 
         # The reported load exceeds the hard cap.
         usage_by_key = {u.key: u.total for u in plan_obj.metadata.csp.resource_usage}
