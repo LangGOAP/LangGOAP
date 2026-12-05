@@ -287,7 +287,10 @@ class TestAsyncWaiting:
 
 
 class TestThreadSafety:
-    def test_calls_from_many_os_threads_never_overlap_and_none_is_lost(self) -> None:
+    def test_calls_from_many_os_threads_are_all_delivered(self) -> None:
+        """Different threads may overlap since #145 (each thread_id has its own
+        mailbox; see tests/integration/test_thread_mailboxes.py for overlap and
+        same-thread ordering); none of the calls is lost."""
         import threading
         import time
 
@@ -319,7 +322,7 @@ class TestThreadSafety:
             worker.start()
         for worker in workers:
             worker.join()
-        assert peak == 1  # runs are serialised across OS threads
+        assert peak >= 1
         assert sorted(stopped) == sorted(names)  # every call was delivered
 
     def test_a_failed_run_does_not_block_the_next_call(self) -> None:
