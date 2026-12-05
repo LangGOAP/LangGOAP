@@ -11,15 +11,16 @@ from __future__ import annotations
 import inspect
 import random
 from collections.abc import Iterable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from langgraph.errors import GraphInterrupt
 from langgraph.types import interrupt
 
+from langgoap._sansio import Steps
 from langgoap.actions import ActionContractError, ActionSpec, wait_wakes_on
 from langgoap.goals import GoalSpec, MultiGoal
-from langgoap.graph.nodes._helpers import logger
+from langgoap.graph.nodes._helpers import logger, ok
 from langgoap.graph.state import (
     GUARD_BLOCKED_ERROR_PREFIX,
     HUMAN_APPROVAL_DENIED_ERROR_PREFIX,
@@ -116,8 +117,7 @@ def _validate_effects_mode(value: str) -> EffectsMode:
 class StillWaiting(Exception):
     """A wait looked after a resume and nothing it watches has changed.
 
-    Raised by :meth:`Observation.settle_sync` and :meth:`settle_async` with
-    the wait's name and the world state as the wait left it.  The executors
+    Raised by :meth:`Observation.settle_steps` with the wait's name and the world state as the wait left it.  The executors
     turn it into :func:`_still_waiting`: no step is taken and nothing is
     recorded, so the observer routes back to the same step and the wait
     pauses again in a fresh task.  Looping on ``interrupt()`` inside one task
@@ -272,8 +272,6 @@ class Observation:
                 await outcome
         return await self._sense_async(world_state)
 
-    # -- sync ------------------------------------------------------------
-
     def _sense_sync(self, world_state: dict[str, Any]) -> dict[str, Any]:
         sensed: dict[str, Any] = {}
         for name, updates in run_sensors_sync(self.sensors, dict(world_state)):
@@ -282,7 +280,15 @@ class Observation:
             sensed.update(updates)
         return sensed
 
-    def settle_sync(
+    async def _sense_async(self, world_state: dict[str, Any]) -> dict[str, Any]:
+        sensed: dict[str, Any] = {}
+        for name, updates in await run_sensors_async(self.sensors, dict(world_state)):
+            if self._tracer is not None:
+                await self._tracer.aon_sensor_complete(name, updates)
+            sensed.update(updates)
+        return sensed
+
+    def settle_steps(
         self,
         raw: Any,
         action: ActionSpec,
@@ -290,11 +296,17 @@ class Observation:
         *,
         transition_model: TransitionModel | None = None,
         rng: random.Random | None = None,
-    ) -> bool:
-        """Bring ``world_state`` to the action's outcome, in place.
+    ) -> Steps[bool]:
+        """Bring ``world_state`` to the action's outcome, in place (#146).
 
-        Returns ``True`` only when a returned dict was applied as the truth
-        (``effect_mode="declared"``), the one case the default effect check covers.
+        Written once for both drivers: it yields :class:`_Look` and
+        :class:`_SenseAll` requests, answered by :meth:`answer_sync` or
+        :meth:`answer_async`.  Returns ``True`` only when a returned dict was
+        applied as the truth (``effect_mode="declared"``), the one case the
+        default effect check covers.
+
+        Dynamic effects and the transition model are called inline: both are
+        sync-only APIs, called the same way under either driver.
         """
         if action.is_wait:
             if isinstance(raw, dict):
@@ -310,7 +322,7 @@ class Observation:
             elif not wait_wakes_on(action, resumed):  # not an event it hears (#122)
                 raise StillWaiting(action.name, world_state)
             else:
-                sensed = self.look_sync(action, world_state)
+                sensed = ok((yield _Look(action, world_state)))
             fresh = self.changed(action, world_state, sensed)
             if fresh is None:
                 raise StillWaiting(action.name, world_state)
@@ -322,58 +334,45 @@ class Observation:
             )
         self._assume(raw, action, world_state, transition_model, rng)
         if self.mode == "observed":
-            sensed = self._sense_sync(world_state)
+            sensed = ok((yield _SenseAll(world_state)))
             world_state.update({k: sensed[k] for k in self.keys(action) if k in sensed})
         return False
 
-    # -- async -----------------------------------------------------------
+    def answer_sync(self, request: Any) -> Any:
+        """Answer one :meth:`settle_steps` request on the sync path."""
+        if isinstance(request, _Look):
+            return self.look_sync(request.action, request.world_state)
+        if isinstance(request, _SenseAll):
+            return self._sense_sync(request.world_state)
+        raise TypeError(f"unknown observation request: {request!r}")
 
-    async def _sense_async(self, world_state: dict[str, Any]) -> dict[str, Any]:
-        sensed: dict[str, Any] = {}
-        for name, updates in await run_sensors_async(self.sensors, dict(world_state)):
-            if self._tracer is not None:
-                await self._tracer.aon_sensor_complete(name, updates)
-            sensed.update(updates)
-        return sensed
+    async def answer_async(self, request: Any) -> Any:
+        """Answer one :meth:`settle_steps` request on the async path."""
+        if isinstance(request, _Look):
+            return await self.look_async(request.action, request.world_state)
+        if isinstance(request, _SenseAll):
+            return await self._sense_async(request.world_state)
+        raise TypeError(f"unknown observation request: {request!r}")
 
-    async def settle_async(
-        self,
-        raw: Any,
-        action: ActionSpec,
-        world_state: dict[str, Any],
-        *,
-        transition_model: TransitionModel | None = None,
-        rng: random.Random | None = None,
-    ) -> bool:
-        """Async sibling of :meth:`settle_sync`."""
-        if action.is_wait:
-            if isinstance(raw, dict):
-                world_state.update(raw)
-            resumed = _pause(action, self._wait_payload(action))
-            pre = self.presensed(resumed)
-            if pre is not None:  # the thread API looked already (#116)
-                for key in pre.get("removed", ()):
-                    world_state.pop(key, None)
-                world_state.update(pre["updates"])
-                sensed = pre["sensed"]
-            elif not wait_wakes_on(action, resumed):  # not an event it hears (#122)
-                raise StillWaiting(action.name, world_state)
-            else:
-                sensed = await self.look_async(action, world_state)
-            fresh = self.changed(action, world_state, sensed)
-            if fresh is None:
-                raise StillWaiting(action.name, world_state)
-            world_state.update(fresh)
-            return False
-        if self.mode == "declared":
-            return _apply_result(
-                raw, action, world_state, transition_model=transition_model, rng=rng
-            )
-        self._assume(raw, action, world_state, transition_model, rng)
-        if self.mode == "observed":
-            sensed = await self._sense_async(world_state)
-            world_state.update({k: sensed[k] for k in self.keys(action) if k in sensed})
-        return False
+
+@dataclass(frozen=True)
+class _Look:
+    """Run a resumed wait's ``on_resume``, then the sensors."""
+
+    action: ActionSpec
+    world_state: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class _SenseAll:
+    """Run the sensors over ``world_state``; the reply is what they reported."""
+
+    world_state: dict[str, Any]
+
+
+#: The requests :class:`Observation` answers (:meth:`Observation.settle_steps`
+#: yields them; the executor's reconcile asks for :class:`_SenseAll`).
+OBSERVATION_REQUESTS = (_Look, _SenseAll)
 
 
 def _build_success(
