@@ -560,6 +560,21 @@ a number rather than failing the render. In Jupyter a `Plan` displays as
 Markdown offline; set `LANGGOAP_DISPLAY_PNG=1` to fetch a PNG from
 mermaid.ink instead.
 
+**Calibration.** Declared costs and effects are guesses; real runs say
+what actions cost, how long they take, how often they fail and what they
+do. `langgoap.calibration.CalibrationTracer(by=("region",), path=...)`
+records one observation per attempt; `tracer.snapshot()` (or
+`build_snapshot(observations)`, or `langgoap calibrate obs.jsonl -o
+snap.json --previous old.json`) freezes them into a `CalibrationSnapshot`
+whose version is a hash of its planning-relevant content, chained to the
+snapshot it replaces and diffable against it. `snapshot.apply_costs(actions,
+account_for_failures=True)` returns the actions with observed costs (a
+frozen per-feature cost function when `by` is set, divided by the success
+rate when asked), and `snapshot.transition_model()` an
+`EmpiricalTransitionModel` that MCTS rollouts sample observed outcomes
+from. Plan from a snapshot, never from live statistics, so a run plans the
+same way tomorrow; a snapshot edited by hand is refused on load.
+
 ## Command line and deployment
 
 The `langgoap` CLI loads actions from a Python module. `langgoap plan`
