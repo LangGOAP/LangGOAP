@@ -516,8 +516,9 @@ class GoapGraph:
 
         Args:
             goal: A :class:`~langgoap.goals.GoalSpec`,
-                :class:`~langgoap.goals.MultiGoal`, or an already
-                serialised goal dict.
+                :class:`~langgoap.goals.MultiGoal`, a dict of goal
+                conditions (as for :meth:`invoke`), or an already serialised
+                goal dict (one with a ``kind`` key).
             world_state: Initial world state (defaults to an empty dict).
         """
         return {

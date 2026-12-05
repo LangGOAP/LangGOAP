@@ -305,7 +305,13 @@ def goal_to_state(
     is additionally kept in a process-local registry and tagged with a
     token so :func:`goal_from_state` can hand the original object back
     within this process.  Inside :func:`pinning_goals` the token is pinned.
-    Dicts pass through unchanged.
+
+    A serialised goal (tagged with ``kind``, or an untagged pre-0.2 dict
+    with ``conditions`` or ``goals``) passes through unchanged.  Any other
+    dict is goal *conditions*, as at every other entry point (#192): without
+    this, ``initial_state({"charged": True})`` read as an empty goal that
+    was achieved at once.  A condition key literally named ``kind``,
+    ``conditions`` or ``goals`` needs an explicit ``GoalSpec``.
     """
     if goal is None:
         return None
@@ -324,10 +330,18 @@ def goal_to_state(
             data[_LIVE_KEY] = token
         return data
     if isinstance(goal, Mapping):
-        return dict(goal)
+        if not goal or not _SERIALISED_GOAL_KEYS.isdisjoint(goal):
+            return dict(goal)
+        return GoalSpec(conditions=dict(goal)).to_dict()
     raise TypeError(
         f"goal must be a GoalSpec, MultiGoal or dict, got {type(goal).__name__}"
     )
+
+
+#: Keys that mark a dict as a serialised goal rather than goal conditions:
+#: the ``kind`` tag every ``to_dict`` writes, and the ``conditions`` /
+#: ``goals`` keys an untagged pre-0.2 goal is read by.
+_SERIALISED_GOAL_KEYS = frozenset({"kind", "conditions", "goals"})
 
 
 def goal_from_state(

@@ -155,6 +155,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `create_goap_agent` and the sub-graph helpers do not forward (#148); the
   screencast README shows its dashes instead of `\u2014` escapes and lists
   all seven demos.
+
+- `GoapGraph.initial_state(goal, ...)` and a raw `{"goal": {...}}` input to
+  the compiled graph read a plain dict as goal conditions, as `invoke`,
+  `start` and `GoapGraph(goal=...)` always did (#192). They used to read it
+  as an already serialised goal, so `{"charged": True}` became an empty goal
+  that the run reported as achieved at once, with no plan. A serialised
+  goal (it has a `kind` key, or the `conditions` / `goals` keys of a
+  pre-0.2 one) still passes through unchanged.
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
   the A* and pipeline strategies do (#178). It had no `_with_tracer` hook, so
   `GoapGraph(strategy=MCTSStrategy(), tracer=t, record_expansions=True)`
