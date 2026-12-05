@@ -335,6 +335,7 @@ STATE_DEFAULTS: Mapping[str, Any] = {
     "no_plan_explanation": None,
     "reflection_context": [],
     "prepared_wait": None,
+    "compensation": None,
 }
 
 
@@ -490,6 +491,12 @@ class GoapState(TypedDict, total=False):
         prepare it again when a resume that changed nothing sends it back to
         the same step; ``None`` otherwise.  Cleared when the wait ends and
         by every new plan.
+    ``compensation``
+        Set while the run compensates (issue #143): ``goal`` (the original
+        goal, serialised), ``status`` and ``reason`` (how it was lost),
+        ``allowed`` (the compensating actions the planner may use, or
+        ``None`` under ``compensate_with="any"``) and ``explanation`` (the
+        original ``no_plan_explanation``).  ``None`` otherwise.
     ``no_plan_explanation``
         Serialised :class:`~langgoap.planner.explain.NoPlanExplanation`
         (via ``.to_dict()``) produced when A* returns ``None``.  ``None``
@@ -529,6 +536,7 @@ class GoapState(TypedDict, total=False):
     reflection_context: list[str]
     wall_clock_started_at: float | None
     prepared_wait: str | None
+    compensation: dict[str, Any] | None
 
 
 def interrupt_payload(pending: Any) -> dict[str, Any]:
@@ -637,6 +645,7 @@ class GoapStateChannels(TypedDict, total=False):
     reflection_context: list[str]
     wall_clock_started_at: float | None
     prepared_wait: str | None
+    compensation: dict[str, Any] | None
 
 
 __all__ = [

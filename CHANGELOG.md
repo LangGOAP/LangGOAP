@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Compensation as planning (#143): `GoalPolicy(safe_goal=..., compensate_with=)`
+  and `ActionSpec(compensates=...)` (also on `goap_action` and `GoapAction`).
+  A run that would end `failed` or `no_plan` re-plans from the current world
+  to the safe goal with the actions that compensate what already ran, and
+  ends `compensated` (or `failed` with a `compensation_failed` reason).
+  New `ReplanKind.COMPENSATION`, which does not count against `max_replans`;
+  new `state["compensation"]`.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
