@@ -52,6 +52,37 @@ class TestExecutorOption:
         assert result["status"] == "goal_achieved"
         assert [h.action_name for h in result["execution_history"]] == ["a", "b", "c"]
 
+    def test_parallel_does_not_overlap_an_action_with_one_that_breaks_it(
+        self,
+    ) -> None:
+        """``lock`` closes the door ``walk_through`` needs open.  Run side by
+        side, the door could close mid-walk, so they get one wave each."""
+        actions = [
+            ActionSpec(
+                name="walk_through",
+                preconditions={"door_open": True},
+                effects={"inside": True},
+                execute=lambda ws: {"inside": True},
+            ),
+            ActionSpec(
+                name="lock",
+                effects={"locked": True, "door_open": False},
+                execute=lambda ws: {"locked": True, "door_open": False},
+            ),
+        ]
+        graph = GoapGraph(actions, executor="parallel")
+        goal = GoalSpec(conditions={"inside": True, "locked": True})
+        sizes = []
+        final: dict[str, object] = {}
+        for chunk in graph.compile().stream(
+            graph.initial_state(goal, {"door_open": True}), stream_mode="updates"
+        ):
+            if "executor" in chunk:
+                sizes.append(len(chunk["executor"].get("execution_history", [])))
+                final = chunk["executor"].get("world_state", final)
+        assert sizes == [1, 1]
+        assert final == {"door_open": False, "inside": True, "locked": True}
+
     def test_unknown_executor_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="executor"):
             GoapGraph(_diamond(), executor="turbo")  # type: ignore[arg-type]
