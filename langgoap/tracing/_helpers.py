@@ -92,6 +92,9 @@ def describe_result(result: Any) -> Any:
     payload = {name: jsonable(getattr(result, name, None)) for name in fields}
     if all(v is None for v in payload.values()):
         return jsonable(result)
+    kind = getattr(result, "failure_kind", None)
+    if kind is not None:  # why a failure failed (#137)
+        payload["failure_kind"] = getattr(kind, "value", kind)
     return payload
 
 

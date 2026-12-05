@@ -26,6 +26,7 @@ when the two drift apart.
    :toctree: generated
    :nosignatures:
 
+   langgoap.ActionContractError
    langgoap.ActionSpec
    langgoap.EffectFunction
    langgoap.GoapAction
@@ -352,6 +353,7 @@ Constants:
    langgoap.Maximize
    langgoap.Minimize
    langgoap.ObjectiveDirection
+   langgoap.FailureKind
    langgoap.ReplanKind
    langgoap.ReplanStrategy
 ```

@@ -34,7 +34,7 @@ from langgraph.errors import (
     create_error_message,
 )
 
-from langgoap.actions import ActionSpec, ensure_unique_action_names
+from langgoap.actions import ActionContractError, ActionSpec, ensure_unique_action_names
 from langgoap.graph.nodes._execution import (
     HistoryState,
     Observation,
@@ -304,8 +304,10 @@ class ParallelGoapExecutor:
         sensors: list[Sensor | AsyncSensor] | None = None,
         effects: str = "declared",
         always_observe: Iterable[str] = (),
+        strict_contracts: bool = False,
     ) -> None:
         self._history_state = _validate_history_state(history_state)
+        self._strict_contracts = strict_contracts
         # See ``GoapExecutor.__init__`` for the SafeTracerProxy rationale.
         self._tracer: PlanningTracer = SafeTracerProxy(tracer or NullTracer())
         self._observation = Observation(
@@ -465,10 +467,18 @@ class ParallelGoapExecutor:
                 rng=self._rng,
             )
             result = _build_success(
-                action, idx, state_before, ws_snapshot, check_effects=returned_dict
+                action,
+                idx,
+                state_before,
+                ws_snapshot,
+                check_effects=returned_dict,
+                failure_counts=state.get("action_failure_counts", {}),
+                strict_contracts=self._strict_contracts,
             )
         except GraphBubbleUp:  # interrupt() inside an action: let LangGraph pause
             raise
+        except ActionContractError:
+            raise  # strict_contracts: a modeling error stops the run
         except StillWaiting:
             raise  # handled by _run_wave_sync
         except Exception as exc:
@@ -627,12 +637,20 @@ class ParallelGoapExecutor:
                 rng=self._rng,
             )
             result = _build_success(
-                action, idx, state_before, ws_snapshot, check_effects=returned_dict
+                action,
+                idx,
+                state_before,
+                ws_snapshot,
+                check_effects=returned_dict,
+                failure_counts=state.get("action_failure_counts", {}),
+                strict_contracts=self._strict_contracts,
             )
         except (
             GraphBubbleUp
         ):  # interrupt() inside an action: let LangGraph pause the graph
             raise
+        except ActionContractError:
+            raise  # strict_contracts: a modeling error stops the run
         except StillWaiting:
             raise  # handled by _run_wave_async
         except Exception as exc:

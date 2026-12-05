@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `FailureKind` and `ActionResult.failure_kind` (#137): every failed action
+  is typed `transient`, `rejected`, `contract_violation`, `guard_denied` or
+  `human_denied`, stored in the checkpoint and shown to tracers. The
+  observer and the planner's explanations key on it instead of on
+  error-text prefixes. A record from an older checkpoint gets the kind its
+  error text implies.
+- `GoapGraph(strict_contracts=True)` raises the new `ActionContractError`
+  when an action breaks its declared-effects contract (#137).
+
+### Changed
+
+- **Behaviour change:** under `effects="declared"`, a returned dict that
+  misses a declared effect key is now a `contract_violation`: blacklisted
+  on the first occurrence instead of retried up to `max_retries`, since the
+  same code answers the same way (#137). Its error names the remedies
+  (return the declared effects, return `None`, or `effects="merged"`), and
+  a `no_plan_explanation` lists it under `contract_violations` instead of
+  suggesting more retries. The concepts guide documents the
+  declared-effects contract, including why a partial dict is not merged by
+  default.
+
 ### Fixed
 
 - `GoapResult` is the one way to read a result from any entry point (#135).
