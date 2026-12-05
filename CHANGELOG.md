@@ -147,6 +147,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ones included; `render_catalog` writes the candidates as Python for
   review. Nothing is applied automatically.
 
+- Drift detection (#163): `detect_drift(histories, actions, *, by=(),
+  min_samples=1, min_rate=0.0)` aggregates where successful executions left
+  a declared effect at another value, per action, key and context (the
+  `by` keys before the action ran); `DriftTracer` collects the same live
+  across runs and sees full snapshots under any `history_state`.
+  `DriftReport.to_markdown()` / `to_dict()` present the findings for review
+  (`to_dict()` writes a removed key as `{"unset": true}`, apart from an
+  explicit `None`); nothing is applied.
+
 ### Fixed
 
 - Every published notebook now runs in CI (#136): a `Notebooks` job runs

@@ -605,6 +605,17 @@ before. The loop also writes progress to LangGraph's custom stream:
 fields of `GoapStreamEvent`. A live UI reads these instead of scraping
 tracer output; nothing is written when no one streams.
 
+**Drift.** The observer re-plans on each deviation, but does not say that an
+action keeps missing in some situation. `detect_drift(results, actions,
+by=("weather",))` compares each successful execution's declared effects with
+the state after it and aggregates the deviations per action, key and
+context; `DriftTracer(by=...)` collects the same live across runs, before
+`history_state` compacts the snapshots. `report.to_markdown()` reads like
+"`assign_driver` leaves `driver_assigned=False` instead of `True` in 50% of
+executions (5 of 10) when `weather='storm'`.", which is a prompt for a
+reviewed catalog change (a precondition, a cost, a transition model).
+Nothing is applied automatically.
+
 **Waits.** `ActionSpec.wait(name, preconditions, effects, ...)` is an action
 that pauses the graph until the world changes. It interrupts with
 `{"type": "goap_action_wait", "action": name}`; every resume makes it call
