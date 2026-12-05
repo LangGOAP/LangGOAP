@@ -374,6 +374,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`tests/benchmarks/test_rcsp_bench.py`, mean: 200 vendors 3.57 ms ->
   0.89 ms, 12 two-option stages 1.73 ms -> 1.05 ms).
 
+- Delete-relaxation planner heuristics (`h_max`, `lm_cut`, `h_add`, `h_ff`) in
+  `langgoap.planner.heuristics` and Strong Stubborn Set partial-order reduction
+  (`StubbornSetPruner`) in `langgoap.planner.por`, wired into `plan()`,
+  `AStarStrategy`, and `AnytimePlanningStrategy` (#156). The defaults,
+  `heuristic="auto"` and `partial_order_reduction="auto"`, first run the
+  classic goal-count search unchanged (no relaxed task, no pruner is built);
+  a search still open after 1,000 expansions restarts with partial-order
+  reduction (and `h_ff` when `weight > 1`), and the reduction turns itself
+  off when it prunes under 5% of successors over 256 expansions. `lm_cut`
+  and `h_ff` stay available by name. Measured on the default `plan()` call
+  against the previous release's search, with equal plan costs everywhere:
+  independent chains 6x4 267 ms -> 17 ms, gripper (4 balls) 3.3 ms -> 3.1 ms,
+  logistics 5.1 ms -> 5.1 ms; the small searches in
+  `tests/benchmarks/test_astar_bench.py` change by 0–7% (about 1–2 µs of
+  fixed setup per call). Classical STRIPS
+  benchmarks (independent chains, blocks world, gripper, logistics) live in
+  `tests/benchmarks/test_classical_domains_bench.py`:
+
+  | Domain | `goal_count` (no POR) | `lm_cut` + POR (optimal) | `h_ff` (`w=2`, POR) |
+  |--------|-----------------------|--------------------------|---------------------|
+  | Chains 4x4 (cost 16) | 611 nodes (46.0 ms) | 17 nodes (1.5 ms) | 17 nodes (0.5 ms) |
+  | Chains 6x4 (cost 24) | 15,563 nodes (293.4 ms) | 25 nodes (4.4 ms) | 25 nodes (0.8 ms) |
+  | Chains 7x5 (cost 35) | 279,936 nodes (8.6–21 s) | 36 nodes (11.9 ms) | 36 nodes (1.5 ms) |
+  | Blocks Sussman (cost 6) | 12 nodes | 8 nodes | 9 nodes |
+  | Gripper 4 balls (cost 11) | 241 nodes | 99 nodes | 14 nodes |
+  | Logistics 2c 2p (cost 18) | 363 nodes | 71 nodes | 22 nodes |
+
 ### Fixed
 
 - Passing a plain function as a sensor no longer raises a `DeprecationWarning` on Python 3.14: the async check uses `inspect.iscoroutinefunction` instead of the deprecated `asyncio.iscoroutinefunction`.

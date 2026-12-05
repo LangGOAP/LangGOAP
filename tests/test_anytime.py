@@ -141,12 +141,12 @@ class _SearchCompleteRecorder:
 class TestFallbackNodeAccounting:
     def _domain(self) -> tuple[list[ActionSpec], GoalSpec]:
         actions = [
-            ActionSpec(name="only_g", effects={"g": True}),
-            ActionSpec(name="make_q", effects={"q": True}),
-            # Covers ``g`` for the reachability pre-check but can never run.
-            ActionSpec(
-                name="fake_g", preconditions={"never": True}, effects={"g": True}
-            ),
+            ActionSpec(name="only_g", effects={"g": True, "q": True}),
+            # Mutually clobbering actions: reachable under delete relaxation so
+            # the blacklisted search genuinely expands states before exhausting
+            # the open list, yet impossible to satisfy together without only_g.
+            ActionSpec(name="make_g_not_q", effects={"g": True, "q": False}),
+            ActionSpec(name="make_q_not_g", effects={"q": True, "g": False}),
         ]
         goal = GoalSpec(
             conditions={"g": True, "q": True},

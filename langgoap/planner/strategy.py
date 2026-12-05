@@ -30,7 +30,9 @@ from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
+from langgoap.planner.astar import PartialOrderReduction
 from langgoap.planner.astar import plan as astar_plan
+from langgoap.planner.heuristics import VALID_HEURISTICS, HeuristicName
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.planner.rcsp import DEFAULT_MAX_LABELS
 from langgoap.planner.types import Plan
@@ -118,6 +120,17 @@ class AStarStrategy:
             the strategy its own tracer, so passing ``strategy=AStarStrategy()``
             explicitly keeps the same tracing as the default (#63).
         record_expansions: Emit ``on_search_expand`` per expanded node.
+        heuristic: Heuristic to guide search (``"auto"``, ``"lm_cut"``,
+            ``"h_max"``, ``"h_ff"``, ``"h_add"``, ``"goal_count"``; #156).
+            ``"auto"`` runs the classic goal-count search and escalates to
+            partial-order reduction (and ``h_ff`` when weighted) only after
+            :data:`~langgoap.planner.astar.AUTO_ESCALATE_AFTER` expansions.
+        partial_order_reduction: Strong Stubborn Set pruning of commuting
+            actions (#156): ``"auto"`` (default) applies it when ``"auto"``
+            escalates (always, for an explicit heuristic), ``True`` always,
+            ``False`` never.
+        weight: Heuristic inflation factor ``f = g + weight * h`` when
+            ``time_budget_ms`` is ``None`` (default ``1.0`` = optimal).
     """
 
     def __init__(
@@ -126,10 +139,23 @@ class AStarStrategy:
         time_budget_ms: float | None = None,
         tracer: Any = None,
         record_expansions: bool = False,
+        heuristic: HeuristicName = "auto",
+        partial_order_reduction: PartialOrderReduction = "auto",
+        weight: float = 1.0,
     ) -> None:
+        if heuristic not in VALID_HEURISTICS:
+            raise ValueError(
+                f"Unknown heuristic {heuristic!r}; expected one of "
+                f"{sorted(VALID_HEURISTICS)}"
+            )
+        if weight < 1.0:
+            raise ValueError(f"weight must be >= 1.0, got {weight!r}")
         self._time_budget_ms = time_budget_ms
         self._tracer = tracer
         self._record_expansions = record_expansions
+        self._heuristic: HeuristicName = heuristic
+        self._partial_order_reduction = partial_order_reduction
+        self._weight = weight
 
     def _with_tracer(self, tracer: Any, record_expansions: bool) -> AStarStrategy:
         """A copy reporting to ``tracer``, unless one was set at construction."""
@@ -154,6 +180,9 @@ class AStarStrategy:
             time_budget_ms=self._time_budget_ms,
             tracer=self._tracer,
             record_expansions=self._record_expansions,
+            heuristic=self._heuristic,
+            partial_order_reduction=self._partial_order_reduction,
+            weight=self._weight,
         )
 
 
@@ -399,6 +428,12 @@ class AnytimePlanningStrategy:
         time_budget_ms: Wall-clock budget in milliseconds.
         inner: Strategy to wrap.  ``None`` (default) or an
             :class:`AStarStrategy` uses the native anytime A* path.
+        heuristic: For the default inner A* (see :class:`AStarStrategy`).
+        partial_order_reduction: For the default inner A*.
+
+    Raises:
+        TypeError: ``heuristic`` or ``partial_order_reduction`` given with
+            ``inner``: configure the inner strategy instead.
     """
 
     def __init__(
@@ -406,10 +441,26 @@ class AnytimePlanningStrategy:
         time_budget_ms: float,
         *,
         inner: PlanningStrategy | None = None,
+        heuristic: HeuristicName | None = None,
+        partial_order_reduction: PartialOrderReduction | None = None,
     ) -> None:
+        if inner is not None and (
+            heuristic is not None or partial_order_reduction is not None
+        ):
+            raise TypeError(
+                "AnytimePlanningStrategy: heuristic= and partial_order_reduction= "
+                "configure the default inner A*; with inner=, set them on the "
+                "inner strategy instead"
+            )
         self._budget_ms = time_budget_ms
         self._inner: PlanningStrategy = inner or AStarStrategy(
-            time_budget_ms=time_budget_ms
+            time_budget_ms=time_budget_ms,
+            heuristic=heuristic if heuristic is not None else "auto",
+            partial_order_reduction=(
+                partial_order_reduction
+                if partial_order_reduction is not None
+                else "auto"
+            ),
         )
 
     def _with_tracer(
