@@ -571,6 +571,13 @@ renders a plan, and `langgoap deploy-init` writes a LangGraph deployment.
 `langgraph dev` serves the graph with an `/mcp` endpoint and `langgraph
 deploy` ships it to LangGraph Platform.
 
+**The story of a run.** The final state's `plan` is only the last plan,
+so `plan_log` keeps every plan the planner made: its action names, cost,
+the re-plan kind (`None` for the first) and reason, and `at_step`, the
+number of actions run before it. `result.narrative()` interleaves those
+with failed actions from `execution_history` and the run's ending, and
+`result.explain()` joins the lines; `langgoap plan --run` prints it.
+
 ## Deep Agents and tool interop
 
 LangGOAP graphs compose with the LangChain ecosystem in both directions.

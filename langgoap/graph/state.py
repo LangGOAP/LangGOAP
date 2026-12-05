@@ -335,6 +335,7 @@ STATE_DEFAULTS: Mapping[str, Any] = {
     "no_plan_explanation": None,
     "reflection_context": [],
     "prepared_wait": None,
+    "plan_log": [],
 }
 
 
@@ -529,6 +530,7 @@ class GoapState(TypedDict, total=False):
     reflection_context: list[str]
     wall_clock_started_at: float | None
     prepared_wait: str | None
+    plan_log: list[dict[str, Any]]
 
 
 def interrupt_payload(pending: Any) -> dict[str, Any]:
@@ -542,6 +544,79 @@ def interrupt_payload(pending: Any) -> dict[str, Any]:
     if isinstance(value, Mapping):
         return dict(value)
     return {"type": "interrupt", "value": value}
+
+
+def plan_log_entry(
+    plan: Any, *, kind: str | None, reason: str | None, at_step: int
+) -> dict[str, Any]:
+    """The compact, JSON-native record of one plan kept in ``plan_log``."""
+    return {
+        "actions": list(plan.action_names),
+        "cost": float(plan.total_cost),
+        "kind": kind,
+        "reason": reason,
+        "at_step": at_step,
+    }
+
+
+def _fmt_cost(cost: float) -> str:
+    return f"{cost:g}"
+
+
+def _ending(state: Mapping[str, Any]) -> str:
+    status = state.get("status")
+    if status == "goal_achieved":
+        return "goal achieved"
+    pending = state.get("__interrupt__") or ()
+    if pending:
+        payload = interrupt_payload(pending[0]) or {}
+        what = payload.get("action") or payload.get("type") or "an interrupt"
+        return f"paused: waiting on {what}"
+    if status == "no_plan":
+        explanation = state.get("no_plan_explanation") or {}
+        suggestion = (
+            explanation.get("suggestion")
+            if isinstance(explanation, Mapping)
+            else getattr(explanation, "suggestion", None)
+        )
+        return f"no plan: {suggestion or 'no sequence of actions reaches the goal'}"
+    reason = state.get("replan_reason")
+    return f"{status}" + (f": {reason}" if reason else "")
+
+
+def run_narrative(state: Mapping[str, Any]) -> list[str]:
+    """The lines of :meth:`GoapResult.narrative` for any GOAP state."""
+    log = list(state.get("plan_log") or [])
+    history = list(state.get("execution_history") or [])
+    lines: list[str] = []
+    plans = iter(sorted(log, key=lambda e: e.get("at_step", 0)))
+    upcoming = next(plans, None)
+
+    def emit_plans(step: int) -> None:
+        nonlocal upcoming
+        while upcoming is not None and upcoming.get("at_step", 0) <= step:
+            route = " → ".join(upcoming.get("actions") or ()) or "(nothing to do)"
+            kind = upcoming.get("kind")
+            # ``None`` marks a plan that was not a re-plan: the first one, or
+            # the plan for a MultiGoal's next sub-goal.
+            head = "plan" if kind is None else f"re-plan ({kind})"
+            lines.append(f"{head}: {route} (cost {_fmt_cost(upcoming.get('cost', 0))})")
+            upcoming = next(plans, None)
+
+    for step, entry in enumerate(history):
+        emit_plans(step)
+        success = entry.get("success") if isinstance(entry, Mapping) else entry.success
+        if not success:
+            name = (
+                entry.get("action_name")
+                if isinstance(entry, Mapping)
+                else entry.action_name
+            )
+            error = entry.get("error") if isinstance(entry, Mapping) else entry.error
+            lines.append(f"{name} failed" + (f": {error}" if error else ""))
+    emit_plans(len(history))
+    lines.append(_ending(state))
+    return lines
 
 
 class GoapResult(dict[str, Any]):
@@ -585,6 +660,24 @@ class GoapResult(dict[str, Any]):
         """
         pending = self.get("__interrupt__") or ()
         return interrupt_payload(pending[0]) if pending else None
+
+    def narrative(self) -> list[str]:
+        """What the run did, one line per event (#140).
+
+        Each plan the planner made (from ``plan_log``), each failed action
+        (from ``execution_history``) in the order they happened, and how the
+        run ended::
+
+            plan: fetch → summarize_fast → publish (cost 3)
+            summarize_fast failed: rate limited
+            re-plan (blacklist): summarize_slow → publish (cost 6)
+            goal achieved
+        """
+        return run_narrative(self)
+
+    def explain(self) -> str:
+        """:meth:`narrative` as one printable string."""
+        return "\n".join(self.narrative())
 
     def summary(self) -> str:
         """A compact, printable report: status, the actions run, the final world state."""
@@ -637,6 +730,7 @@ class GoapStateChannels(TypedDict, total=False):
     reflection_context: list[str]
     wall_clock_started_at: float | None
     prepared_wait: str | None
+    plan_log: list[dict[str, Any]]
 
 
 __all__ = [

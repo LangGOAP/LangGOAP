@@ -460,7 +460,9 @@ class TestPlanCmdPlansOnly:
         )
         assert result.exit_code == 0, result.output
         assert (cli_env / "executed.marker").exists()
-        assert json.loads(result.output)["status"] == "goal_achieved"
+        assert json.loads(result.stdout)["status"] == "goal_achieved"
+        # The run narrative goes to stderr, keeping stdout parseable (#140).
+        assert "goal achieved" in result.stderr
 
     def test_json_output_names_the_strategy_that_ran(self, cli_env: Path) -> None:
         from langgoap.cli.main import cli

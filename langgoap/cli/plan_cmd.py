@@ -97,7 +97,10 @@ def plan(
         from langgoap.graph.builder import GoapGraph
 
         graph = GoapGraph(actions=actions_list, strategy=strategy_obj)
-        result = dict(graph.invoke(goal=goal, world_state=ws))
+        ran = graph.invoke(goal=goal, world_state=ws)
+        # The story of the run, on stderr so a JSON rendering stays parseable.
+        click.echo(ran.explain(), err=True)
+        result = dict(ran)
     else:
         planned = _plan_only(strategy_obj, actions_list, goal, ws)
         result = {
