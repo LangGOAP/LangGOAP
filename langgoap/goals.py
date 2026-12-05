@@ -322,7 +322,7 @@ class GoalSpec:
             obj_dict = dict(self.objectives)
             if not obj_dict:
                 # Empty objectives dict is semantically equivalent to no objectives;
-                # normalise to None so _needs_csp() and CSP checks behave correctly.
+                # normalise to None so needs_csp() and CSP checks behave correctly.
                 object.__setattr__(self, "objectives", None)
             elif not isinstance(self.objectives, MappingProxyType):
                 object.__setattr__(self, "objectives", MappingProxyType(obj_dict))

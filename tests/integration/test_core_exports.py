@@ -1,9 +1,9 @@
-"""The top level exports a core API; everything else moved, with shims (#159).
+"""The top level exports a core API; everything else lives in its module (#159).
 
 ``langgoap`` exported 166 names, from node classes to MCTS internals, so a
 newcomer could not tell what the API was.  The top level now holds the
-core set; every other former export resolves for one minor release through
-a module ``__getattr__`` that warns with the new import path.
+core set only; every other public name imports from its module, and the
+old top-level spelling fails like any missing attribute.
 """
 
 from __future__ import annotations
@@ -17,37 +17,37 @@ import warnings
 import pytest
 
 import langgoap
-from langgoap._moved import MOVED
 
 
 def test_the_core_set_is_small() -> None:
     assert 35 <= len(langgoap.__all__) <= 50
-    assert not set(langgoap.__all__) & set(MOVED)
 
 
-@pytest.mark.parametrize("name", sorted(MOVED))
-def test_every_moved_name_resolves_with_a_warning(name: str) -> None:
-    module, _, attribute = MOVED[name].partition(":")
-    expected = getattr(importlib.import_module(module), attribute or name)
-    with pytest.warns(DeprecationWarning, match=module) as record:
-        value = getattr(langgoap, name)
-    assert value is expected
-    assert "#159" in str(record[0].message)
-    assert not any(part.startswith("_") for part in module.split("."))
+@pytest.mark.parametrize(
+    "module, name",
+    [
+        ("langgoap.termination", "MaxCostPolicy"),
+        ("langgoap.planner.strategy", "LazyDecompositionStrategy"),
+        ("langgoap.graph.nodes", "GoapPlanner"),
+        ("langgoap.viz", "render_mermaid"),
+    ],
+)
+def test_formerly_exported_names_live_only_in_their_module(
+    module: str, name: str
+) -> None:
+    assert getattr(importlib.import_module(module), name) is not None
+    assert not hasattr(langgoap, name)
+    with pytest.raises(AttributeError, match=f"no attribute '{name}'"):
+        getattr(langgoap, name)
+    with pytest.raises(ImportError):
+        exec(f"from langgoap import {name}", {})
 
 
-def test_from_import_warns_once_and_names_the_new_line() -> None:
-    with pytest.warns(DeprecationWarning) as record:
-        from langgoap import MaxCostPolicy  # noqa: F401
-    # The import machinery asks twice; both point at this line with the same
-    # text, so Python's default filter shows one warning.
-    assert {(w.filename, w.lineno, str(w.message)) for w in record} == {
-        (__file__, record[0].lineno, str(record[0].message))
-    }
-    assert "from langgoap.termination import MaxCostPolicy" in str(record[0].message)
+def test_pipeline_plan_is_not_a_top_level_alias() -> None:
+    from langgoap.planner.pipeline import plan as pipeline_plan
 
-    with pytest.warns(DeprecationWarning, match="import plan as pipeline_plan"):
-        from langgoap import pipeline_plan  # noqa: F401
+    assert not hasattr(langgoap, "pipeline_plan")
+    assert langgoap.plan is not pipeline_plan
 
 
 def test_core_names_do_not_warn() -> None:
@@ -86,8 +86,8 @@ print(package)
 
 
 def test_importing_the_package_warns_nothing() -> None:
-    """No deprecated name is used inside the package, so its own shims stay
-    quiet.  Third-party deprecations (langsmith on Python 3.14) are not ours."""
+    """The package itself raises no ``DeprecationWarning`` on import.
+    Third-party deprecations (langsmith on Python 3.14) are not ours."""
     result = subprocess.run(
         [sys.executable, "-c", _RECORD_IMPORT_WARNINGS],
         capture_output=True,

@@ -2,7 +2,7 @@
 
 Writing preconditions and effects is the real cost of adopting GOAP, and its
 mistakes are silent: a precondition nothing produces or a misspelt goal key
-surfaces as a ``no_plan`` at run time, a typo in a per-tool map is ignored.
+surfaces only as a ``no_plan`` at run time.
 :func:`validate_domain` checks an action catalog (and optionally a goal and
 start state) statically and returns :class:`LintFinding` objects; the
 ``langgoap lint`` command prints them with CI-friendly exit codes.
@@ -91,7 +91,7 @@ def validate_domain(
     goal: GoalSpec | MultiGoal | None = None,
     world_state: Mapping[str, Any] | None = None,
     *,
-    tool_maps: Mapping[str, Mapping[str, Any]] | None = None,
+    overrides: Mapping[str, Any] | None = None,
 ) -> list[LintFinding]:
     """Check an action catalog for modeling mistakes; errors first.
 
@@ -102,10 +102,10 @@ def validate_domain(
         world_state: The start state.  When given, a fact it holds counts as
             produced and a fact nothing produces is a warning; when omitted,
             only a note, since the start state may seed it.
-        tool_maps: The per-tool maps given to
-            :func:`~langgoap.create_goap_agent`, by parameter name
-            (``{"effects": {...}, "costs": {...}}``); a key that names no
-            action is an error.
+        overrides: The ``actions=`` mapping given to
+            :func:`~langgoap.create_goap_agent` (tool name ->
+            :class:`~langgoap.integrations.tools.ActionOverrides`); a key
+            that names no action is an error.
 
     Finding codes: ``duplicate-action``, ``unknown-tool-key``,
     ``unsatisfiable-predicate`` (errors);
@@ -298,19 +298,18 @@ def validate_domain(
             )
 
     names = {a.name for a in catalog}
-    for map_name, per_tool in (tool_maps or {}).items():
-        unknown = sorted(k for k in per_tool if k not in names)
-        if unknown:
-            findings.append(
-                LintFinding(
-                    "unknown-tool-key",
-                    LintSeverity.ERROR,
-                    f"{map_name}= has entries for {unknown!r}, which name no "
-                    f"tool (tools: {sorted(names)!r}); they would be ignored.",
-                    (),
-                    tuple(unknown),
-                )
+    unknown = sorted(k for k in (overrides or {}) if k not in names)
+    if unknown:
+        findings.append(
+            LintFinding(
+                "unknown-tool-key",
+                LintSeverity.ERROR,
+                f"actions= has entries for {unknown!r}, which name no tool "
+                f"(tools: {sorted(names)!r}); create_goap_agent refuses them.",
+                (),
+                tuple(unknown),
             )
+        )
 
     findings.sort(key=lambda f: _ORDER[f.severity])
     return findings

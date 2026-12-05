@@ -21,7 +21,6 @@ on ``langchain-core`` and ``langgraph`` primitives.
 
 from __future__ import annotations
 
-import warnings
 from typing import Annotated, Any, TypedDict
 
 from langchain_core.language_models import BaseChatModel
@@ -159,25 +158,6 @@ class _GoapToolInput(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _bridge_options(
-    func_name: str,
-    options: GoapOptions | None,
-    graph_kwargs: dict[str, Any] | None,
-    kwargs: dict[str, Any],
-) -> GoapOptions:
-    """The bridges' one forwarding path; ``graph_kwargs=`` is a deprecated alias."""
-    if graph_kwargs:
-        warnings.warn(
-            f"{func_name}(graph_kwargs=...) is deprecated: pass options="
-            "GoapOptions(...) or the options as keywords.",
-            DeprecationWarning,
-            stacklevel=3,
-        )
-        kwargs = {**graph_kwargs, **kwargs}
-    resolved, _ = split_options(func_name, options, kwargs, stacklevel=3)
-    return resolved
-
-
 def create_goap_tool(
     actions: list[ActionSpec],
     *,
@@ -185,7 +165,6 @@ def create_goap_tool(
     name: str = "goap_planner",
     description: str = "Run a GOAP (Goal-Oriented Action Planning) loop to achieve a goal described in natural language.",
     world_state: dict[str, Any] | None = None,
-    graph_kwargs: dict[str, Any] | None = None,
     options: GoapOptions | None = None,
     **kwargs: Any,
 ) -> StructuredTool:
@@ -202,7 +181,6 @@ def create_goap_tool(
         description: Tool description for the agent's tool catalog.
         world_state: Default initial world state.  May be overridden
             per-invocation if the caller passes a ``world_state`` key.
-        graph_kwargs: Deprecated: use ``options=`` or keywords.
         options: A :class:`~langgoap.graph.options.GoapOptions` with any
             :class:`~langgoap.graph.builder.GoapGraph` option.
         **kwargs: Any :class:`GoapOptions` field, overriding ``options``.
@@ -213,7 +191,7 @@ def create_goap_tool(
     """
     graph = GoapGraph(
         actions,
-        options=_bridge_options("create_goap_tool", options, graph_kwargs, kwargs),
+        options=split_options("create_goap_tool", options, kwargs)[0],
     )
     default_ws = dict(world_state or {})
 
@@ -258,7 +236,6 @@ def create_goap_subagent(
     name: str = "goap_planner",
     description: str = "A GOAP (Goal-Oriented Action Planning) subagent that achieves goals described in natural language.",
     world_state: dict[str, Any] | None = None,
-    graph_kwargs: dict[str, Any] | None = None,
     options: GoapOptions | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
@@ -280,7 +257,6 @@ def create_goap_subagent(
         name: Subagent name.
         description: Subagent description for routing.
         world_state: Default initial world state.
-        graph_kwargs: Deprecated: use ``options=`` or keywords.
         options: A :class:`~langgoap.graph.options.GoapOptions` with any
             :class:`~langgoap.graph.builder.GoapGraph` option.
         **kwargs: Any :class:`GoapOptions` field, overriding ``options``.
@@ -291,7 +267,7 @@ def create_goap_subagent(
     """
     graph = GoapGraph(
         actions,
-        options=_bridge_options("create_goap_subagent", options, graph_kwargs, kwargs),
+        options=split_options("create_goap_subagent", options, kwargs)[0],
     )
     default_ws = dict(world_state or {})
 

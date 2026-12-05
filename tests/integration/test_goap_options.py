@@ -5,13 +5,14 @@
 DeepAgents bridges accept it (plus the same names as keyword sugar) and
 forward it along one path, so no on-ramp drops an option.
 ``create_goap_agent`` takes per-tool ``ActionOverrides`` and rejects unknown
-tool names; ``effect_mode=`` replaces the overloaded ``effects=`` mode; and
-the first mistakes people make get errors that say what to do.
+tool names; ``effect_mode=`` is the effect mode (``effects=`` is only an
+action's declared effects); and the first mistakes people make get errors
+that say what to do.  The pre-#148 spellings are gone: they raise
+``TypeError`` like any unknown keyword.
 """
 
 from __future__ import annotations
 
-import warnings
 from typing import Any, TypedDict
 
 import pytest
@@ -66,17 +67,14 @@ def test_options_are_frozen_and_replace_validates_names() -> None:
         options.replace(max_action=5)
 
 
-def test_effect_mode_replaces_the_overloaded_effects_keyword() -> None:
+def test_effect_mode_is_the_only_effect_mode_keyword() -> None:
     @goap_action(effects={"done": True})
     def finish(ws: dict[str, Any]) -> dict[str, Any]:
         return {"note": "ok"}  # data only: needs merged mode
 
     assert GoapGraph([finish], effect_mode="merged").invoke(GOAL, {}).succeeded
-    with pytest.warns(DeprecationWarning, match="effect_mode"):
-        legacy = GoapGraph([finish], effects="merged")
-    assert legacy.invoke(GOAL, {}).succeeded
-    with pytest.raises(TypeError, match="effect_mode"):
-        GoapGraph([finish], effects="merged", effect_mode="merged")
+    with pytest.raises(TypeError, match="effects"):
+        GoapGraph([finish], effects="merged")  # type: ignore[call-arg]
     assert GoapOptions(effect_mode="merged").effect_mode == "merged"
 
 
@@ -119,32 +117,29 @@ def test_an_unknown_tool_name_raises() -> None:
         create_goap_agent([search, write], GOAL, actions={"serach": ActionOverrides()})
 
 
-def test_the_legacy_per_tool_maps_warn_and_reject_typos() -> None:
-    with pytest.warns(DeprecationWarning, match="ActionOverrides"):
-        agent = create_goap_agent(
+@pytest.mark.parametrize(
+    "removed",
+    [
+        {"preconditions": {"write": {"found": True}}},
+        {"effects": {"search": {"found": True}}},
+        {"costs": {"write": 3.0}},
+        {"result_keys": {"search": "hits"}},
+        {"max_retries": {"search": 2}},
+    ],
+)
+def test_the_removed_per_tool_maps_raise(removed: dict[str, Any]) -> None:
+    (name,) = removed
+    with pytest.raises(TypeError, match=f"unexpected keyword argument '{name}'"):
+        create_goap_agent([search, write], GOAL, **removed)
+
+
+def test_an_actions_value_must_be_action_overrides() -> None:
+    with pytest.raises(TypeError, match="ActionOverrides"):
+        create_goap_agent(
             [search, write],
             GOAL,
-            effects={"search": {"found": True}, "write": {"done": True}},
-            preconditions={"write": {"found": True}},
+            actions={"write": {"cost": 3.0}},  # type: ignore[dict-item]
         )
-    assert (
-        agent.invoke({"goal": GOAL, "world_state": {"query": "q", "text": "t"}})[
-            "status"
-        ]
-        == "goal_achieved"
-    )
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        with pytest.raises(ValueError, match="wirte"):
-            create_goap_agent([search, write], GOAL, effects={"wirte": {"done": True}})
-        with pytest.raises(TypeError, match="ActionOverrides"):
-            create_goap_agent(
-                [search, write],
-                GOAL,
-                actions=_overrides(),
-                costs={"write": 3.0},
-            )
 
 
 def test_create_goap_agent_forwards_every_option() -> None:
@@ -216,11 +211,11 @@ def test_deepagents_bridges_take_options() -> None:
     goap_tool = create_goap_tool(_chain(), llm=llm, options=GoapOptions(max_actions=2))
     assert "terminated" in goap_tool.invoke({"request": "finish"})
 
-    with pytest.warns(DeprecationWarning, match="options"):
+    with pytest.raises(TypeError, match="graph_kwargs"):
         create_goap_tool(_chain(), llm=llm, graph_kwargs={"max_actions": 2})
 
 
-# -- review follow-ups: one rule, one alias, every option ----------------------
+# -- review follow-ups: one rule, one name, every option -----------------------
 
 
 def _data_only_chain() -> list[ActionSpec]:
@@ -231,27 +226,35 @@ def _data_only_chain() -> list[ActionSpec]:
     ]
 
 
-def test_the_effects_alias_works_on_every_on_ramp() -> None:
-    with pytest.warns(DeprecationWarning, match="effect_mode"):
-        sub = GoapSubgraph(_data_only_chain(), GOAL, effects="merged")
+def test_effect_mode_works_on_every_on_ramp_and_effects_does_not() -> None:
+    sub = GoapSubgraph(_data_only_chain(), GOAL, effect_mode="merged")
     assert sub.options.effect_mode == "merged"
     assert sub.compile().invoke({"world_state": {}})["status"] == "goal_achieved"
 
-    with pytest.raises(TypeError, match="both effects= and effect_mode="):
-        GoapSubgraph(_chain(), GOAL, effects="merged", effect_mode="merged")
+    with pytest.raises(TypeError, match="unexpected keyword argument 'effects'"):
+        GoapSubgraph(_chain(), GOAL, effects="merged")
+    with pytest.raises(TypeError, match="unexpected keyword argument 'effects'"):
+        add_goap_subgraph(
+            StateGraph(_Parent),
+            name="goap",
+            actions=_chain(),
+            goal=GOAL,
+            effects="merged",
+        )
+    with pytest.raises(TypeError, match="unexpected keyword argument 'effects'"):
+        GoapOptions(effects="merged")  # type: ignore[call-arg]
 
 
-def test_graph_kwargs_with_effects_still_works_on_the_bridges() -> None:
+def test_effect_mode_reaches_the_bridges() -> None:
     from langgoap.integrations.deepagents import create_goap_subagent, create_goap_tool
     from langgoap.interpreter import InterpretedGoal
     from langgoap.testing import FakeStructuredModel
 
     llm = FakeStructuredModel(response=InterpretedGoal(conditions={"done": True}))
-    with pytest.warns(DeprecationWarning):
-        goap_tool = create_goap_tool(
-            _data_only_chain(), llm=llm, graph_kwargs={"effects": "merged"}
-        )
+    goap_tool = create_goap_tool(_data_only_chain(), llm=llm, effect_mode="merged")
     assert "goal_achieved" in goap_tool.invoke({"request": "finish"})
+    with pytest.raises(TypeError, match="unexpected keyword argument 'effects'"):
+        create_goap_tool(_data_only_chain(), llm=llm, effects="merged")
 
     subagent = create_goap_subagent(
         _data_only_chain(),
@@ -364,7 +367,6 @@ def test_goap_options_has_every_goap_graph_option() -> None:
         "self",
         "actions",
         "options",
-        "effects",  # the deprecated alias of effect_mode
     }
     assert graph_options == {f.name for f in fields(GoapOptions)}
 

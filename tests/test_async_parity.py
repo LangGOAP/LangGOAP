@@ -26,6 +26,7 @@ from langgraph.types import Command
 from typing_extensions import TypedDict
 
 from langgoap import (
+    ActionOverrides,
     ActionSpec,
     FunctionalStuckHandler,
     GoalPolicy,
@@ -432,7 +433,7 @@ class TestCompileOptionErrorsNameBothOptionSets:
             create_goap_agent(
                 tools=[tool],
                 goal=GoalSpec(conditions={"done": True}),
-                effects={"t": {"done": True}},
+                actions={"t": ActionOverrides(effects={"done": True})},
                 bogus=1,
             )
         message = str(exc.value)

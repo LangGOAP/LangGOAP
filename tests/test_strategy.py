@@ -13,7 +13,6 @@ from langgoap.graph.nodes import GoapPlanner
 from langgoap.graph.state import GoapState
 from langgoap.planner.strategy import (
     AStarStrategy,
-    CSPRefinementStrategy,
     PlanningStrategy,
     TwoPhasePipelineStrategy,
 )
@@ -126,35 +125,6 @@ class TestTwoPhasePipelineStrategy:
         assert isinstance(TwoPhasePipelineStrategy(), PlanningStrategy)
 
 
-class TestCSPRefinementStrategy:
-    def test_refines_candidate_plan(self) -> None:
-        # First build a candidate via A*
-        astar = AStarStrategy()
-        plain_goal = GoalSpec(conditions=MappingProxyType({"done": True}))
-        start = PlanningState.from_dict({})
-        candidate = astar.plan(start, plain_goal, _simple_actions())
-        assert candidate is not None
-
-        # Now refine against a constrained goal
-        constrained = GoalSpec(
-            conditions=MappingProxyType({"done": True}),
-            constraints=(ConstraintSpec(key="cost_usd", max=10.0),),
-        )
-        with pytest.warns(DeprecationWarning, match="refine_with_csp"):
-            refiner = CSPRefinementStrategy(candidate)
-        refined = refiner.plan(start, constrained, _simple_actions())
-        assert refined is not None
-        assert isinstance(refined.score, HardSoftScore)
-        assert refined.metadata.csp is not None
-
-    def test_runtime_checkable_protocol(self) -> None:
-        # Needs a candidate Plan
-        empty = Plan(actions=(), expected_states=(), total_cost=0.0)
-        with pytest.warns(DeprecationWarning):
-            refiner = CSPRefinementStrategy(empty)
-        assert isinstance(refiner, PlanningStrategy)
-
-
 class TestGoapPlannerStrategyKwarg:
     def test_custom_strategy_overrides_auto_routing(self) -> None:
         # A sentinel strategy that tracks whether it was called.
@@ -197,7 +167,7 @@ class TestGoapPlannerStrategyKwarg:
 
 
 class TestRefineWithCsp:
-    """``refine_with_csp`` is the helper that replaces ``CSPRefinementStrategy`` (#63)."""
+    """``refine_with_csp`` refines a candidate plan with the CSP (#63)."""
 
     def test_refines_candidate_against_constrained_goal(self) -> None:
         from langgoap.planner.strategy import refine_with_csp
@@ -217,13 +187,13 @@ class TestRefineWithCsp:
         assert isinstance(refined.score, HardSoftScore)
         assert refined.metadata.csp is not None
 
-    def test_exported_from_the_package(self) -> None:
-        # Moved out of the top level by #159; still resolves, with a warning.
+    def test_lives_in_the_strategy_module_only(self) -> None:
+        # Moved out of the top level by #159.
         import langgoap
-        from langgoap.planner.strategy import refine_with_csp
+        import langgoap.planner.strategy as strategy
 
-        with pytest.warns(DeprecationWarning, match="langgoap.planner.strategy"):
-            assert langgoap.refine_with_csp is refine_with_csp
+        assert "refine_with_csp" in strategy.__all__
+        assert not hasattr(langgoap, "refine_with_csp")
 
 
 class TestExplicitStrategiesKeepTracing:

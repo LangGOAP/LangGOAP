@@ -21,7 +21,7 @@ from langgoap.tracing import NullTracer
 
 PUBLIC = sorted(set(langgoap.__all__) - {"__version__"})
 #: ``(module, attribute)`` for every name documented under its module.
-BY_MODULE = [(module, a) for module, entries in module_groups() for _, a in entries]
+BY_MODULE = [(module, a) for module, attributes in module_groups() for a in attributes]
 
 
 @pytest.fixture(scope="module")

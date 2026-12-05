@@ -71,7 +71,7 @@ DURATION_MS = "duration_ms"
 #: What an attempt costs: :data:`DURATION_MS`, the name of a numeric
 #: world-state key whose change over the attempt is its cost (for example
 #: ``"total_cost_usd"`` or ``"total_tokens"``, which
-#: :class:`~langgoap.CostAccumulator` keeps), or a callable
+#: :class:`~langgoap.callbacks.CostAccumulator` keeps), or a callable
 #: ``(record, state_before) -> float | None`` given the attempt's
 #: :class:`~langgoap.ActionResult` and the world state it started in.
 CostMetric = Union[str, Callable[[ActionResult, Mapping[str, Any]], Union[float, None]]]
@@ -729,7 +729,7 @@ def _key_delta(
 
     A key missing after the attempt, or not numeric, measures nothing
     (``None``); one absent before the attempt counts from zero, as
-    accumulators such as :class:`~langgoap.CostAccumulator` do.
+    accumulators such as :class:`~langgoap.callbacks.CostAccumulator` do.
     """
     end = after.get(key)
     start = before.get(key, 0)

@@ -120,10 +120,10 @@ abstraction folds them together (see "Hashing" below).
   open-world unless the action opts in with the same flag.
 - Strict equality: under `Eq` and inside `In`, values match only when
   `type(a) is type(b) and a == b`, with `int`/`float` treated as one
-  numeric type. Plain values keep today's behaviour in the first release
-  and become strict after one minor release of `DeprecationWarning`,
-  emitted only when a plan would change: the planner checks both
-  semantics for plain values and warns when they disagree.
+  numeric type. Plain values keep today's behaviour until a later
+  release switches them to strict equality outright, with no
+  deprecation period (the project has none before adoption); the
+  CHANGELOG lists it under breaking changes.
 
 ## What changes inside the planner
 
@@ -180,7 +180,7 @@ Each phase is one PR with its own integration tests, written first, and
    predicates, with exact `unsatisfiable-predicate` detection. Done in phase 3.
 4. **Numeric effects** (`Inc`, `Dec`), with reachability by direction and
    a seeded comparison against exhaustive search on small bounded domains.
-5. **Strict equality**: the warning release, then the switch.
+5. **Strict equality** for plain values, in one release.
 6. **Interval folding** behind a flag, with a benchmark in
    `tests/benchmarks/`.
 

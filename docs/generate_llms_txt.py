@@ -172,14 +172,14 @@ def api_sections(groups: list[tuple[str, list[str]]]) -> list[tuple[str, list[En
         (title, [(n, f"langgoap.{n}", n, getattr(langgoap, n)) for n in names])
         for title, names in groups
     ]
-    for module, entries in module_groups():
+    for module, attributes in module_groups():
         home = importlib.import_module(module)
         sections.append(
             (
                 module,
                 [
                     (f"{module}.{a}", f"{module}.{a}", a, getattr(home, a))
-                    for _, a in entries
+                    for a in attributes
                 ],
             )
         )

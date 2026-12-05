@@ -5,7 +5,8 @@ Layer A of the three-layer low-code on-ramp (AD-2).  Mirrors
 goal, and optionally an LLM; receive a compiled LangGraph.
 
 **Preconditions and effects are never LLM-inferred.**  The caller
-either passes them explicitly, keyed by tool name, or accepts empty
+either passes them explicitly (``actions={tool_name: ActionOverrides(...)}``)
+or accepts empty
 pre/eff actions (which is almost never what you want for a
 multi-step planner — the function logs a ``WARNING`` per affected
 tool so the misuse is visible).
@@ -19,9 +20,7 @@ construction time, before the graph is compiled.
 from __future__ import annotations
 
 import logging
-import warnings
 from collections.abc import Mapping
-from datetime import timedelta
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -32,34 +31,9 @@ from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.graph.builder import GoapGraph
 from langgoap.graph.options import GoapOptions, split_options
-from langgoap.integrations.tools import ActionOverrides, EffectValidator, goapify_tool
-from langgoap.qos import ActionQos
-from langgoap.types import CostFunction
+from langgoap.integrations.tools import ActionOverrides, goapify_tool
 
 logger = logging.getLogger(__name__)
-
-# ``COMPILE_OPTIONS`` / ``_check_compile_kwargs`` live in ``_compile_options`` and are
-# re-exported here for callers that imported them from this module.
-
-
-#: The deprecated per-tool maps and the ``ActionOverrides`` field each fills.
-_LEGACY_MAPS: dict[str, str] = {
-    "preconditions": "preconditions",
-    "effects": "effects",
-    "resources": "resources",
-    "costs": "cost",
-    "result_keys": "result_key",
-    "max_retries": "max_retries",
-    "durations": "duration",
-    "effect_validators": "effect_validator",
-    "qos": "qos",
-    "require_human_approval": "require_human_approval",
-    "human_input_key": "human_input_key",
-    "can_rerun": "can_rerun",
-    "read_only": "read_only",
-    "utility": "utility",
-    "metadata": "metadata",
-}
 
 
 def create_goap_agent(
@@ -69,21 +43,6 @@ def create_goap_agent(
     llm: BaseChatModel | None = None,
     actions: Mapping[str, ActionOverrides] | None = None,
     options: GoapOptions | None = None,
-    preconditions: dict[str, dict[str, Any]] | None = None,
-    effects: dict[str, dict[str, Any]] | None = None,
-    resources: dict[str, dict[str, float]] | None = None,
-    costs: dict[str, float] | None = None,
-    result_keys: dict[str, str] | None = None,
-    max_retries: dict[str, int] | None = None,
-    durations: dict[str, timedelta] | None = None,
-    effect_validators: dict[str, EffectValidator] | None = None,
-    qos: dict[str, ActionQos] | None = None,
-    require_human_approval: dict[str, bool | type] | None = None,
-    human_input_key: dict[str, str] | None = None,
-    can_rerun: dict[str, bool] | None = None,
-    read_only: dict[str, bool] | None = None,
-    utility: dict[str, float | CostFunction] | None = None,
-    metadata: dict[str, dict[str, Any]] | None = None,
     **kwargs: Any,
 ) -> CompiledStateGraph:
     """Create a compiled GOAP agent from a list of LangChain tools and a goal.
@@ -117,13 +76,6 @@ def create_goap_agent(
         options: A :class:`~langgoap.graph.options.GoapOptions` with any
             :class:`GoapGraph` option.  Its ``checkpointer`` compiles the
             agent when no ``checkpointer=`` keyword is given.
-        preconditions, effects, resources, costs, result_keys, max_retries,
-        durations, effect_validators, qos, require_human_approval,
-        human_input_key, can_rerun, read_only, utility, metadata: Deprecated
-            per-tool maps (tool name -> value), kept for one minor release:
-            use ``actions=`` instead.  A tool name that is not one of
-            ``tools`` raises ``ValueError``; mixing them with ``actions=``
-            raises ``TypeError``.
         **kwargs: Any :class:`GoapOptions` field (``tracer=``,
             ``max_actions=``, ``effect_mode=``, ...), overriding ``options``,
             and :meth:`GoapGraph.compile` options (``checkpointer``,
@@ -140,34 +92,13 @@ def create_goap_agent(
     Raises:
         ValueError: ``goal`` is a string but ``llm`` is ``None``, or an
             override names an unknown tool.
-        TypeError: An unknown keyword, or ``actions=`` mixed with the
-            deprecated maps.
+        TypeError: An unknown keyword, or an ``actions=`` value that is not
+            an ``ActionOverrides``.
     """
     graph_options, compile_kwargs = split_options(
         "create_goap_agent", options, kwargs, compile_ok=True
     )
-    legacy = {
-        name: value
-        for name, value in (
-            ("preconditions", preconditions),
-            ("effects", effects),
-            ("resources", resources),
-            ("costs", costs),
-            ("result_keys", result_keys),
-            ("max_retries", max_retries),
-            ("durations", durations),
-            ("effect_validators", effect_validators),
-            ("qos", qos),
-            ("require_human_approval", require_human_approval),
-            ("human_input_key", human_input_key),
-            ("can_rerun", can_rerun),
-            ("read_only", read_only),
-            ("utility", utility),
-            ("metadata", metadata),
-        )
-        if value
-    }
-    overrides = _overrides(tools, actions, legacy)
+    overrides = _overrides(tools, actions)
     wrapped = _wrap_tools_as_actions(tools, overrides)
     resolved_goal = _resolve_goal(goal, llm=llm, actions=wrapped)
 
@@ -184,41 +115,10 @@ def create_goap_agent(
 
 
 def _overrides(
-    tools: list[BaseTool],
-    actions: Mapping[str, ActionOverrides] | None,
-    legacy: dict[str, dict[str, Any]],
+    tools: list[BaseTool], actions: Mapping[str, ActionOverrides] | None
 ) -> dict[str, ActionOverrides]:
-    """Per-tool overrides from ``actions=`` or the deprecated maps; names checked."""
+    """Per-tool overrides from ``actions=``, with tool names checked."""
     known = {t.name for t in tools}
-    if actions is not None and legacy:
-        raise TypeError(
-            "create_goap_agent got actions= and the deprecated per-tool maps "
-            f"{sorted(legacy)}; move those into ActionOverrides in actions=."
-        )
-    if legacy:
-        warnings.warn(
-            f"create_goap_agent's per-tool maps ({', '.join(sorted(legacy))}) are "
-            "deprecated: pass actions={tool_name: ActionOverrides(...)} instead. "
-            "They go away in the next minor release.",
-            DeprecationWarning,
-            stacklevel=3,
-        )
-        problems = [
-            f"{map_name}={sorted(unknown)!r}"
-            for map_name, per_tool in legacy.items()
-            if (unknown := set(per_tool) - known)
-        ]
-        if problems:
-            raise ValueError(
-                "create_goap_agent: per-tool map entries name no tool: "
-                + ", ".join(problems)
-                + f". Tools: {sorted(known)!r}."
-            )
-        fields_by_tool: dict[str, dict[str, Any]] = {}
-        for map_name, per_tool in legacy.items():
-            for tool_name, value in per_tool.items():
-                fields_by_tool.setdefault(tool_name, {})[_LEGACY_MAPS[map_name]] = value
-        return {name: ActionOverrides(**kw) for name, kw in fields_by_tool.items()}
     chosen = dict(actions or {})
     _check_tool_names(known, chosen, "actions=")
     for name, value in chosen.items():

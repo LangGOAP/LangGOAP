@@ -403,11 +403,6 @@ def _writes_breaking(action: ActionSpec, required: Mapping[str, Any]) -> bool:
     )
 
 
-# Back-compat aliases; prefer the public names in new code.
-_compute_resource_totals = compute_resource_totals
-_build_dependency_graph = build_dependency_graph
-
-
 # ---------------------------------------------------------------------------
 # Public API — validate_plan (pure-Python fast path)
 # ---------------------------------------------------------------------------

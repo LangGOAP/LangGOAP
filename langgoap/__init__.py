@@ -2,17 +2,11 @@
 
 The top-level package exports the core API (``__all__``).  Everything else
 lives in its module (``langgoap.planner``, ``langgoap.termination``,
-``langgoap.tracing``, ...).  Names that used to be exported here keep
-working for one minor release with a ``DeprecationWarning`` that gives the
-new import path (#159); see :data:`langgoap._moved.MOVED`.
+``langgoap.tracing``, ...); import it from there.
 """
 
-import importlib
 import logging
-import warnings
-from typing import Any
 
-from langgoap._moved import MOVED
 from langgoap._version import __version__
 
 
@@ -70,34 +64,6 @@ from langgoap.state import PlanningState
 from langgoap.stuck import FunctionalStuckHandler
 from langgoap.tracing import LangSmithTracer, LoggingTracer, PlanningTracer
 from langgoap.types import FailureKind, Maximize, Minimize
-
-
-def __getattr__(name: str) -> Any:
-    """Resolve a name moved out of the top level, with a deprecation warning."""
-    home = MOVED.get(name)
-    if home is None:
-        raise AttributeError(f"module 'langgoap' has no attribute {name!r}")
-    module, _, attribute = home.partition(":")
-    attribute = attribute or name
-    hint = (
-        f"from {module} import {attribute}"
-        if attribute == name
-        else f"from {module} import {attribute} as {name}"
-    )
-    warnings.warn(
-        f"Importing {name!r} from 'langgoap' is deprecated and will stop "
-        f"working in the next minor release; use `{hint}` (#159).",
-        DeprecationWarning,
-        # warnings skips importlib's frames, so ``from langgoap import X``
-        # (which asks twice) points both warnings at the caller's line.
-        stacklevel=2,
-    )
-    return getattr(importlib.import_module(module), attribute)
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
-
 
 __all__ = [
     # Package

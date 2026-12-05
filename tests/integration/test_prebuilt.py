@@ -17,14 +17,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgoap.goals import GoalSpec
 from langgoap.graph.state import plan_from_state, rehydrate_state
 from langgoap.integrations import create_goap_agent
-
-# This module pins create_goap_agent's per-tool maps (effects=, costs=, ...),
-# deprecated by #148 in favour of actions={name: ActionOverrides(...)} and
-# kept working for one minor release; tests/integration/test_goap_options.py
-# covers the new path and the warning itself.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:create_goap_agent's per-tool maps:DeprecationWarning"
-)
+from langgoap.integrations.tools import ActionOverrides
 
 # Repo-relative path where the README-companion artifacts (PNGs and
 # transcripts) live. The api-marked README test re-generates these so
@@ -55,14 +48,15 @@ class TestCreateGoapAgentBasic:
         agent = create_goap_agent(
             tools=[gather_data, process_data, write_report],
             goal=GoalSpec(conditions={"report_written": True}),
-            effects={
-                "gather_data": {"has_data": True},
-                "process_data": {"data_processed": True},
-                "write_report": {"report_written": True},
-            },
-            preconditions={
-                "process_data": {"has_data": True},
-                "write_report": {"data_processed": True},
+            actions={
+                "gather_data": ActionOverrides(effects={"has_data": True}),
+                "process_data": ActionOverrides(
+                    effects={"data_processed": True}, preconditions={"has_data": True}
+                ),
+                "write_report": ActionOverrides(
+                    effects={"report_written": True},
+                    preconditions={"data_processed": True},
+                ),
             },
         )
         assert isinstance(agent, CompiledStateGraph)
@@ -71,14 +65,15 @@ class TestCreateGoapAgentBasic:
         agent = create_goap_agent(
             tools=[gather_data, process_data, write_report],
             goal=GoalSpec(conditions={"report_written": True}),
-            effects={
-                "gather_data": {"has_data": True},
-                "process_data": {"data_processed": True},
-                "write_report": {"report_written": True},
-            },
-            preconditions={
-                "process_data": {"has_data": True},
-                "write_report": {"data_processed": True},
+            actions={
+                "gather_data": ActionOverrides(effects={"has_data": True}),
+                "process_data": ActionOverrides(
+                    effects={"data_processed": True}, preconditions={"has_data": True}
+                ),
+                "write_report": ActionOverrides(
+                    effects={"report_written": True},
+                    preconditions={"data_processed": True},
+                ),
             },
         )
         result = agent.invoke(
@@ -121,7 +116,7 @@ class TestCreateGoapAgentErrors:
             create_goap_agent(
                 tools=[gather_data],
                 goal=GoalSpec(conditions={"has_data": True}),
-                effects={"gather_data": {"has_data": True}},
+                actions={"gather_data": ActionOverrides(effects={"has_data": True})},
             )
         warnings = [
             r
@@ -146,12 +141,11 @@ class TestCreateGoapAgentNLGoal:
             tools=[gather_data, write_report],
             goal="please write me a report",
             llm=fake,
-            effects={
-                "gather_data": {"has_data": True},
-                "write_report": {"report_written": True},
-            },
-            preconditions={
-                "write_report": {"has_data": True},
+            actions={
+                "gather_data": ActionOverrides(effects={"has_data": True}),
+                "write_report": ActionOverrides(
+                    effects={"report_written": True}, preconditions={"has_data": True}
+                ),
             },
         )
         # The resolved goal is exposed as a public attribute so callers
@@ -220,27 +214,27 @@ def _build_quickstart_agent(llm: Any, fail_fast_n_times: int) -> CompiledStateGr
         tools=[research_topic, write_fast, write_premium, publish_article],
         goal="Publish an article about GOAP for LangGraph",
         llm=llm,
-        preconditions={
-            "write_article_fast": {"have_brief": True},
-            "write_article_premium": {"have_brief": True},
-            "publish_article": {"have_draft": True},
-        },
-        effects={
-            "research_topic": {"have_brief": True},
-            "write_article_fast": {"have_draft": True},
-            "write_article_premium": {"have_draft": True},
-            "publish_article": {"published": True},
-        },
-        costs={
-            "research_topic": 1.0,
-            "write_article_fast": 1.0,
-            "write_article_premium": 5.0,
-            "publish_article": 1.0,
-        },
-        result_keys={
-            "research_topic": "brief",
-            "write_article_fast": "draft",
-            "write_article_premium": "draft",
+        actions={
+            "write_article_fast": ActionOverrides(
+                preconditions={"have_brief": True},
+                effects={"have_draft": True},
+                cost=1.0,
+                result_key="draft",
+            ),
+            "write_article_premium": ActionOverrides(
+                preconditions={"have_brief": True},
+                effects={"have_draft": True},
+                cost=5.0,
+                result_key="draft",
+            ),
+            "publish_article": ActionOverrides(
+                preconditions={"have_draft": True},
+                effects={"published": True},
+                cost=1.0,
+            ),
+            "research_topic": ActionOverrides(
+                effects={"have_brief": True}, cost=1.0, result_key="brief"
+            ),
         },
     )
 
@@ -398,16 +392,15 @@ class TestCreateGoapAgentResources:
         agent = create_goap_agent(
             tools=[gather_data, write_report],
             goal=GoalSpec(conditions={"report_written": True}),
-            effects={
-                "gather_data": {"has_data": True},
-                "write_report": {"report_written": True},
-            },
-            preconditions={
-                "write_report": {"has_data": True},
-            },
-            resources={
-                "gather_data": {"cost_usd": 0.01},
-                "write_report": {"cost_usd": 0.05},
+            actions={
+                "gather_data": ActionOverrides(
+                    effects={"has_data": True}, resources={"cost_usd": 0.01}
+                ),
+                "write_report": ActionOverrides(
+                    effects={"report_written": True},
+                    preconditions={"has_data": True},
+                    resources={"cost_usd": 0.05},
+                ),
             },
         )
         result = agent.invoke(
