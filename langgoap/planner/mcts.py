@@ -16,19 +16,23 @@ the internal "2026-04-20-mcts-vs-astar" design note (not in the repository).
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 import math
 import random
 import threading
 import time
+import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
+from langgoap._sansio import Steps, ok
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.astar import relevant_actions
+from langgoap.planner.steps import SearchEvent, SteppedStrategy
 from langgoap.planner.transitions import (
     DeterministicTransitionModel,
     TransitionModel,
@@ -441,7 +445,8 @@ class MCTSTracingConfig:
     """Observability config for :class:`MCTSStrategy`.
 
     ``record_expansions`` is a no-op when ``tracer`` is ``None``;
-    both must be set for ``on_search_expand`` events to fire.
+    both must be set for ``on_search_expand`` events to fire
+    (``aon_search_expand`` under ``aplan`` / ``ainvoke``).
     """
 
     tracer: Any = None
@@ -449,7 +454,15 @@ class MCTSTracingConfig:
 
 
 @dataclass(slots=True)
-class MCTSStrategy:
+class _ReuseSlot:
+    """One caller's search handles: see ``MCTSStrategy._reuse_slot``."""
+
+    last_root: "MCTSNode | None" = None
+    carryover_root: "MCTSNode | None" = None
+
+
+@dataclass(slots=True)
+class MCTSStrategy(SteppedStrategy):
     """Monte Carlo Tree Search planning strategy.
 
     Implements the classical four-phase MCTS loop (selection,
@@ -481,44 +494,74 @@ class MCTSStrategy:
     # default rollout policy threads it through so UCB1 statistics
     # gain a continuous gradient on sparse-goal problems.
     scalar_heuristic: ScalarHeuristic | None = None
-    # Search handles live in thread-local storage so one strategy instance
-    # shared by concurrent graphs (threads) keeps one tree per thread and
-    # callers never see each other's roots (issue #28).  Tree reuse is a
-    # per-episode feature: ``plan`` -> execute -> ``advance`` -> ``plan``
-    # must happen on the same thread.
+    # Search handles (the last root, the carryover promoted by ``advance``)
+    # belong to the caller running the search, so one strategy instance
+    # shared by concurrent graphs keeps one tree per caller and callers
+    # never see each other's roots (issues #28, #146).  The caller is the
+    # running asyncio task on the async path, where concurrent ``aplan``
+    # calls interleave on one thread at their awaited tracer hooks, and the
+    # thread otherwise.  Tree reuse is a per-episode feature: ``plan`` ->
+    # execute -> ``advance`` -> ``plan`` must happen in the same task (or,
+    # without an event loop, on the same thread).
     _tls: Any = field(
         default_factory=threading.local, init=False, repr=False, compare=False
     )
+    _task_slots: Any = field(
+        default_factory=weakref.WeakKeyDictionary,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _task_slots_lock: Any = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
+
+    def _reuse_slot(self) -> _ReuseSlot:
+        """The search handles of the current asyncio task, or of this thread."""
+        try:
+            task = asyncio.current_task()
+        except RuntimeError:  # no running event loop on this thread
+            task = None
+        if task is None:
+            slot: _ReuseSlot | None = getattr(self._tls, "slot", None)
+            if slot is None:
+                slot = self._tls.slot = _ReuseSlot()
+            return slot
+        with self._task_slots_lock:
+            slot = self._task_slots.get(task)
+            if slot is None:
+                slot = self._task_slots[task] = _ReuseSlot()
+            return slot
 
     @property
     def _last_root(self) -> "MCTSNode | None":
-        """Root of the last tree expanded by :meth:`plan` on this thread.
+        """Root of the last tree expanded by :meth:`plan` in this task / thread.
 
         Exposed so tests and observability hooks can inspect chance-layer
         structure; ``None`` until ``plan`` has been called with a
         non-trivial start state.
         """
-        return getattr(self._tls, "last_root", None)
+        return self._reuse_slot().last_root
 
     @_last_root.setter
     def _last_root(self, node: "MCTSNode | None") -> None:
-        self._tls.last_root = node
+        self._reuse_slot().last_root = node
 
     @property
     def _carryover_root(self) -> "MCTSNode | None":
         """Root promoted by :meth:`advance`, consumed by the next :meth:`plan`
-        on this thread when ``reuse_tree`` is on and its state matches."""
-        return getattr(self._tls, "carryover_root", None)
+        in this task / thread when ``reuse_tree`` is on and its state matches."""
+        return self._reuse_slot().carryover_root
 
     @_carryover_root.setter
     def _carryover_root(self, node: "MCTSNode | None") -> None:
-        self._tls.carryover_root = node
+        self._reuse_slot().carryover_root = node
 
     def _with_tracer(self, tracer: Any, record_expansions: bool) -> MCTSStrategy:
         """A copy reporting to ``tracer``, unless one was set at construction.
 
         ``GoapPlanner`` calls this to hand the graph's tracer to the search
-        (#63, #178).  The copy is shallow, so it shares ``_tls`` with this
+        (#63, #178).  The copy is shallow, so it shares the reuse state with this
         instance: the tree kept for reuse (``advance`` / ``reuse_tree``) is
         the same one, and the caller's ``tracing`` is never rebound.
         """
@@ -530,7 +573,7 @@ class MCTSStrategy:
         )
         return clone
 
-    def plan(
+    def plan_steps(
         self,
         start: PlanningState,
         goal: GoalSpec,
@@ -539,25 +582,15 @@ class MCTSStrategy:
         blacklisted_actions: list[str] | None = None,
         prior_plan: Plan | None = None,
         current_step: int = 0,
-    ) -> Plan | None:
-        del prior_plan, current_step  # MCTS rebuilds the search tree
-        return self._plan_with_tracer(
-            start,
-            goal,
-            actions,
-            blacklisted_actions=blacklisted_actions,
-            tracer=self.tracing.tracer,
-        )
+    ) -> Steps[Plan | None]:
+        """Run the search, yielding a :class:`~langgoap.planner.steps.SearchEvent`
+        per expansion and one on completion when expansions are recorded.
 
-    def _plan_with_tracer(
-        self,
-        start: PlanningState,
-        goal: GoalSpec,
-        actions: list[ActionSpec],
-        *,
-        blacklisted_actions: list[str] | None,
-        tracer: Any,
-    ) -> Plan | None:
+        The search itself is plain code; only the tracer hooks are I/O, so
+        ``plan`` fires ``on_search_*`` and ``aplan`` awaits
+        ``aon_search_*`` at the same points of the same search.
+        """
+        del prior_plan, current_step  # MCTS rebuilds the search tree
         if start.satisfies(goal.conditions):
             return Plan(
                 actions=(),
@@ -602,9 +635,8 @@ class MCTSStrategy:
             self.transition_model, DeterministicTransitionModel
         )
 
+        tracer = self.tracing.tracer
         record = tracer is not None and self.tracing.record_expansions
-        on_expand = getattr(tracer, "on_search_expand", None) if record else None
-        on_complete = getattr(tracer, "on_search_complete", None) if record else None
         # Stable integer ids for tracer events; root is untracked so the
         # first expanded child reports ``parent_id=None``.  ``id(node)``
         # is safe within a single ``plan`` call because nodes are retained
@@ -659,10 +691,11 @@ class MCTSStrategy:
             )
             backpropagate(leaf, reward=reward)
             iters_done = i + 1
-            if on_expand is not None and leaf is not root:
-                _emit_mcts_expand(
-                    on_expand, leaf, node_ids, id_counter, self.exploration.c
+            if record and leaf is not root:
+                expanded = _mcts_expand_args(
+                    leaf, node_ids, id_counter, self.exploration.c
                 )
+                ok((yield SearchEvent(tracer, "search_expand", expanded)))
 
         plan = _extract_plan(
             root,
@@ -672,8 +705,9 @@ class MCTSStrategy:
             anytime_fallback=self.reuse.anytime_fallback,
         )
         elapsed_ms = (time.monotonic() - t0) * 1000
-        if on_complete is not None:
-            on_complete(iters_done, elapsed_ms, plan is not None)
+        if record:
+            done = (iters_done, elapsed_ms, plan is not None)
+            ok((yield SearchEvent(tracer, "search_complete", done)))
         if plan is None:
             return None
         return Plan(
@@ -686,53 +720,6 @@ class MCTSStrategy:
             ),
             score=SimpleScore(scalar=plan.total_cost),
         )
-
-    async def aplan(
-        self,
-        start: PlanningState,
-        goal: GoalSpec,
-        actions: list[ActionSpec],
-        *,
-        blacklisted_actions: list[str] | None = None,
-        prior_plan: Plan | None = None,
-        current_step: int = 0,
-    ) -> Plan | None:
-        """Async variant of :meth:`plan` with parity on tracer hooks.
-
-        The MCTS search loop is CPU-bound and synchronous; this entry
-        point exists to satisfy the dual sync/async pattern enforced
-        across LangGOAP.  When a tracer is attached with async hooks
-        (``aon_search_expand`` / ``aon_search_complete``), the sync
-        search runs through a local capture proxy and the recorded
-        events are re-fired through the real tracer's async hooks.
-        ``self.tracing.tracer`` is never mutated, so concurrent callers on the
-        same strategy instance do not clobber each other.
-        """
-        del prior_plan, current_step  # MCTS rebuilds the search tree
-        real_tracer = self.tracing.tracer
-        if not (real_tracer is not None and self.tracing.record_expansions):
-            return self.plan(
-                start, goal, actions, blacklisted_actions=blacklisted_actions
-            )
-        proxy = _AsyncCaptureTracer()
-        plan = self._plan_with_tracer(
-            start,
-            goal,
-            actions,
-            blacklisted_actions=blacklisted_actions,
-            tracer=proxy,
-        )
-        for event in proxy.events:
-            kind = event[0]
-            if kind == "expand":
-                hook = getattr(real_tracer, "aon_search_expand", None)
-                if hook is not None:
-                    await hook(*event[1:])
-            elif kind == "complete":
-                hook = getattr(real_tracer, "aon_search_complete", None)
-                if hook is not None:
-                    await hook(*event[1:])
-        return plan
 
     def advance(
         self,
@@ -810,43 +797,14 @@ class MCTSStrategy:
         )
 
 
-class _AsyncCaptureTracer:
-    """Synchronous tracer shim that records MCTS events for later
-    re-emission through a real tracer's async hooks.  Used by
-    :meth:`MCTSStrategy.aplan` to preserve the ``async`` surface
-    without re-implementing the (CPU-bound, synchronous) search loop.
-    """
-
-    def __init__(self) -> None:
-        self.events: list[tuple[Any, ...]] = []
-
-    def on_search_expand(
-        self,
-        node_id: int,
-        state: Any,
-        g: float,
-        h: float,
-        f: float,
-        parent_id: int | None,
-        action_name: str | None,
-    ) -> None:
-        self.events.append(("expand", node_id, state, g, h, f, parent_id, action_name))
-
-    def on_search_complete(
-        self, nodes_explored: int, duration_ms: float, found: bool
-    ) -> None:
-        self.events.append(("complete", nodes_explored, duration_ms, found))
-
-
-def _emit_mcts_expand(
-    on_expand: Any,
+def _mcts_expand_args(
     leaf: MCTSNode,
     node_ids: dict[int, int],
     id_counter: list[int],
     c: float,
-) -> None:
-    """Fire a single ``on_search_expand`` event for the most-recently
-    expanded decision leaf, applying the GOAP-wide semantic remap:
+) -> tuple[Any, ...]:
+    """The ``search_expand`` arguments for the most-recently expanded
+    decision leaf, applying the GOAP-wide semantic remap:
     ``g`` = visits, ``h`` = UCB1 score, ``f`` = running-mean value.
 
     Chance-layer ancestors are transparent: the reported parent is the
@@ -879,7 +837,7 @@ def _emit_mcts_expand(
         h_value = ucb1(leaf, c=c)
     except Exception:
         h_value = math.inf
-    on_expand(
+    return (
         leaf_id,
         leaf.state,
         float(leaf.visits),

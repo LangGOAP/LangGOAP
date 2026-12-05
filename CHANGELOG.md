@@ -325,6 +325,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   async drivers, so ordering, fail-closed handling and logging exist once
   (#146, step 1). Behaviour is otherwise unchanged, pinned by a sync/async
   parity matrix.
+- Planning strategies are step functions and the planner node has no
+  thread bridge (#146). Under `ainvoke` a strategy with `aplan`, or an
+  async-only stuck handler, used to push the whole planning pass into a
+  worker thread that handed coroutines back to the loop; now the pass runs
+  on the event loop and the node's sync / async driver answers what a
+  strategy yields. `PlanningStrategy` is unchanged: `plan` is required and
+  an optional `aplan` is awaited under `ainvoke`. The new
+  `langgoap.planner.steps.SteppedStrategy` is for strategies that wrap
+  others or interleave I/O with search: implement `plan_steps`, run a
+  wrapped strategy with `yield from strategy_steps(...)`, and `plan` /
+  `aplan` are derived. `StrategyRouter`, `LazyDecompositionStrategy`,
+  `RepairStrategy`, `AnytimePlanningStrategy` (around A*) and
+  `MCTSStrategy` are written this way, so the search stays plain code while
+  their I/O is forwarded. **Behaviour change** under `ainvoke` only: the
+  `aplan` of a strategy inside one of those wrappers is now awaited (it was
+  `plan`), MCTS fires `aon_search_expand` as each node is expanded instead
+  of replaying every event after the search, and a stuck handler with both
+  methods always has `ahandle_stuck` awaited (before, only when another
+  handler was async-only or the strategy had `aplan`). A subclass that
+  overrides `plan` is still run through its override on both paths (#132).
+  `AnytimePlanningStrategy` around a black-box strategy now runs it through
+  a `RunInWorker` request: `invoke` still blocks on the worker thread until
+  the deadline, `ainvoke` awaits the thread instead of blocking the event
+  loop, and the worker sees a copy of the caller's context variables
+  (`strict_costs`, the run config) on both paths. MCTS tree-reuse state
+  (`_last_root`, the `advance` carryover) is per asyncio task on the async
+  path and per thread otherwise, so concurrent `aplan` / `ainvoke` calls
+  sharing one instance no longer cross trees; call `advance` from the task
+  that awaited the search.
+  New parity-matrix scenarios pin routing, MCTS, anytime A* and a black-box
+  inner, the CSP pipeline, utility, lazy decomposition, repair, and custom
+  strategies and stuck handlers that await. A planner-node pass
+  (`test_bench_planner_node_dispatch` in `tests/benchmarks/test_loop_bench.py`,
+  10-step A*, best of two alternating runs) with an `aplan` strategy under
+  `ainvoke` drops from 267 µs to 181 µs; the other cases change by -3% to
+  +8% (at most 12 µs, the cost of one dispatch request; repeated runs of
+  the same code differ by up to 9%), and the end-to-end `test_bench_loop_*`
+  and `test_astar_bench.py` numbers are unchanged within their noise
+  (about 15% on this machine).
 
 - Predicates as condition values (#157, phase 1), in `langgoap.predicates`:
   `Eq`, `Gt` / `Ge` / `Lt` / `Le`, `In`, `Not`, `Absent` and `AnyOf`. A
@@ -758,6 +797,9 @@ below fails the normal Python way (`TypeError` for an unknown keyword,
   `pipeline._enumerate_alternatives`, `csp._compute_resource_totals` and
   `csp._build_dependency_graph`. Use `needs_csp`, `enumerate_alternatives`,
   `compute_resource_totals` and `build_dependency_graph`.
+- **Breaking:** `MulticastStuckHandler.has_async_handlers`, which only told
+  the planner when to start its thread bridge (#146). The async path now
+  always calls `ahandle_stuck`.
 - **Breaking:** the `langgoap.serde` module and its exports
   `install_langgoap_serde`, `LangGOAPSerializer` and
   `LANGGOAP_ALLOWED_MSGPACK_TYPES` (#138). They have done nothing since

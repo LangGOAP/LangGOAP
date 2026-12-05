@@ -13,6 +13,10 @@ A :class:`Batch` request asks for several calls whose outcomes come back
 together, in order: the sync driver makes them one after another, the
 async driver concurrently with :func:`asyncio.gather`.
 
+Planning strategies use the same drivers: a strategy written as a step
+function (:mod:`langgoap.planner.steps`) yields its I/O, and the planner
+node's driver answers it alongside the node's own requests.
+
 Drivers catch ``Exception`` from the call and hand it to the step function
 as ``Outcome(error=...)``; ``BaseException`` (cancellation, interrupts)
 propagates.
@@ -42,6 +46,13 @@ class Batch(tuple, Generic[Q]):
 
 
 Steps = Generator[Any, Any, R]
+
+
+def ok(outcome: Outcome) -> Any:
+    """The outcome's value; its error is raised in the step function."""
+    if outcome.error is not None:
+        raise outcome.error
+    return outcome.value
 
 
 def _call_sync(call: Callable[[Any], Any], request: Any) -> Outcome:

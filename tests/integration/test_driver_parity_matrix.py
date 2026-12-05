@@ -12,6 +12,7 @@ both drivers the same way is still caught.
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 from typing import Any, Callable, Literal
 
@@ -21,16 +22,27 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgoap import (
     ActionQos,
     ActionSpec,
+    AnytimePlanningStrategy,
     AStarStrategy,
+    ConstraintSpec,
     FunctionalGuard,
     GoalPolicy,
     GoalSpec,
     GoapGraph,
     GuardResult,
     GuardSeverity,
+    MCTSStrategy,
+    StrategyRouter,
+    TwoPhasePipelineStrategy,
 )
 from langgoap.conditions import ConditionStatus, FunctionalConditionResolver
+from langgoap.planner.mcts import MCTSExploration, MCTSTracingConfig
+from langgoap.planner.repair import RepairStrategy
+from langgoap.planner.router import RuleBasedClassifier
+from langgoap.planner.strategy import LazyDecompositionStrategy
+from langgoap.planner.utility import UtilityStrategy
 from langgoap.termination import MaxActionsPolicy
+from langgoap.types import ReplanStrategy
 from tests.parity import (
     Do,
     EventRecorder,
@@ -504,6 +516,321 @@ def a_custom_strategy_with_search_tracing(
     return graph, [Invoke(_goal(shipped=True), {"fetched": False, "shipped": False})]
 
 
+# --------------------------------------------------------------------------- strategies (#146)
+
+
+def _chain() -> tuple[list[ActionSpec], dict[str, Any]]:
+    actions = [
+        ActionSpec("fetch", {"fetched": False}, {"fetched": True}),
+        ActionSpec("pack", {"fetched": True, "packed": False}, {"packed": True}),
+        ActionSpec("ship", {"packed": True, "shipped": False}, {"shipped": True}),
+    ]
+    return actions, {"fetched": False, "packed": False, "shipped": False}
+
+
+def _mcts(tracer: EventRecorder | None = None) -> MCTSStrategy:
+    """A seeded MCTS bounded by iterations only, so both drivers search alike."""
+    return MCTSStrategy(
+        exploration=MCTSExploration(iterations=60, wall_clock_ms=0.0, seed=7),
+        tracing=MCTSTracingConfig(tracer=tracer, record_expansions=tracer is not None),
+    )
+
+
+def _searched_and_ran(*names: str) -> Check:
+    """Ran ``names`` and reported the search (expansions and completion)."""
+
+    def check(run: Run, executor: Executor) -> None:
+        _ran(*names)(run, executor)
+        assert any(e[0] == "search_expand" for e in run.events), run.events
+        assert any(e[0] == "search_complete" for e in run.events), run.events
+
+    return check
+
+
+@scenario(_searched_and_ran("fetch", "pack", "ship"))
+def an_mcts_search(tracer: EventRecorder, executor: Executor) -> Built:
+    actions, start = _chain()
+    graph = GoapGraph(
+        actions,
+        strategy=_mcts(),
+        tracer=tracer,
+        record_expansions=True,
+        executor=executor,
+    )
+    return graph, [Invoke(_goal(shipped=True), start)]
+
+
+def _routed_to(name: str, *ran: str) -> Check:
+    def check(run: Run, executor: Executor) -> None:
+        _ran(*ran)(run, executor)
+        assert ("strategy_chosen", name) in run.events, run.events
+
+    return check
+
+
+@scenario(_routed_to("astar", "fetch", "pack", "ship"))
+def a_router_picks_astar(tracer: EventRecorder, executor: Executor) -> Built:
+    actions, start = _chain()
+    router = StrategyRouter(
+        strategies={
+            "astar": AStarStrategy(),
+            "mcts": _mcts(),
+            "csp-pipeline": TwoPhasePipelineStrategy(),
+        },
+        classifier=RuleBasedClassifier(),
+    )
+    graph = GoapGraph(actions, strategy=router, tracer=tracer, executor=executor)
+    return graph, [Invoke(_goal(shipped=True), start)]
+
+
+def _routed_to_mcts_and_searched(run: Run, executor: Executor) -> None:
+    _routed_to("mcts", "fetch", "pack", "ship")(run, executor)
+    assert any(e[0] == "search_expand" for e in run.events), run.events
+
+
+@scenario(_routed_to_mcts_and_searched)
+def a_router_dispatches_to_a_traced_mcts(
+    tracer: EventRecorder, executor: Executor
+) -> Built:
+    actions, start = _chain()
+    router = StrategyRouter(
+        strategies={"astar": AStarStrategy(), "mcts": _mcts(tracer)},
+        classifier=lambda features: "mcts",
+    )
+    graph = GoapGraph(actions, strategy=router, tracer=tracer, executor=executor)
+    return graph, [Invoke(_goal(shipped=True), start)]
+
+
+@scenario(_searched_and_ran("fetch", "pack", "ship"))
+def an_anytime_budget(tracer: EventRecorder, executor: Executor) -> Built:
+    actions, start = _chain()
+    graph = GoapGraph(
+        actions,
+        strategy=AnytimePlanningStrategy(time_budget_ms=10_000),
+        tracer=tracer,
+        record_expansions=True,
+        executor=executor,
+    )
+    return graph, [Invoke(_goal(shipped=True), start)]
+
+
+@scenario(_ran("fetch", "pack", "ship"))
+def an_anytime_budget_around_a_black_box(
+    tracer: EventRecorder, executor: Executor
+) -> Built:
+    actions, start = _chain()
+    strategy = AnytimePlanningStrategy(
+        time_budget_ms=10_000, inner=TwoPhasePipelineStrategy()
+    )
+    graph = GoapGraph(actions, strategy=strategy, tracer=tracer, executor=executor)
+    return graph, [Invoke(_goal(shipped=True), start)]
+
+
+class _Stalled:
+    """A black-box strategy that outlives any reasonable budget."""
+
+    def plan(self, *args: Any, **kwargs: Any) -> Any:
+        import time
+
+        time.sleep(0.5)
+        return None
+
+
+@scenario(_status("no_plan"))
+def an_anytime_budget_runs_out_on_a_black_box(
+    tracer: EventRecorder, executor: Executor
+) -> Built:
+    actions, start = _chain()
+    strategy = AnytimePlanningStrategy(time_budget_ms=50, inner=_Stalled())
+    graph = GoapGraph(actions, strategy=strategy, tracer=tracer, executor=executor)
+    return graph, [Invoke(_goal(shipped=True), start)]
+
+
+def _shipping(ran: list[str]) -> list[ActionSpec]:
+    return [
+        ActionSpec(
+            "express",
+            {"sent": False},
+            {"sent": True},
+            cost=1,
+            resources={"budget": 10.0},
+            execute=lambda ws: ran.append("express"),
+        ),
+        ActionSpec(
+            "standard",
+            {"sent": False},
+            {"sent": True},
+            cost=5,
+            resources={"budget": 2.0},
+            execute=lambda ws: ran.append("standard"),
+        ),
+    ]
+
+
+@scenario(_ran("standard"))
+def a_pipeline_under_a_hard_limit(tracer: EventRecorder, executor: Executor) -> Built:
+    goal = GoalSpec(
+        conditions={"sent": True},
+        constraints=(ConstraintSpec(key="budget", max=5.0),),
+    )
+    graph = GoapGraph(
+        _shipping([]),
+        strategy=TwoPhasePipelineStrategy(),
+        tracer=tracer,
+        record_expansions=True,
+        executor=executor,
+    )
+    return graph, [Invoke(goal, {"sent": False})]
+
+
+@scenario(_ran("gather", "finish"))
+def a_utility_strategy(tracer: EventRecorder, executor: Executor) -> Built:
+    actions = [
+        ActionSpec(
+            "gather",
+            {"gathered": False},
+            {"gathered": True},
+            utility=5.0,
+            can_rerun=False,
+        ),
+        ActionSpec("idle", {}, {"idled": True}, utility=0.5),
+        ActionSpec("finish", {"gathered": True}, {"done": True}, utility=9.0),
+    ]
+    goal = GoalSpec(
+        conditions={"done": True},
+        policy=GoalPolicy(replan_strategy=ReplanStrategy.EVERY_ACTION),
+    )
+    graph = GoapGraph(
+        actions, strategy=UtilityStrategy(), tracer=tracer, executor=executor
+    )
+    return graph, [Invoke(goal, {"gathered": False, "done": False})]
+
+
+@scenario(_ran("fetch", "pack", "ship"))
+def a_lazy_decomposition(tracer: EventRecorder, executor: Executor) -> Built:
+    actions, start = _chain()
+    graph = GoapGraph(
+        actions,
+        strategy=LazyDecompositionStrategy(lookahead=1, inner=_mcts()),
+        tracer=tracer,
+        executor=executor,
+    )
+    return graph, [Invoke(_goal(shipped=True), start)]
+
+
+@scenario(_ran("cheque"))
+def a_repair_after_a_failure(tracer: EventRecorder, executor: Executor) -> Built:
+    graph = GoapGraph(
+        _payment([], wire_raises=True),
+        strategy=RepairStrategy(),
+        tracer=tracer,
+        record_expansions=True,
+        executor=executor,
+    )
+    return graph, [Invoke(_goal(sent=True), {"sent": False})]
+
+
+class _AwaitingStrategy:
+    """A user strategy that is not a step function: ``aplan`` really awaits.
+
+    Both entry points leave the same marker, so the drivers must agree on
+    the event stream whichever one ran.
+    """
+
+    def __init__(self, recorder: EventRecorder) -> None:
+        self.recorder = recorder
+
+    def plan(
+        self,
+        start: Any,
+        goal: Any,
+        actions: Any,
+        *,
+        blacklisted_actions: Any = None,
+        **repair: Any,
+    ) -> Any:
+        from langgoap.planner.astar import plan as astar_plan
+
+        self.recorder.events.append(("custom_plan",))
+        return astar_plan(start, goal, actions, blacklisted_actions=blacklisted_actions)
+
+    async def aplan(self, start: Any, goal: Any, actions: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0)
+        return self.plan(start, goal, actions, **kwargs)
+
+
+def _custom_ran(*names: str) -> Check:
+    def check(run: Run, executor: Executor) -> None:
+        _ran(*names)(run, executor)
+        assert ("custom_plan",) in run.events, run.events
+
+    return check
+
+
+@scenario(_custom_ran("cheque"))
+def a_custom_strategy_with_aplan_replans(
+    tracer: EventRecorder, executor: Executor
+) -> Built:
+    graph = GoapGraph(
+        _payment([], wire_raises=True),
+        strategy=_AwaitingStrategy(tracer),
+        tracer=tracer,
+        executor=executor,
+    )
+    return graph, [Invoke(_goal(sent=True), {"sent": False})]
+
+
+@scenario(_custom_ran("fetch", "pack", "ship"))
+def a_custom_strategy_with_aplan_inside_wrappers(
+    tracer: EventRecorder, executor: Executor
+) -> Built:
+    actions, start = _chain()
+    router = StrategyRouter(
+        strategies={
+            "custom": RepairStrategy(
+                LazyDecompositionStrategy(lookahead=2, inner=_AwaitingStrategy(tracer))
+            )
+        },
+        classifier=lambda features: "custom",
+    )
+    graph = GoapGraph(actions, strategy=router, tracer=tracer, executor=executor)
+    return graph, [Invoke(_goal(shipped=True), start)]
+
+
+class _LicenseDesk:
+    """A stuck handler with both entry points; ``ahandle_stuck`` really awaits."""
+
+    name = "license_desk"
+
+    def handle_stuck(self, state: Any, reason: Any) -> Any:
+        from langgoap.stuck import StuckHandlerResult
+
+        return StuckHandlerResult.replan(
+            handler_name=self.name,
+            message="licensed",
+            state_updates={"licensed": True},
+        )
+
+    async def ahandle_stuck(self, state: Any, reason: Any) -> Any:
+        await asyncio.sleep(0)
+        return self.handle_stuck(state, reason)
+
+
+@scenario(_custom_ran("publish"))
+def a_custom_strategy_and_a_stuck_handler_that_await(
+    tracer: EventRecorder, executor: Executor
+) -> Built:
+    publish = ActionSpec("publish", {"licensed": True}, {"published": True})
+    graph = GoapGraph(
+        [publish],
+        strategy=_AwaitingStrategy(tracer),
+        stuck_handlers=[_LicenseDesk()],
+        tracer=tracer,
+        executor=executor,
+    )
+    return graph, [Invoke(_goal(published=True), {"licensed": False})]
+
+
 # --------------------------------------------------------------------------- threads
 
 
@@ -562,6 +889,8 @@ def an_operator_denies_approval(tracer: EventRecorder, executor: Executor) -> Bu
 # --------------------------------------------------------------------------- the matrix
 
 
+# An anytime budget that runs out warns, under both drivers alike.
+@pytest.mark.filterwarnings("ignore:AnytimePlanningStrategy:RuntimeWarning")
 @pytest.mark.parametrize("executor", EXECUTORS)
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
 def test_both_drivers_agree(name: str, executor: Executor) -> None:

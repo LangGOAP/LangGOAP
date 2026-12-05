@@ -21,8 +21,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
+from langgoap._sansio import Steps
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
+from langgoap.planner.steps import SteppedStrategy, _planning_kwargs, strategy_steps
 from langgoap.planner.strategy import PlanningStrategy
 from langgoap.planner.transitions import (
     DeterministicTransitionModel,
@@ -185,7 +187,7 @@ class RuleBasedClassifier:
 
 
 @dataclass
-class StrategyRouter:
+class StrategyRouter(SteppedStrategy):
     """Dispatches to a registered :class:`PlanningStrategy` by name.
 
     ``StrategyRouter`` itself satisfies the :class:`PlanningStrategy`
@@ -224,7 +226,7 @@ class StrategyRouter:
     on_strategy_chosen: Callable[[str], None] | None = None
     last_chosen: str | None = field(default=None, init=False, repr=False)
 
-    def plan(
+    def plan_steps(
         self,
         start: PlanningState,
         goal: GoalSpec,
@@ -233,8 +235,12 @@ class StrategyRouter:
         blacklisted_actions: list[str] | None = None,
         prior_plan: Plan | None = None,
         current_step: int = 0,
-    ) -> Plan | None:
-        """Classify ``(start, goal, actions)`` and dispatch to the chosen strategy.
+    ) -> Steps[Plan | None]:
+        """Classify ``(start, goal, actions)`` and run the chosen strategy.
+
+        The chosen strategy runs through
+        :func:`~langgoap.planner.steps.strategy_steps`, so its I/O (an
+        ``aplan`` under ``ainvoke``, async search hooks) is forwarded.
 
         ``prior_plan`` / ``current_step`` are the advisory repair kwargs of
         the :class:`~langgoap.planner.strategy.PlanningStrategy` Protocol.
@@ -260,17 +266,14 @@ class StrategyRouter:
         self.last_chosen = chosen_name
         if self.on_strategy_chosen is not None:
             self.on_strategy_chosen(chosen_name)
-        extras: dict[str, Any] = {}
-        if prior_plan is not None:
-            extras["prior_plan"] = prior_plan
-            extras["current_step"] = current_step
-        return chosen.plan(
+        planned: Plan | None = yield from strategy_steps(
+            chosen,
             start,
             goal,
             actions,
-            blacklisted_actions=blacklisted_actions,
-            **extras,
+            **_planning_kwargs(blacklisted_actions, prior_plan, current_step),
         )
+        return planned
 
 
 __all__ = [

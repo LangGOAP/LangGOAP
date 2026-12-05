@@ -512,6 +512,38 @@ cover the common shapes:
 
 `StrategyRouter` picks among these automatically (see *Strategy routing*).
 
+### Sync and async strategies
+
+`plan` is the only method a strategy must have. Give it an `async def
+aplan(...)` with the same arguments as well and `ainvoke` awaits that
+instead, on the event loop: use it when planning awaits something (an LLM
+that ranks candidates, a store of past plans). `invoke` always calls `plan`.
+
+Planning has no thread bridge: under `ainvoke` the whole planning pass runs
+on the event loop. The built-in wrappers (`StrategyRouter`,
+`LazyDecompositionStrategy`, `RepairStrategy`, `AnytimePlanningStrategy`
+around A*) and `MCTSStrategy` are step functions
+(`langgoap.planner.steps.SteppedStrategy`): the search stays plain code, and
+what needs I/O is yielded to the caller's driver instead of performed. The
+`aplan` of a strategy inside a router or a repair is therefore awaited under
+`ainvoke`, and MCTS reports each expansion to `aon_search_expand` as it
+happens. To write a wrapper of your own that keeps this, subclass
+`SteppedStrategy`, implement `plan_steps` with the `plan` arguments, and run
+each wrapped strategy with `plan = yield from strategy_steps(inner, start,
+goal, actions, **kwargs)`; `plan` and `aplan` are derived from it. A subclass
+that overrides `plan` is run through its override on both paths.
+`AnytimePlanningStrategy` around any other strategy runs that strategy's
+`plan` in a worker thread, because the thread is what enforces the deadline.
+It does so through a `RunInWorker` request: `invoke` blocks on the thread,
+`ainvoke` awaits it, so the event loop keeps serving other tasks while the
+search runs, and a search that outlives the budget is abandoned the same way
+on both paths.
+
+MCTS tree reuse (`plan`, `advance`, `plan`) keeps its state per caller: per
+asyncio task on the async path, per thread otherwise. Two concurrent `aplan`
+calls on one `MCTSStrategy` never see each other's trees; call `advance`
+from the task that awaited the search.
+
 ## Multi-goal decomposition
 
 `MultiGoal` composes several `GoalSpec`s. In `sequential` mode the planner
@@ -565,7 +597,10 @@ the state and the `no_plan_explanation` and returns a
 makes the planner try again, up to `max_stuck_iterations` times;
 `NO_RESOLUTION` lets the run end with `status="no_plan"`.
 `FunctionalStuckHandler` wraps a plain function, and `AsyncStuckHandler`
-implementations are awaited on the async path.
+implementations are awaited on the async path. Under `ainvoke` a handler
+with both methods has its `ahandle_stuck` awaited; under `invoke` its
+`handle_stuck` is called, and an async-only handler is skipped with a
+warning.
 
 ### Early termination
 

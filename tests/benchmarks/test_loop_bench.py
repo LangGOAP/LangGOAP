@@ -211,3 +211,101 @@ def test_bench_loop_10_steps_checkpointed(
 
     result = benchmark(run)  # type: ignore[operator]
     assert result["status"] == "goal_achieved"
+
+
+# ---------------------------------------------------------------------------
+# Strategy dispatch in the planner node, on both drivers (#146)
+# ---------------------------------------------------------------------------
+
+
+class _AsyncAStar:
+    """A user strategy with ``aplan``: what ``ainvoke`` awaits instead of ``plan``."""
+
+    def plan(self, start, goal, actions, **kwargs):  # type: ignore[no-untyped-def]
+        from langgoap.planner.astar import plan
+
+        return plan(start, goal, actions, **kwargs)
+
+    async def aplan(self, start, goal, actions, **kwargs):  # type: ignore[no-untyped-def]
+        return self.plan(start, goal, actions, **kwargs)
+
+
+def _strategy(name: str) -> object:
+    from langgoap.planner.repair import RepairStrategy
+    from langgoap.planner.router import RuleBasedClassifier, StrategyRouter
+    from langgoap.planner.strategy import AStarStrategy
+
+    if name == "default":
+        return None
+    if name == "astar":
+        return AStarStrategy()
+    if name == "router":
+        return StrategyRouter(
+            strategies={"astar": AStarStrategy()}, classifier=RuleBasedClassifier()
+        )
+    if name == "repair":
+        return RepairStrategy()
+    return _AsyncAStar()
+
+
+@pytest.mark.parametrize("driver", ["sync", "async"])
+@pytest.mark.parametrize("strategy", ["default", "astar", "router", "repair", "aplan"])
+def test_bench_loop_strategy_dispatch(
+    benchmark: object, strategy: str, driver: str
+) -> None:
+    """A 10-step plan under each kind of strategy, with ``invoke`` and ``ainvoke``.
+
+    The planner node runs the strategy once per planning round; the
+    difference from ``default`` is the cost of dispatching to a configured
+    strategy (and, for ``aplan`` under ``ainvoke``, of awaiting it).
+    """
+    import asyncio
+
+    graph, goal, ws = _chain_graph(10)
+    graph = GoapGraph(actions=graph.actions, strategy=_strategy(strategy))  # type: ignore[arg-type]
+    if driver == "sync":
+        result = benchmark(graph.invoke, goal=goal, world_state=ws)  # type: ignore[operator]
+    else:
+        loop = asyncio.new_event_loop()
+        try:
+
+            def run() -> dict:
+                return loop.run_until_complete(graph.ainvoke(goal, ws))
+
+            result = benchmark(run)  # type: ignore[operator]
+        finally:
+            loop.close()
+    assert result["status"] == "goal_achieved"
+
+
+@pytest.mark.parametrize("driver", ["sync", "async"])
+@pytest.mark.parametrize("strategy", ["default", "astar", "router", "repair", "aplan"])
+def test_bench_planner_node_dispatch(
+    benchmark: object, strategy: str, driver: str
+) -> None:
+    """One planner-node pass (``GoapPlanner.__call__`` / ``acall``), no graph.
+
+    Isolates the node's own overhead from LangGraph's: sensors and resolvers
+    are absent, so what is measured is rehydration, the hooks, the strategy
+    dispatch and a 10-step A* search.
+    """
+    import asyncio
+
+    from langgoap.graph.nodes.planner import GoapPlanner
+
+    graph, goal, ws = _chain_graph(10)
+    node = GoapPlanner(graph.actions, strategy=_strategy(strategy))  # type: ignore[arg-type]
+    state = graph.initial_state(goal, ws)
+    if driver == "sync":
+        update = benchmark(node, state)  # type: ignore[operator]
+    else:
+        loop = asyncio.new_event_loop()
+        try:
+
+            def run() -> dict:
+                return loop.run_until_complete(node.acall(state))
+
+            update = benchmark(run)  # type: ignore[operator]
+        finally:
+            loop.close()
+    assert update["status"] == "executing"

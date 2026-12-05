@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from langgoap._sansio import Outcome
+from langgoap._sansio import ok
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.types import Plan
@@ -153,13 +153,6 @@ def fire_hook_sync(tracer: PlanningTracer, hook: Hook) -> Any:
 async def fire_hook_async(tracer: PlanningTracer, hook: Hook) -> Any:
     """Fire ``tracer.aon_<name>`` for *hook*."""
     return await getattr(tracer, f"aon_{hook.name}")(*hook.args, **hook.kwargs)
-
-
-def ok(outcome: Outcome) -> Any:
-    """The outcome's value; its error is raised in the step function."""
-    if outcome.error is not None:
-        raise outcome.error
-    return outcome.value
 
 
 __all__ = [
