@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `build_dependency_graph` orders an action after any earlier action whose
+  precondition it breaks, and writers of one key in plan order. It only
+  ordered consumers after producers, so `schedule_plan` could overlap
+  `walk_through` (needs `door_open=True`, from the start state) with a later
+  `lock` (sets it `False`), and the parallel executor ran them in one wave.
+  The rule is the reads/writes ordering unified-planning uses to turn a
+  sequential plan into a partial-order one; a write of the value the reader
+  needs stays unordered. Schedules and waves with such conflicts get
+  longer; others are unchanged.
+
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
   the A* and pipeline strategies do (#178). It had no `_with_tracer` hook, so
   `GoapGraph(strategy=MCTSStrategy(), tracer=t, record_expansions=True)`

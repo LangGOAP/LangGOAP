@@ -268,6 +268,41 @@ class TestDependencyGraph:
         # c depends on the closest producer, which is the dynamic action b.
         assert deps[2] == [1]
 
+    def test_a_later_writer_that_breaks_a_precondition_waits_for_its_reader(
+        self,
+    ) -> None:
+        """Threat resolution, as in partial-order planning: ``b`` sets
+        ``ready=False``, which ``a`` needs ``True``, so ``b`` may not start
+        before ``a`` ends.  The precondition held in the start state, so no
+        producer edge exists to carry the order."""
+        a = make_action("a", pre={"ready": True}, eff={"x": True})
+        b = make_action("b", eff={"ready": False})
+        deps = build_dependency_graph((a, b))
+        assert deps[1] == [0]
+
+    def test_a_later_writer_of_the_required_value_does_not_wait(self) -> None:
+        a = make_action("a", pre={"ready": True}, eff={"x": True})
+        b = make_action("b", eff={"ready": True, "y": True})
+        deps = build_dependency_graph((a, b))
+        assert deps[1] == []
+
+    def test_a_dynamic_writer_waits_for_an_earlier_reader(self) -> None:
+        def dyn(state: dict[str, Any]) -> dict[str, Any]:
+            return {"ready": False}
+
+        a = make_action("a", pre={"ready": True}, eff={"x": True})
+        b = ActionSpec(name="dyn", effects=dyn, effect_keys=frozenset({"ready"}))
+        deps = build_dependency_graph((a, b))
+        assert deps[1] == [0]
+
+    def test_writers_of_one_key_keep_their_order(self) -> None:
+        """The last writer decides the final value, so two writers of a key
+        never overlap."""
+        a = make_action("a", eff={"level": 1})
+        b = make_action("b", eff={"level": 2})
+        deps = build_dependency_graph((a, b))
+        assert deps[1] == [0]
+
     def test_dynamic_effect_not_producer_for_unrelated_key(self) -> None:
         """Dynamic effects whose effect_keys don't include the precondition
         key must not be treated as producers."""
@@ -504,6 +539,27 @@ class TestSchedulePlan:
         assert meta.makespan is not None
         # Independent → can run in parallel → makespan = max(3, 3) = 3
         assert meta.makespan == timedelta(seconds=3)
+
+    def test_a_writer_that_breaks_a_precondition_is_not_scheduled_alongside(
+        self,
+    ) -> None:
+        """``lock`` sets ``door_open=False``; ``walk_through`` needs it open
+        (from the start state).  Overlapping them would let the door close on
+        the walk, so the schedule runs them one after the other."""
+        walk = make_action(
+            "walk_through",
+            pre={"door_open": True},
+            eff={"inside": True},
+            duration=timedelta(seconds=3),
+        )
+        lock = make_action(
+            "lock", eff={"door_open": False}, duration=timedelta(seconds=2)
+        )
+        meta = schedule_plan(make_plan(walk, lock))
+        assert meta.status == CSPStatus.OPTIMAL
+        entries = {e.action_name: e for e in meta.schedule}
+        assert entries["lock"].start >= entries["walk_through"].end
+        assert meta.makespan == timedelta(seconds=5)
 
     def test_mixed_durations(self) -> None:
         """Some actions have durations, some don't (instantaneous)."""
