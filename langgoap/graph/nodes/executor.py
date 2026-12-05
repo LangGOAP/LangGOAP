@@ -6,10 +6,12 @@ import asyncio
 import inspect
 import random
 import time
+from dataclasses import dataclass
 from typing import Any, Iterable
 
 from langgraph.errors import GraphBubbleUp
 
+from langgoap._sansio import Outcome, Steps, drive_async, drive_sync
 from langgoap._worker import run_in_worker
 from langgoap.actions import ActionSpec, ensure_unique_action_names
 from langgoap.graph.nodes._execution import (
@@ -172,34 +174,45 @@ class GoapExecutor:
         world_state, plan_obj, current_step, action = prep
         action = self._rebind(action)
         try:
-            result = self._act_sync(state, world_state, plan_obj, current_step, action)
+            result = drive_sync(
+                self._act_steps(state, world_state, plan_obj, current_step, action),
+                self._answer_sync,
+            )
         except StillWaiting as still:
             # Nothing the wait watches has changed: no step, no record.  The
             # observer routes back to this step and the wait pauses again.
             return _still_waiting(still)
         return _settle_wait(action, result)
 
-    def _act_sync(
+    def _act_steps(
         self,
         state: GoapState,
         world_state: dict[str, Any],
         plan_obj: Any,
         current_step: int,
         action: ActionSpec,
-    ) -> dict[str, Any]:
+    ) -> Steps[dict[str, Any]]:
+        """One action step, sans-IO: the sync and async paths both run this.
+
+        Yields a request for everything that calls user code (tracer hooks,
+        guards, the action itself, backoff sleeps, settling the observed
+        effects) and receives its :class:`~langgoap._sansio.Outcome`; see
+        :meth:`_answer_sync` / :meth:`_answer_async`.  The human-approval
+        ``interrupt()`` is LangGraph's, the same on both paths, so it stays
+        inline.
+        """
         logger.debug(
             "Executing action %r (step %d/%d)",
             action.name,
             current_step + 1,
             len(plan_obj),
         )
-
-        self._tracer.on_action_start(action, world_state)
+        _ok((yield _TraceStart(action, world_state)))
         state_before = dict(world_state)
 
         # GuardRails: run all registered guards before executing.
         if self._guards:
-            guard_results = run_guards_sync(self._guards, action, world_state)
+            guard_results = _ok((yield _RunGuards(action, world_state)))
             if has_blocking_failure(guard_results):
                 result = _build_guard_block(
                     action,
@@ -208,7 +221,7 @@ class GoapExecutor:
                     world_state,
                     failure_counts=state.get("action_failure_counts", {}),
                 )
-                self._tracer.on_action_complete(result)
+                _ok((yield _TraceComplete(result)))
                 return result
 
         # Human-in-the-loop gate: interrupt() raises GraphInterrupt on
@@ -221,29 +234,17 @@ class GoapExecutor:
             failure_counts=state.get("action_failure_counts", {}),
         )
         if denial is not None:
-            self._tracer.on_action_complete(denial)
+            _ok((yield _TraceComplete(denial)))
             return denial
         # The state the action runs in includes the operator's answer (#75).
         state_before = dict(world_state)
 
         try:
-            raw = (
-                None  # a wait sent back to its step after a resume: prepared already
-                if _is_prepared(state, action)
-                else _execute_with_retries_sync(
-                    action,
-                    world_state,
-                    tracer=self._tracer,
-                    rng=self._backoff_rng,
-                )
-            )
-            returned_dict = self._observation.settle_sync(
-                raw,
-                action,
-                world_state,
-                transition_model=self._transition_model,
-                rng=self._rng,
-            )
+            raw = None  # a wait sent back to its step after a resume: prepared
+            if not _is_prepared(state, action):
+                _ok((yield _Runnable(action)))
+                raw = yield from _retry_steps(action, world_state, self._backoff_rng)
+            returned_dict = _ok((yield _Settle(raw, action, world_state)))
             result = _build_success(
                 action,
                 current_step,
@@ -251,16 +252,54 @@ class GoapExecutor:
                 world_state,
                 check_effects=returned_dict,
             )
-        except (
-            GraphBubbleUp
-        ):  # interrupt() inside an action: let LangGraph pause the graph
+        except GraphBubbleUp:  # interrupt() inside an action: LangGraph pauses
             raise
         except StillWaiting:
-            raise  # handled by _run_sync
+            raise  # handled by _run_sync / _run_async
         except Exception as e:
             result = _build_failure(action, e, state_before, world_state)
-        self._tracer.on_action_complete(result)
+        _ok((yield _TraceComplete(result)))
         return result
+
+    def _answer_sync(self, request: Any) -> Any:
+        """Answer one :meth:`_act_steps` request on the sync path."""
+        if isinstance(request, _TraceStart):
+            return self._tracer.on_action_start(request.action, request.world_state)
+        if isinstance(request, _TraceComplete):
+            return self._tracer.on_action_complete(request.result)
+        if isinstance(request, _RunGuards):
+            return run_guards_sync(self._guards, request.action, request.world_state)
+        if isinstance(request, _Settle):
+            return self._observation.settle_sync(
+                request.raw,
+                request.action,
+                request.world_state,
+                transition_model=self._transition_model,
+                rng=self._rng,
+            )
+        return _answer_retry_sync(request, self._tracer)
+
+    async def _answer_async(self, request: Any) -> Any:
+        """Answer one :meth:`_act_steps` request on the async path."""
+        if isinstance(request, _TraceStart):
+            return await self._tracer.aon_action_start(
+                request.action, request.world_state
+            )
+        if isinstance(request, _TraceComplete):
+            return await self._tracer.aon_action_complete(request.result)
+        if isinstance(request, _RunGuards):
+            return await run_guards_async(
+                self._guards, request.action, request.world_state
+            )
+        if isinstance(request, _Settle):
+            return await self._observation.settle_async(
+                request.raw,
+                request.action,
+                request.world_state,
+                transition_model=self._transition_model,
+                rng=self._rng,
+            )
+        return await _answer_retry_async(request, self._tracer)
 
     async def acall(self, state: GoapState) -> dict[str, Any]:
         """Async variant of the executor node.
@@ -285,109 +324,113 @@ class GoapExecutor:
         world_state, plan_obj, current_step, action = prep
         action = self._rebind(action)
         try:
-            result = await self._act_async(
-                state, world_state, plan_obj, current_step, action
+            result = await drive_async(
+                self._act_steps(state, world_state, plan_obj, current_step, action),
+                self._answer_async,
             )
         except StillWaiting as still:
             return _still_waiting(still)  # see _run_sync
         return _settle_wait(action, result)
 
-    async def _act_async(
-        self,
-        state: GoapState,
-        world_state: dict[str, Any],
-        plan_obj: Any,
-        current_step: int,
-        action: ActionSpec,
-    ) -> dict[str, Any]:
-        logger.debug(
-            "Executing action %r async (step %d/%d)",
-            action.name,
-            current_step + 1,
-            len(plan_obj),
-        )
 
-        await self._tracer.aon_action_start(action, world_state)
-        state_before = dict(world_state)
-
-        if self._guards:
-            guard_results = await run_guards_async(self._guards, action, world_state)
-            if has_blocking_failure(guard_results):
-                result = _build_guard_block(
-                    action,
-                    guard_results,
-                    state_before,
-                    world_state,
-                    failure_counts=state.get("action_failure_counts", {}),
-                )
-                await self._tracer.aon_action_complete(result)
-                return result
-
-        denial = _check_human_approval(
-            action,
-            world_state,
-            state_before,
-            failure_counts=state.get("action_failure_counts", {}),
-        )
-        if denial is not None:
-            await self._tracer.aon_action_complete(denial)
-            return denial
-        state_before = dict(world_state)  # includes the operator's answer (#75)
-
-        try:
-            raw = (
-                None
-                if _is_prepared(state, action)
-                else await _execute_with_retries_async(
-                    action,
-                    world_state,
-                    tracer=self._tracer,
-                    rng=self._backoff_rng,
-                )
-            )
-            returned_dict = await self._observation.settle_async(
-                raw,
-                action,
-                world_state,
-                transition_model=self._transition_model,
-                rng=self._rng,
-            )
-            result = _build_success(
-                action,
-                current_step,
-                state_before,
-                world_state,
-                check_effects=returned_dict,
-            )
-        except (
-            GraphBubbleUp
-        ):  # interrupt() inside an action: let LangGraph pause the graph
-            raise
-        except StillWaiting:
-            raise  # handled by _run_async
-        except Exception as e:
-            result = _build_failure(action, e, state_before, world_state)
-        await self._tracer.aon_action_complete(result)
-        return result
+# --------------------------------------------------------------------------- requests
+#
+# What :meth:`GoapExecutor._act_steps` and :func:`_retry_steps` ask a driver
+# to do.  Each is answered with an Outcome; see langgoap._sansio.
 
 
-def _execute_with_retries_sync(
+@dataclass(frozen=True)
+class _TraceStart:
+    action: ActionSpec
+    world_state: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class _TraceComplete:
+    result: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class _RunGuards:
+    action: ActionSpec
+    world_state: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class _Runnable:
+    """Can this path run the action at all?  Raises if not (never retried)."""
+
+    action: ActionSpec
+
+
+@dataclass(frozen=True)
+class _Attempt:
+    action: ActionSpec
+    world_state: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class _Retried:
+    action: ActionSpec
+    attempt: int
+    error: Exception
+    backoff_ms: float
+
+
+@dataclass(frozen=True)
+class _Sleep:
+    seconds: float
+
+
+@dataclass(frozen=True)
+class _Settle:
+    raw: Any
+    action: ActionSpec
+    world_state: dict[str, Any]
+
+
+def _ok(outcome: Outcome) -> Any:
+    """The outcome's value; its error is raised in the step function."""
+    if outcome.error is not None:
+        raise outcome.error
+    return outcome.value
+
+
+def _retry_steps(
     action: ActionSpec,
     world_state: dict[str, Any],
-    *,
-    tracer: PlanningTracer,
     rng: random.Random | None,
-) -> Any:
-    """Run ``action`` with the sync retry loop dictated by ``action.qos``.
+) -> Steps[Any]:
+    """The retry loop dictated by ``action.qos``, sans-IO.
 
-    When ``action.qos`` is ``None`` this is a single attempt — preserving
-    the legacy non-retry semantics.  Otherwise the executor re-invokes
-    the action up to ``qos.max_attempts`` times, sleeping
-    ``qos.compute_backoff_ms(attempt)`` between attempts and emitting
-    ``on_action_retry`` before each sleep.  Returns the raw result of
-    the successful invocation, or re-raises the last exception when
-    every attempt is exhausted.
+    When ``action.qos`` is ``None`` this is a single attempt.  Otherwise
+    the action is attempted up to ``qos.max_attempts`` times; before each
+    retry the tracer hears ``on_action_retry`` and the driver sleeps
+    ``qos.compute_backoff_ms(attempt)``.  Returns the raw result of the
+    successful attempt, or raises the last error.  An ``interrupt()`` in
+    the action (``GraphBubbleUp``) is never retried.
     """
+    qos = action.qos
+    max_attempts = qos.max_attempts if qos is not None else 1
+    backoff_rng = rng if rng is not None else random.Random()
+    for attempt in range(1, max_attempts + 1):
+        outcome = yield _Attempt(action, world_state)
+        error = outcome.error
+        if error is None:
+            return outcome.value
+        if (
+            isinstance(error, GraphBubbleUp)
+            or qos is None
+            or not qos.should_retry(error, attempt)  # False on the last attempt
+        ):
+            raise error
+        backoff_ms = qos.compute_backoff_ms(attempt, rng=backoff_rng)
+        _ok((yield _Retried(action, attempt, error, backoff_ms)))
+        _ok((yield _Sleep(backoff_ms / 1000.0)))
+    raise AssertionError("unreachable: should_retry is False on the last attempt")
+
+
+def _check_sync_runnable(action: ActionSpec) -> None:
     if action.aexecute is not None and action.execute is None:
         raise RuntimeError(
             f"Action {action.name!r} is async-only (aexecute is set, "
@@ -400,29 +443,53 @@ def _execute_with_retries_sync(
             "Use GoapGraph.ainvoke() or compiled.ainvoke() instead."
         )
 
-    qos = action.qos
-    max_attempts = qos.max_attempts if qos is not None else 1
-    backoff_rng = rng if rng is not None else random.Random()
 
-    last_exc: BaseException | None = None
-    for attempt in range(1, max_attempts + 1):
-        try:
-            if action.execute is not None:
-                return action.execute(world_state)
-            return None
-        except (
-            GraphBubbleUp
-        ):  # interrupt() inside an action: let LangGraph pause the graph
-            raise
-        except Exception as exc:
-            last_exc = exc
-            if qos is None or not qos.should_retry(exc, attempt):
-                raise
-            backoff_ms = qos.compute_backoff_ms(attempt, rng=backoff_rng)
-            tracer.on_action_retry(action, attempt, exc, backoff_ms)
-            time.sleep(backoff_ms / 1000.0)
-    assert last_exc is not None  # pragma: no cover - guarded by ActionQos validator
-    raise last_exc
+def _answer_retry_sync(request: Any, tracer: PlanningTracer) -> Any:
+    if isinstance(request, _Attempt):
+        execute = request.action.execute
+        return execute(request.world_state) if execute is not None else None
+    if isinstance(request, _Retried):
+        return tracer.on_action_retry(
+            request.action, request.attempt, request.error, request.backoff_ms
+        )
+    if isinstance(request, _Sleep):
+        return time.sleep(request.seconds)
+    if isinstance(request, _Runnable):
+        return _check_sync_runnable(request.action)
+    raise TypeError(f"unknown executor request: {request!r}")
+
+
+async def _answer_retry_async(request: Any, tracer: PlanningTracer) -> Any:
+    if isinstance(request, _Attempt):
+        return await async_execute_action(request.action, request.world_state)
+    if isinstance(request, _Retried):
+        return await tracer.aon_action_retry(
+            request.action, request.attempt, request.error, request.backoff_ms
+        )
+    if isinstance(request, _Sleep):
+        return await asyncio.sleep(request.seconds)
+    if isinstance(request, _Runnable):
+        return None  # every action can run on the async path
+    raise TypeError(f"unknown executor request: {request!r}")
+
+
+def _execute_with_retries_sync(
+    action: ActionSpec,
+    world_state: dict[str, Any],
+    *,
+    tracer: PlanningTracer,
+    rng: random.Random | None,
+) -> Any:
+    """Run ``action`` with its QoS retry loop on the sync path.
+
+    Raises ``RuntimeError`` (without retrying) for an action only the async
+    path can run.  See :func:`_retry_steps`.
+    """
+    _check_sync_runnable(action)
+    return drive_sync(
+        _retry_steps(action, world_state, rng),
+        lambda request: _answer_retry_sync(request, tracer),
+    )
 
 
 async def _execute_with_retries_async(
@@ -433,27 +500,10 @@ async def _execute_with_retries_async(
     rng: random.Random | None,
 ) -> Any:
     """Async sibling of :func:`_execute_with_retries_sync`."""
-    qos = action.qos
-    max_attempts = qos.max_attempts if qos is not None else 1
-    backoff_rng = rng if rng is not None else random.Random()
-
-    last_exc: BaseException | None = None
-    for attempt in range(1, max_attempts + 1):
-        try:
-            return await async_execute_action(action, world_state)
-        except (
-            GraphBubbleUp
-        ):  # interrupt() inside an action: let LangGraph pause the graph
-            raise
-        except Exception as exc:
-            last_exc = exc
-            if qos is None or not qos.should_retry(exc, attempt):
-                raise
-            backoff_ms = qos.compute_backoff_ms(attempt, rng=backoff_rng)
-            await tracer.aon_action_retry(action, attempt, exc, backoff_ms)
-            await asyncio.sleep(backoff_ms / 1000.0)
-    assert last_exc is not None  # pragma: no cover - guarded by ActionQos validator
-    raise last_exc
+    return await drive_async(
+        _retry_steps(action, world_state, rng),
+        lambda request: _answer_retry_async(request, tracer),
+    )
 
 
 async def async_execute_action(action: ActionSpec, world_state: dict[str, Any]) -> Any:
