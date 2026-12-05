@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Catalog-level verification (#153): `langgoap.verify.verify_catalog` and
+  `langgoap verify` check safety invariants (`Never`, `NeverAfter`,
+  `NeverState`) over every action sequence the catalog admits from a start
+  state, with the shortest counterexample, and report N-1 resilience: a
+  precomputed contingency plan for each step of the nominal plan and the
+  single points of failure. The CLI exits 1 on a violation (and, with
+  `--fail-on-spof`, on a single point of failure).
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as

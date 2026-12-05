@@ -12,6 +12,7 @@ from langgoap.cli.actions_cmd import actions
 from langgoap.cli.deploy_init_cmd import deploy_init
 from langgoap.cli.explain_cmd import explain
 from langgoap.cli.plan_cmd import plan
+from langgoap.cli.verify_cmd import verify
 from langgoap.cli.visualize_cmd import visualize
 
 
@@ -26,3 +27,4 @@ cli.add_command(visualize)
 cli.add_command(explain)
 cli.add_command(actions)
 cli.add_command(deploy_init)
+cli.add_command(verify)
