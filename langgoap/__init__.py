@@ -73,6 +73,7 @@ from langgoap.graph.state import (
     rehydrate_state,
     successful_action_names,
 )
+from langgoap.graph.stream_events import STREAM_EVENTS, GoapStreamEvent
 from langgoap.guards import (
     ActionGuard,
     AsyncActionGuard,
@@ -415,6 +416,9 @@ __all__ = [
     "MultiTracer",
     "LangSmithTracer",
     "current_thread_id",
+    # Stream events
+    "GoapStreamEvent",
+    "STREAM_EVENTS",
     # Execution history
     "ExecutionRecord",
     "StoreExecutionHistory",
