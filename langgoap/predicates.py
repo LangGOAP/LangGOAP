@@ -40,8 +40,13 @@ Inside a predicate equality is strict: ``True`` does not equal ``1``;
 number.  A plain value inside ``Not``, ``In`` or ``AnyOf`` means
 ``Eq(value)``.  Predicates are conditions only: an effect sets a value.
 
-See ``docs/design/condition-predicates.md`` for the design and the later
-phases (closed-world goals, numeric effects, strict plain equality).
+An effect may also change a number: ``Inc(n)`` and ``Dec(n)`` add or
+subtract ``n`` (a missing key counts from ``0``), as PDDL 2.1's
+``increase`` / ``decrease`` do with a constant operand::
+
+    ActionSpec("retry", {"attempts": Lt(3)}, {"attempts": Inc(1)})
+
+See ``docs/design/condition-predicates.md`` for the design.
 """
 
 from __future__ import annotations
@@ -58,14 +63,18 @@ from fractions import Fraction
 __all__ = [
     "Absent",
     "AnyOf",
+    "Dec",
     "Eq",
     "Ge",
     "Gt",
     "In",
+    "Inc",
     "Le",
     "Lt",
     "Not",
+    "NumericEffect",
     "Predicate",
+    "can_reach",
     "canonical_condition",
     "closed_world_condition",
     "closed_world_conditions",
@@ -73,11 +82,23 @@ __all__ = [
     "condition_met",
     "decode_condition",
     "decode_conditions",
+    "decode_effect",
+    "decode_effects",
     "describe_condition",
+    "describe_effect",
+    "effect_may_break",
+    "effect_may_satisfy",
     "encode_condition",
     "encode_conditions",
+    "encode_effect",
+    "encode_effects",
+    "has_numeric_effects",
+    "is_number",
     "is_satisfiable",
     "is_satisfiable_when_present",
+    "number_may_satisfy",
+    "numeric_constants",
+    "resolve_effects",
     "satisfied_by",
     "strict_key",
 ]
@@ -85,10 +106,13 @@ __all__ = [
 _TAG = "__langgoap_predicate__"
 
 
-def _is_number(value: typing.Any) -> bool:
+def is_number(value: typing.Any) -> bool:
     """A real number that is not a bool: ``int``, ``float``, numpy scalars,
-    ``Fraction``, ``Decimal``."""
+    ``Fraction``, ``Decimal``.  What comparisons and ``Inc`` / ``Dec`` accept."""
     return isinstance(value, (numbers.Real, Decimal)) and not isinstance(value, bool)
+
+
+_is_number = is_number
 
 
 def _strict_eq(a: typing.Any, b: typing.Any) -> bool:
@@ -395,6 +419,109 @@ class AnyOf(Predicate):
         return list(self.options)
 
 
+class NumericEffect:
+    """An effect that changes a number instead of setting a value (#157).
+
+    :class:`Inc` and :class:`Dec` are the closed set; a plain effect value
+    still assigns.  As in PDDL 2.1 numeric fluents (``increase`` /
+    ``decrease``), the operand is a constant.
+    """
+
+    __slots__ = ()
+
+    #: ``+1`` for :class:`Inc`, ``-1`` for :class:`Dec`.
+    sign: typing.ClassVar[int] = 0
+    amount: typing.Any
+
+    def apply(self, present: bool, value: typing.Any) -> typing.Any:
+        """The value after this effect on a key that is ``present`` with ``value``.
+
+        A missing key starts from ``0``.  A key holding anything but a number
+        (a bool, a string, ``None``) raises ``TypeError``: incrementing it is a
+        modeling error, not a planning outcome.
+        """
+        if not present:
+            value = 0
+        elif not _is_number(value):
+            raise TypeError(
+                f"{type(self).__name__}({self.amount!r}) needs a number, the key "
+                f"holds {value!r} ({type(value).__name__})"
+            )
+        return value + self.sign * self.amount
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({self.amount!r})"
+
+    def describe(self, key: str) -> str:
+        """The effect as text, e.g. ``"attempts += 1"``."""
+        return f"{key} {'+' if self.sign > 0 else '-'}= {self.amount!r}"
+
+    def _check(self) -> None:
+        name = type(self).__name__
+        if not _is_number(self.amount):
+            raise TypeError(f"{name} takes a number, got {type(self.amount).__name__}")
+        if not math.isfinite(self.amount) or self.amount <= 0:
+            hint = ""
+            if math.isfinite(self.amount) and self.amount < 0:
+                other = "Dec" if name == "Inc" else "Inc"
+                hint = f"; write {other}({-self.amount!r})"
+            raise ValueError(
+                f"{name} takes a finite positive amount, got {self.amount!r}{hint}"
+            )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Inc(NumericEffect):
+    """Add ``amount`` to the key (a missing key starts from ``0``)."""
+
+    amount: typing.Any
+    sign: typing.ClassVar[int] = 1
+
+    def __post_init__(self) -> None:
+        self._check()
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Dec(NumericEffect):
+    """Subtract ``amount`` from the key (a missing key starts from ``0``)."""
+
+    amount: typing.Any
+    sign: typing.ClassVar[int] = -1
+
+    def __post_init__(self) -> None:
+        self._check()
+
+
+def resolve_effects(
+    state: Mapping[str, typing.Any], effects: Mapping[str, typing.Any]
+) -> Mapping[str, typing.Any]:
+    """``effects`` with every :class:`NumericEffect` applied to ``state``.
+
+    Plain values pass through; ``effects`` itself is returned when it holds
+    no numeric effect, so the common case allocates nothing.
+    """
+    resolved: dict[str, typing.Any] | None = None
+    for key, effect in effects.items():
+        if isinstance(effect, NumericEffect):
+            if resolved is None:
+                resolved = dict(effects)
+            value = state.get(key, _MISSING)
+            resolved[key] = effect.apply(value is not _MISSING, value)
+    return effects if resolved is None else resolved
+
+
+def has_numeric_effects(effects: Mapping[str, typing.Any]) -> bool:
+    """Whether any value of ``effects`` is a :class:`NumericEffect`."""
+    return any(isinstance(v, NumericEffect) for v in effects.values())
+
+
+def describe_effect(key: str, effect: typing.Any) -> str:
+    """``effect`` on ``key`` as text (``key = value`` for an assignment)."""
+    if isinstance(effect, NumericEffect):
+        return effect.describe(key)
+    return f"{key} = {effect!r}"
+
+
 def closed_world_condition(condition: typing.Any) -> typing.Any:
     """``condition`` rewritten so a missing key reads as ``None`` (#157).
 
@@ -628,3 +755,163 @@ def encode_conditions(conditions: Mapping[str, typing.Any]) -> dict[str, typing.
 def decode_conditions(data: Mapping[str, typing.Any]) -> dict[str, typing.Any]:
     """:func:`decode_condition` over a conditions mapping."""
     return {k: decode_condition(v) for k, v in data.items()}
+
+
+# -- numeric effects in static analysis ---------------------------------------
+
+
+def _number_witnesses(constants: typing.Iterable[Fraction]) -> list[Fraction]:
+    """Finite numbers covering every interval the ``constants`` cut the line into."""
+    points = sorted(set(constants))
+    if not points:
+        return [Fraction(0)]
+    out = [points[0] - 1]
+    for idx, pt in enumerate(points):
+        out.append(pt)
+        if idx + 1 < len(points):
+            out.append((pt + points[idx + 1]) / 2)
+    out.append(points[-1] + 1)
+    return out
+
+
+def _numeric_constants(condition: typing.Any) -> list[Fraction]:
+    nums: list[Fraction] = []
+    _collect_constants(condition, nums, [])
+    return nums
+
+
+def numeric_constants(conditions: typing.Iterable[typing.Any]) -> list[Fraction]:
+    """The finite numbers ``conditions`` mention (bounds, ``Eq`` and ``In`` values).
+
+    Every condition is constant on each open interval between them, which
+    is what lets the planner fold numbers it cannot tell apart.
+    """
+    nums: list[Fraction] = []
+    for condition in conditions:
+        _collect_constants(condition, nums, [])
+    return nums
+
+
+def number_may_satisfy(
+    condition: typing.Any,
+    *,
+    above: typing.Any = None,
+    below: typing.Any = None,
+) -> bool:
+    """Whether some finite number (``> above``, ``< below`` when given) meets it.
+
+    Exact over the algebra: a condition is constant between the numbers it
+    mentions, so one witness per interval decides.
+    """
+    lo = None if above is None else Fraction(above)
+    hi = None if below is None else Fraction(below)
+    bounds = [b for b in (lo, hi) if b is not None]
+    for w in _number_witnesses(_numeric_constants(condition) + bounds):
+        if lo is not None and not w > lo:
+            continue
+        if hi is not None and not w < hi:
+            continue
+        if _holds_raw(condition, True, w):
+            return True
+    return False
+
+
+def effect_may_satisfy(condition: typing.Any, effect: typing.Any) -> bool:
+    """Whether an effect value can make ``condition`` hold, from some state.
+
+    An assignment does when the value satisfies the condition.  An
+    :class:`Inc` or :class:`Dec` does when some number does, since the
+    value it starts from is not known statically; :func:`can_reach` uses
+    the start value and the direction where it is known.
+    """
+    if isinstance(effect, NumericEffect):
+        return number_may_satisfy(condition)
+    return satisfied_by(condition, effect)
+
+
+def effect_may_break(condition: typing.Any, effect: typing.Any) -> bool:
+    """Whether an effect value can leave ``condition`` false, from some state."""
+    if isinstance(effect, NumericEffect):
+        return number_may_satisfy(Not(condition))
+    return not satisfied_by(condition, effect)
+
+
+def can_reach(
+    condition: typing.Any,
+    effects: typing.Iterable[typing.Any],
+    *,
+    start: tuple[bool, typing.Any] | None = None,
+) -> bool:
+    """Whether the effect values one key can receive may make ``condition`` hold.
+
+    ``effects`` are the static effect values the actions have for the key:
+    assignments and numeric effects.  ``start`` is the key's
+    ``(present, value)`` at the start (``None`` when unknown).  A necessary
+    test, not a sufficient one: an assignment counts when its value meets
+    the condition; numeric effects count by direction, from the start value
+    (``0`` when the key is missing) or any number an assignment sets, so a
+    ``Ge(20)`` goal is reachable with ``Inc`` and not with only ``Dec``
+    from ``5``.  Step sizes are not modelled (``Inc(2)`` from ``0`` may
+    reach ``Eq(5)`` as far as this test knows).
+    """
+    up = down = False
+    seeds: list[typing.Any] = []
+    for effect in effects:
+        if isinstance(effect, NumericEffect):
+            if effect.sign > 0:
+                up = True
+            else:
+                down = True
+        elif satisfied_by(condition, effect):
+            return True
+        elif _is_number(effect) and math.isfinite(effect):
+            seeds.append(effect)
+    if not (up or down):
+        return False
+    if start is None:
+        return number_may_satisfy(condition)
+    present, value = start
+    if not present:
+        seeds.append(0)
+    elif _is_number(value) and math.isfinite(value):
+        seeds.append(value)
+    if up and down:
+        return bool(seeds) and number_may_satisfy(condition)
+    for seed in seeds:
+        if up and number_may_satisfy(condition, above=seed):
+            return True
+        if down and number_may_satisfy(condition, below=seed):
+            return True
+    return False
+
+
+def encode_effect(effect: typing.Any) -> typing.Any:
+    """``effect`` in JSON-native form: a numeric effect becomes a tagged dict."""
+    if isinstance(effect, NumericEffect):
+        return {_EFFECT_TAG: type(effect).__name__, "amount": effect.amount}
+    return effect
+
+
+def decode_effect(data: typing.Any) -> typing.Any:
+    """Invert :func:`encode_effect`."""
+    if not (isinstance(data, Mapping) and _EFFECT_TAG in data):
+        return data
+    cls = _EFFECT_CLASSES.get(data[_EFFECT_TAG])
+    if cls is None:
+        raise ValueError(f"unknown numeric effect {data[_EFFECT_TAG]!r}")
+    amount = data["amount"]
+    return Inc(amount) if cls is Inc else Dec(amount)
+
+
+def encode_effects(effects: Mapping[str, typing.Any]) -> dict[str, typing.Any]:
+    """:func:`encode_effect` over an effects mapping."""
+    return {k: encode_effect(v) for k, v in effects.items()}
+
+
+def decode_effects(data: Mapping[str, typing.Any]) -> dict[str, typing.Any]:
+    """:func:`decode_effect` over an effects mapping."""
+    return {k: decode_effect(v) for k, v in data.items()}
+
+
+_EFFECT_TAG = "__langgoap_effect__"
+_EFFECT_CLASSES: dict[str, type[NumericEffect]] = {"Inc": Inc, "Dec": Dec}

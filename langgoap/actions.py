@@ -12,10 +12,15 @@ from typing import Any, Callable, Iterable, cast
 from langgoap._strict_costs import evaluate_cost
 from langgoap._worker import run_in_worker
 from langgoap.predicates import (
+    NumericEffect,
     Predicate,
     closed_world_conditions,
     decode_conditions,
+    decode_effects,
     encode_conditions,
+    encode_effects,
+    has_numeric_effects,
+    resolve_effects,
 )
 from langgoap.qos import ActionQos
 from langgoap.state import require_hashable_values
@@ -96,7 +101,11 @@ class ActionSpec:
             callable ``(world_state) -> Mapping[str, Any]`` for
             state-dependent transitions.  Callable effects must declare
             ``effect_keys`` so the planner's static analysis passes can
-            reason about which state keys the action may touch.
+            reason about which state keys the action may touch.  A value
+            assigns it to the key; ``Inc(n)`` / ``Dec(n)`` from
+            :mod:`langgoap.predicates` add or subtract ``n`` instead (a
+            missing key starts from ``0``), in a static mapping or in what a
+            callable returns (#157).
         effect_keys: Required when ``effects`` is callable; lists the
             state keys the callable may produce.  Must be ``None`` for
             static effects.
@@ -215,6 +224,10 @@ class ActionSpec:
     closed_world: bool = False
     # Whether a precondition is a predicate (#157); A* reads it per search.
     _has_predicates: bool = field(init=False, default=False, repr=False, compare=False)
+    # Whether a static effect is Inc/Dec (#157, phase 4): get_effects resolves.
+    _has_numeric_effects: bool = field(
+        init=False, default=False, repr=False, compare=False
+    )
     # At-most-once execution (issue #141)
     idempotent: bool = False
     reconcile: Callable[..., Any] | None = None
@@ -357,6 +370,9 @@ class ActionSpec:
                         f"predicate ({value.describe(key)}); predicates are "
                         "conditions, effects set values (#157)"
                     )
+            object.__setattr__(
+                self, "_has_numeric_effects", has_numeric_effects(self.effects)
+            )
         for attr in ("resources", "metadata", "wait_payload"):
             val = getattr(self, attr)
             if val is not None and not isinstance(val, MappingProxyType):
@@ -380,7 +396,7 @@ class ActionSpec:
             "effects": (
                 None
                 if self.has_dynamic_effects
-                else dict(cast(Mapping[str, Any], self.effects))
+                else encode_effects(cast(Mapping[str, Any], self.effects))
             ),
             "effect_keys": (
                 sorted(self.effect_keys) if self.effect_keys is not None else None
@@ -439,7 +455,7 @@ class ActionSpec:
             effects=(
                 cast(Any, None)
                 if effect_keys is not None
-                else dict(data.get("effects") or {})
+                else decode_effects(data.get("effects") or {})
             ),
             effect_keys=frozenset(effect_keys) if effect_keys is not None else None,
             cost=1.0 if cost is None else cost,
@@ -556,12 +572,23 @@ class ActionSpec:
         unchanged.  For callable effects the callable is invoked with
         ``world_state`` and the result is wrapped in a MappingProxyType
         so downstream code can treat both shapes uniformly.
+
+        Numeric effects (``Inc`` / ``Dec``) come back as the values they
+        produce from ``world_state`` (#157), so what this returns can be
+        written into a state as it is.  Raises ``TypeError`` when one
+        applies to a key that holds something other than a number.
         """
         if self.has_dynamic_effects:
             result = self.effects(world_state)  # type: ignore[operator]
+            if any(isinstance(v, NumericEffect) for v in result.values()):
+                return MappingProxyType(dict(resolve_effects(world_state, result)))
             if isinstance(result, MappingProxyType):
                 return result
             return MappingProxyType(dict(result))
+        if self._has_numeric_effects:
+            return MappingProxyType(
+                dict(resolve_effects(world_state, self.effects))  # type: ignore[arg-type]
+            )
         # Static mapping — already a MappingProxyType after __post_init__.
         return self.effects  # type: ignore[return-value]
 
@@ -882,10 +909,13 @@ class GoapAction:
         implementation verifies every declared effect is present in
         ``post_state`` (callable effects are resolved against ``pre_state``).
         """
-        declared = (
-            self.effects(pre_state)
-            if callable(self.effects) and not isinstance(self.effects, Mapping)
-            else self.effects
+        declared = resolve_effects(
+            pre_state,
+            (
+                self.effects(pre_state)
+                if callable(self.effects) and not isinstance(self.effects, Mapping)
+                else self.effects
+            ),
         )
         return all(post_state.get(k) == v for k, v in declared.items())
 

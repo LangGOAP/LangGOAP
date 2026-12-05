@@ -7,9 +7,10 @@ guaranteeing that at least one cost-optimal plan is preserved.
 
 Two static actions ``a`` and ``b`` *interfere* if any of:
 
-1. They write different values to the same key (effect-effect conflict).
+1. They write different values to the same key (effect-effect conflict);
+   two ``Inc`` / ``Dec`` effects on one key commute and do not.
 2. One writes a key to a value that differs from the other's precondition
-   (disabling conflict).
+   (disabling conflict), or applies an ``Inc`` / ``Dec`` that may break it.
 3. One writes a key declared in the other's ``cost_keys`` (cost interaction).
 
 When a catalog contains dynamic effects or undeclared callable costs,
@@ -23,7 +24,14 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from langgoap.actions import ActionSpec
-from langgoap.predicates import Predicate, condition_met, satisfied_by, strict_key
+from langgoap.predicates import (
+    NumericEffect,
+    Predicate,
+    condition_met,
+    effect_may_break,
+    effect_may_satisfy,
+    strict_key,
+)
 from langgoap.state import PlanningState
 
 
@@ -33,9 +41,16 @@ def _actions_interfere(a: ActionSpec, b: ActionSpec, *, strict: bool = False) ->
     eff_b = cast(Mapping[str, Any], b.effects)
 
     # 1. Effect-effect conflict on a shared key with differing values.
+    # Two numeric effects commute (addition does); a numeric effect and an
+    # assignment to the same key do not.
     if strict:
         for k, va in eff_a.items():
-            if k in eff_b and strict_key(eff_b[k]) != strict_key(va):
+            if k not in eff_b:
+                continue
+            vb = eff_b[k]
+            if isinstance(va, NumericEffect) and isinstance(vb, NumericEffect):
+                continue
+            if strict_key(vb) != strict_key(va):
                 return True
     else:
         for k, va in eff_a.items():
@@ -45,10 +60,10 @@ def _actions_interfere(a: ActionSpec, b: ActionSpec, *, strict: bool = False) ->
     # 2. Disabling conflict: a's effect contradicts b's precondition or vice versa.
     if strict:
         for k, va in eff_a.items():
-            if k in b.preconditions and not satisfied_by(b.preconditions[k], va):
+            if k in b.preconditions and effect_may_break(b.preconditions[k], va):
                 return True
         for k, vb in eff_b.items():
-            if k in a.preconditions and not satisfied_by(a.preconditions[k], vb):
+            if k in a.preconditions and effect_may_break(a.preconditions[k], vb):
                 return True
     else:
         for k, va in eff_a.items():
@@ -113,9 +128,10 @@ class StubbornSetPruner:
 
         act_tuple = tuple(actions)
         name_to_idx = {a.name: idx for idx, a in enumerate(act_tuple)}
+        # Numeric effects need the condition-level analysis too (#157).
         has_predicates = any(
             isinstance(v, Predicate) for v in goal_conditions.values()
-        ) or any(a._has_predicates for a in act_tuple)
+        ) or any(a._has_predicates or a._has_numeric_effects for a in act_tuple)
 
         if has_predicates:
             achievers: dict[Any, tuple[int, ...]] = {}
@@ -130,7 +146,9 @@ class StubbornSetPruner:
                     idx
                     for idx, action in enumerate(act_tuple)
                     if k in cast(Mapping[str, Any], action.effects)
-                    and satisfied_by(cond, cast(Mapping[str, Any], action.effects)[k])
+                    and effect_may_satisfy(
+                        cond, cast(Mapping[str, Any], action.effects)[k]
+                    )
                 )
         else:
             achiever_lists: dict[tuple[str, Any], list[int]] = {}

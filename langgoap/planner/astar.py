@@ -34,7 +34,16 @@ from langgoap.planner.heuristics import (
 )
 from langgoap.planner.por import StubbornSetPruner
 from langgoap.planner.types import Plan, PlanMetadata
-from langgoap.predicates import Predicate, condition_met, satisfied_by, strict_key
+from langgoap.predicates import (
+    NumericEffect,
+    Predicate,
+    can_reach,
+    condition_met,
+    effect_may_satisfy,
+    is_number,
+    numeric_constants,
+    strict_key,
+)
 from langgoap.score import SimpleScore
 from langgoap.state import PlanningState
 
@@ -135,7 +144,10 @@ def _heuristic_scale(
     """
     goal_keys = set(goal_conditions)
     goal_items = (
-        None if _has_predicate(goal_conditions) else set(goal_conditions.items())
+        None
+        if _has_predicate(goal_conditions)
+        or any(a._has_numeric_effects for a in actions)
+        else set(goal_conditions.items())
     )
     per_action = 1
     floor: float | None = None
@@ -150,10 +162,13 @@ def _heuristic_scale(
             if goal_items is not None:
                 n = len([kv for kv in static_effects.items() if kv in goal_items])
             else:
+                # An Inc covers a threshold it may need several steps for:
+                # counting it as one keeps the estimate a lower bound.
                 n = sum(
                     1
                     for k, v in static_effects.items()
-                    if k in goal_conditions and satisfied_by(goal_conditions[k], v)
+                    if k in goal_conditions
+                    and effect_may_satisfy(goal_conditions[k], v)
                 )
         if n > per_action:
             per_action = n
@@ -190,6 +205,109 @@ def _same_state(state: PlanningState) -> PlanningState:
 def _typed_key(state: PlanningState) -> frozenset[tuple[str, Any]]:
     """``state`` keyed by strict values: k=0 and k=False differ here."""
     return frozenset((k, strict_key(v)) for k, v in state.conditions)
+
+
+#: The number key a state is folded to, beyond the conditions' last bound.
+_ABOVE = "__above__"
+_BELOW = "__below__"
+
+
+#: Expansions after which a search over a numeric key that both grows and
+#: shrinks gives up (#157).  Such a key can take unboundedly many values, so
+#: without a limit a goal it cannot reach would be searched forever; numeric
+#: planning with increments and decrements is undecidable in general
+#: (Helmert 2002).  A goal it can reach is found well before the limit in
+#: any domain small enough to plan without a time budget.
+UNBOUNDED_NUMERIC_NODE_LIMIT = 100_000
+
+
+class _NumericStateKey:
+    """Duplicate detection for catalogs with ``Inc`` / ``Dec`` effects (#157).
+
+    Numeric effects make the state space infinite.  A key that only grows
+    (only ``Inc`` changes it; assignments may set it) holds values above the
+    largest number its conditions mention that no condition tells apart,
+    now or after more increments: they are one state.  Symmetrically for a
+    key that only shrinks, below the smallest; a key no condition reads a
+    number of is folded whole.  This is an exact bisimulation, so A* stays
+    optimal and a goal such keys cannot reach is proved unreachable.
+
+    A key that both grows and shrinks is not folded (two values above every
+    bound differ in how far they are from coming back), nor is a key a cost
+    function may read (``cost_keys`` listing it, or not declared) or any key
+    when a dynamic effect is in play: both see the raw number.  Such keys
+    are listed in :attr:`unbounded`, and the search gives up after
+    :data:`UNBOUNDED_NUMERIC_NODE_LIMIT` expansions.  Other values are keyed
+    by type, as for predicates.
+    """
+
+    __slots__ = ("_folds", "unbounded")
+
+    def __init__(
+        self, folds: dict[str, tuple[str, Any]], unbounded: frozenset[str]
+    ) -> None:
+        self._folds = folds
+        self.unbounded = unbounded
+
+    @classmethod
+    def build(
+        cls,
+        goal_conditions: Mapping[str, Any],
+        actions: list[ActionSpec],
+    ) -> _NumericStateKey:
+        steps: dict[str, list[NumericEffect]] = {}
+        conditions: dict[str, list[Any]] = {}
+        for k, v in goal_conditions.items():
+            conditions.setdefault(k, []).append(v)
+        # A dynamic effect may read any number raw, or count it either way.
+        raw_reader = False
+        cost_keys: set[str] = set()
+        for a in actions:
+            for k, v in a.preconditions.items():
+                conditions.setdefault(k, []).append(v)
+            if callable(a.cost):
+                if a.cost_keys is None:
+                    raw_reader = True
+                else:
+                    cost_keys.update(a.cost_keys)
+            if a.has_dynamic_effects:
+                raw_reader = True
+                continue
+            for k, v in cast(Mapping[str, Any], a.effects).items():
+                if isinstance(v, NumericEffect):
+                    steps.setdefault(k, []).append(v)
+        folds: dict[str, tuple[str, Any]] = {}
+        unbounded: set[str] = set()
+        for k, effects in steps.items():
+            consts = numeric_constants(conditions.get(k, ()))
+            ups = any(e.sign > 0 for e in effects)
+            downs = any(e.sign < 0 for e in effects)
+            if raw_reader or k in cost_keys or (ups and downs):
+                unbounded.add(k)
+            elif not consts:
+                folds[k] = (_ABOVE, None)
+            elif not downs:
+                folds[k] = (_ABOVE, max(consts))
+            else:
+                folds[k] = (_BELOW, min(consts))
+        return cls(folds, frozenset(unbounded))
+
+    def __call__(self, state: PlanningState) -> Any:
+        folds = self._folds
+        out = []
+        for k, v in state.conditions:
+            fold = folds.get(k)
+            if fold is not None and _finite_number(v):
+                side, bound = fold
+                if bound is None or (v > bound if side == _ABOVE else v < bound):
+                    out.append((k, side))
+                    continue
+            out.append((k, strict_key(v)))
+        return frozenset(out)
+
+
+def _finite_number(value: Any) -> bool:
+    return is_number(value) and math.isfinite(value)
 
 
 def _heuristic(
@@ -247,7 +365,7 @@ def _is_reachable(
     any value, and the check short-circuits conservatively to ``True``
     for those keys.
     """
-    if _has_predicate(goal_conditions):
+    if _has_predicate(goal_conditions) or any(a._has_numeric_effects for a in actions):
         return _is_reachable_with_predicates(start, goal_conditions, actions)
     producible: set[tuple[str, Any]] = set()
     dynamic_keys: set[str] = set()
@@ -274,7 +392,11 @@ def _is_reachable_with_predicates(
     goal_conditions: Mapping[str, Any],
     actions: list[ActionSpec],
 ) -> bool:
-    """:func:`_is_reachable` for a goal with predicates (#157)."""
+    """:func:`_is_reachable` for a goal with predicates or numeric effects (#157).
+
+    A numeric effect counts in its direction from the start value (or a
+    number an action assigns): ``Inc`` cannot bring ``5`` to ``Lt(3)``.
+    """
     # Values per key, typed: a plain set would fold False into 0 and True
     # into 1, which strict predicates tell apart.
     producible: dict[str, dict[Any, Any]] = {}
@@ -290,7 +412,8 @@ def _is_reachable_with_predicates(
     for k, v in goal_conditions.items():
         if condition_met(state_dict, k, v) or k in dynamic_keys:
             continue
-        if not any(satisfied_by(v, value) for value in producible.get(k, {}).values()):
+        held = (True, state_dict[k]) if k in state_dict else (False, None)
+        if not can_reach(v, producible.get(k, {}).values(), start=held):
             return False
     return True
 
@@ -391,23 +514,38 @@ def _backward_optimization(
             sim = sim.apply(action.get_effects(sim.as_context()))
 
     needed: set[tuple[str, Any]] = set(goal_conditions.items())
+    # Keys a kept Inc / Dec counts from: every earlier write to them matters,
+    # up to the closest assignment (#157).
+    counted: set[str] = set()
     kept: list[ActionSpec] = []
 
     for index in range(len(actions) - 1, -1, -1):
         action = actions[index]
         effects = cast(Mapping[str, Any], action.effects)
         # An effect feeds a need when its value meets the needed condition
-        # (equality, or a predicate it satisfies).
+        # (equality, or a predicate it satisfies); a numeric effect when it
+        # may, since earlier steps decide where it counts from.
         fed = {
             (k, cond)
             for k, cond in needed
-            if k in effects and satisfied_by(cond, effects[k])
+            if k in effects and effect_may_satisfy(cond, effects[k])
         }
-        if fed:
+        if fed or not counted.isdisjoint(effects):
             kept.append(action)
-            # Remove satisfied conditions, add preconditions as new needs
-            needed -= fed
+            # Remove the conditions an assignment satisfies (a numeric effect
+            # leaves them needed: the earlier increments count too), add
+            # preconditions as new needs.
+            needed -= {
+                (k, cond)
+                for k, cond in fed
+                if not isinstance(effects[k], NumericEffect)
+            }
             needed |= set(action.preconditions.items())
+            for k, v in effects.items():
+                if isinstance(v, NumericEffect):
+                    counted.add(k)
+                else:
+                    counted.discard(k)
             if pre_states and action.cost_keys:
                 pre = pre_states[index]
                 needed |= {(k, pre.get(k)) for k in action.cost_keys if k in pre}
@@ -726,13 +864,21 @@ def _search_once(
     # With predicates in play, states are told apart by typed values: a
     # frozenset state cannot distinguish k=0 from k=False, which Eq(False)
     # does (#157).  Plain catalogs keep the state itself as the key.
-    state_key = (
+    state_key: Callable[[PlanningState], Any] = (
         _typed_key
         if _has_predicate(goal_conditions)
         or any(a._has_predicates for a in sorted_actions)
         else _same_state
     )
-    # Map from state → best g_score seen
+    node_limit: int | None = None
+    unbounded: list[str] = []
+    if any(a._has_numeric_effects for a in sorted_actions):
+        numeric_key = _NumericStateKey.build(goal_conditions, sorted_actions)
+        state_key = numeric_key
+        unbounded = sorted(numeric_key.unbounded)
+        if unbounded:
+            node_limit = UNBOUNDED_NUMERIC_NODE_LIMIT
+    # Map from state → best g_score seen (the start is never pruned).
     best_g: dict[Any, float] = {state_key(start): 0.0}
     nodes_explored = 0
 
@@ -745,6 +891,15 @@ def _search_once(
             return None, nodes_explored
         if node_budget is not None and nodes_explored >= node_budget:
             raise _NodeBudgetSpent(nodes_explored)
+        if node_limit is not None and nodes_explored >= node_limit:
+            logger.warning(
+                "Gave up after %d expansions: %s both increase and decrease, so "
+                "the search space has no bound and the goal may be unreachable. "
+                "Bound the keys with preconditions, or plan with time_budget_ms.",
+                nodes_explored,
+                unbounded,
+            )
+            return None, nodes_explored
         current = heapq.heappop(open_list)
         nodes_explored += 1
         if pruner is not None and nodes_explored == POR_PROBE_EXPANSIONS:
@@ -886,8 +1041,8 @@ def _expand_neighbors(
     ``state_key`` is how ``best_g`` tells states apart (see :func:`_typed_key`);
     the default is the state itself.
     """
-    typed = state_key is _typed_key
-    current_key = _typed_key(current.state) if typed else None
+    typed = state_key is not None and state_key is not _same_state
+    current_key = state_key(current.state) if typed else None  # type: ignore[misc]
     current_dict = current.state.as_context()
     used_names: frozenset[str] = (
         frozenset(a.name for a in current.actions)
@@ -914,7 +1069,7 @@ def _expand_neighbors(
         new_state = current.state.apply(effects)
         new_key: Any = new_state
         if typed:
-            new_key = _typed_key(new_state)
+            new_key = state_key(new_state)  # type: ignore[misc]
             if new_key == current_key:
                 continue  # no-op transition
         elif new_state == current.state:

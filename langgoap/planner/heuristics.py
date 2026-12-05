@@ -36,8 +36,8 @@ from langgoap.planner.costs import CostMemo
 from langgoap.predicates import (
     Predicate,
     condition_met,
+    effect_may_satisfy,
     is_satisfiable_when_present,
-    satisfied_by,
 )
 from langgoap.state import PlanningState
 
@@ -209,8 +209,10 @@ def _state_fact_ids(
 def _has_predicate_conditions(
     goal_conditions: Mapping[str, Any], actions: list[ActionSpec]
 ) -> bool:
+    # Numeric effects take the condition-fact path too: an Inc achieves a
+    # threshold, not a (key, value) atom.
     return any(isinstance(v, Predicate) for v in goal_conditions.values()) or any(
-        a._has_predicates for a in actions
+        a._has_predicates or a._has_numeric_effects for a in actions
     )
 
 
@@ -362,7 +364,10 @@ class RelaxedTask:
                     matched: list[int] = []
                     for key, eff_val in static_eff.items():
                         for cond, fid in key_to_conds.get(key, ()):
-                            if fid not in pre_set and satisfied_by(cond, eff_val):
+                            # An Inc / Dec achieves what some number meets, in
+                            # one relaxed step: a lower bound on the steps the
+                            # gap needs, so admissibility holds.
+                            if fid not in pre_set and effect_may_satisfy(cond, eff_val):
                                 matched.append(fid)
                     eff = tuple(matched)
             else:

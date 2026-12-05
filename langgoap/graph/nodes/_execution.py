@@ -31,7 +31,7 @@ from langgoap.graph.stream_events import emit_stream_event
 from langgoap.guards import GuardResult
 from langgoap.planner.transitions import TransitionModel
 from langgoap.planner.types import Plan
-from langgoap.predicates import encode_conditions
+from langgoap.predicates import encode_conditions, resolve_effects
 from langgoap.sensors import AsyncSensor, Sensor, run_sensors_async, run_sensors_sync
 from langgoap.types import FailureKind
 
@@ -59,13 +59,15 @@ def _apply_result(
         (issue #31); effects the runtime applied itself are its own view.
     """
     if isinstance(raw_result, dict):
-        world_state.update(raw_result)
+        # ``Inc`` / ``Dec`` in a returned dict count from the current value.
+        world_state.update(resolve_effects(world_state, raw_result))
         return True
     if raw_result is not None:
         warn_non_dict_return(action, raw_result)
     if transition_model is not None:
         sample_rng = rng if rng is not None else random.Random()
-        world_state.update(transition_model.sample(world_state, action, sample_rng))
+        sampled = transition_model.sample(world_state, action, sample_rng)
+        world_state.update(resolve_effects(world_state, sampled))
         return False
     world_state.update(action.get_effects(world_state))
     return False
@@ -310,7 +312,7 @@ class Observation:
         """
         if action.is_wait:
             if isinstance(raw, dict):
-                world_state.update(raw)
+                world_state.update(resolve_effects(world_state, raw))
             # Raises on a task's first pass; returns the resume value after one.
             resumed = _pause(action, self._wait_payload(action))
             pre = self.presensed(resumed)

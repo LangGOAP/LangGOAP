@@ -14,7 +14,7 @@ QuickXplain (O(n log n) but optimal) is a future enhancement.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 from langgoap.goals import ConstraintSpec, GoalSpec
 from langgoap.planner.csp import (
@@ -24,10 +24,12 @@ from langgoap.planner.csp import (
     exceeds_max,
 )
 from langgoap.predicates import (
+    NumericEffect,
     Predicate,
+    can_reach,
     condition_met,
     describe_condition,
-    strict_key,
+    describe_effect,
 )
 from langgoap.state import PlanningState
 
@@ -405,50 +407,33 @@ def explain_no_plan(
     # Static picture of what the action set can establish.  Values matter:
     # an action that sets ``x=True`` does not make ``x=False`` reachable,
     # and a start value of ``0`` or ``""`` is present, not absent (#63).
-    producible: set[tuple[str, Any]] = set()
+    # ``Inc`` / ``Dec`` count in their direction from the start (#157).
+    effects_on: dict[str, list[Any]] = {}
     dynamic_keys: set[str] = set()
     required: list[tuple[str, Any]] = []
     for a in actions:
         if a.has_dynamic_effects:
             dynamic_keys.update(str(k) for k in (a.effect_keys or ()))
         else:
-            producible.update(
-                (str(k), v) for k, v in a.effects.items()  # type: ignore[union-attr]
-            )
+            for k, v in a.effects.items():  # type: ignore[union-attr]
+                effects_on.setdefault(str(k), []).append(v)
         required.extend((str(k), v) for k, v in a.preconditions.items())
-    producible_keys = {k for k, _ in producible} | dynamic_keys
     if not isinstance(start, PlanningState):
         start = PlanningState.from_dict(dict(start))
-    # Typed, for predicates: a set of (key, value) folds False into 0.
-    typed_producible = {
-        (str(k), strict_key(v)): v
-        for a in actions
-        if not a.has_dynamic_effects
-        for k, v in a.effects.items()  # type: ignore[union-attr]
-    }
     start_dict = start.as_context()
 
     def unavailable(key: str, value: Any) -> bool:
         """``key=value`` is neither held at the start nor producible by any action."""
-        if isinstance(value, Predicate):
-            if condition_met(start_dict, key, value) or key in dynamic_keys:
-                return False
-            return not any(
-                k == key and value.holds(True, v)
-                for (k, _), v in typed_producible.items()
-            )
-        if callable(value):
-            # Opaque callables cannot be matched statically: fall back to
-            # key presence.
-            return key not in start_dict and key not in producible_keys
-        if key in start_dict and start_dict[key] == value:
-            return False
         if key in dynamic_keys:
             return False
-        try:
-            return (key, value) not in producible
-        except TypeError:  # unhashable value: key-level answer
-            return key not in producible_keys
+        if callable(value) and not isinstance(value, Predicate):
+            # Opaque callables cannot be matched statically: fall back to
+            # key presence.
+            return key not in start_dict and key not in effects_on
+        if condition_met(start_dict, key, value):
+            return False
+        held = (True, start_dict[key]) if key in start_dict else (False, None)
+        return not can_reach(value, effects_on.get(key, ()), start=held)
 
     unreachable: list[str] = sorted(
         str(key)
@@ -467,23 +452,36 @@ def explain_no_plan(
         if found is not None:
             reachable = tuple(found.action_names)
 
-    # Name predicates by what they ask ("wait_minutes >= 20"), not by key.
+    # Name predicates by what they ask ("wait_minutes >= 20"), not by key,
+    # with what the actions can do to the key ("wait_minutes += 5").
     predicates = [
-        describe_condition(str(k), v)
+        _describe_unmet(str(k), v, effects_on.get(str(k), ()))
         for k, v in goal.conditions.items()
-        if str(k) in unreachable and isinstance(v, Predicate)
+        if str(k) in unreachable
+        and (
+            isinstance(v, Predicate)
+            or any(isinstance(e, NumericEffect) for e in effects_on.get(str(k), ()))
+        )
     ]
     suggestion = _build_no_plan_suggestion(
         unreachable, missing, reachable, search_budget_ms
     )
     if predicates:
-        suggestion += f" Unmet predicate(s): {'; '.join(predicates)}."
+        suggestion += f" Unmet condition(s): {'; '.join(predicates)}."
     return NoPlanExplanation(
         unreachable_conditions=tuple(unreachable),
         missing_preconditions=tuple(missing),
         suggestion=suggestion,
         reachable_plan=reachable,
     )
+
+
+def _describe_unmet(key: str, condition: Any, effects: Iterable[Any]) -> str:
+    """``"x >= 20 (actions: x += 5)"``: a condition and what can change its key."""
+    changes = sorted({describe_effect(key, e) for e in effects})
+    if not changes:
+        return f"{describe_condition(key, condition)} (no action sets {key})"
+    return f"{describe_condition(key, condition)} (actions: {', '.join(changes)})"
 
 
 def _build_no_plan_suggestion(
