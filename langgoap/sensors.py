@@ -25,7 +25,7 @@ planning without it.
 
 from __future__ import annotations
 
-import asyncio
+import inspect
 import logging
 from collections.abc import Generator, Mapping
 from typing import Any, Callable, Protocol, cast, runtime_checkable
@@ -101,7 +101,7 @@ def as_sensor(
     """
     if hasattr(sensor, "sense") or hasattr(sensor, "asense"):
         return sensor  # type: ignore[return-value]
-    if asyncio.iscoroutinefunction(sensor):
+    if inspect.iscoroutinefunction(sensor):
         raise TypeError(
             "An async function cannot be passed as a sensor directly; implement "
             "AsyncSensor (a `name` and an `asense` coroutine) instead."

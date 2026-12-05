@@ -57,6 +57,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The README opens with a quickstart that needs no API key (#140); a test
   runs the README block itself.
 
+- Agent Skills (#149): `skills/langgoap-authoring/SKILL.md` (actions,
+  condition predicates and sensors, `cost_keys` and `strict_costs`,
+  failures and declared-effect contracts, waits and approvals, reading
+  `no_plan_explanation`) and `skills/stategraph-to-langgoap/SKILL.md`
+  (conditional edges and fallbacks to preconditions, effects and costs,
+  keeping the LLM calls in the actions, checking with shadow mode), in the
+  open Agent Skills format coding assistants load. A test checks their
+  front matter and size and runs every code block with deprecation
+  warnings as errors.
+
 ### Changed
 
 - Thread API: one mailbox per `thread_id` instead of one per graph (#145).
@@ -311,6 +321,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   effects only).
 
 ### Fixed
+
+- Passing a plain function as a sensor no longer raises a `DeprecationWarning` on Python 3.14: the async check uses `inspect.iscoroutinefunction` instead of the deprecated `asyncio.iscoroutinefunction`.
 
 - Every published notebook now runs in CI (#136): a `Notebooks` job runs
   `make test-notebooks` (nbmake, one Python version), and notebooks that

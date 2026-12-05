@@ -362,6 +362,7 @@ LangGOAP integrates with the rest of the LangChain stack:
 - [`examples/screencast/research_agent/`](examples/screencast/research_agent/) – Flagship walkthrough: ReAct vs. hand-wired `StateGraph` vs. LangGOAP on the same brief, with measured OpenAI + Tavily costs.
 - [`examples/tutorials/`](examples/tutorials/) – End-to-end notebooks across three tiers (toy domains, constraint-optimization, full-stack).
 - [`examples/basics/`](examples/basics/) – Short primers, one mechanic per notebook (CLI, visualization, NL goals, tracing, termination policies, stuck handlers, typed-form HITL, MCTS vs A*).
+- [`skills/`](skills/) – Agent Skills for coding assistants: [`langgoap-authoring`](skills/langgoap-authoring/SKILL.md) (modeling a domain) and [`stategraph-to-langgoap`](skills/stategraph-to-langgoap/SKILL.md) (migrating a hand-wired graph). Every code block in them runs in CI.
 - [`langgoap/__init__.py`](langgoap/__init__.py) – Authoritative list of public symbols. Anything not re-exported from the top-level package is internal and subject to change.
 - [Changelog](CHANGELOG.md) – Release notes for every public version.
 
