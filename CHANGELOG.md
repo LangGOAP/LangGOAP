@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Plan snapshots (#154): `langgoap plan ... --snapshot PATH` records the
+  plan's actions, total cost and strategy, then exits 1 with a unified
+  diff when a later run plans differently; `--update` accepts the change.
+  `langgoap.testing.assert_plan_snapshot(plan, path)` and `plan_snapshot`
+  do the same in pytest (`update=True` or `LANGGOAP_UPDATE_SNAPSHOTS=1`
+  accepts a change). Costs are rounded to nine decimals so float noise is
+  not a change.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as

@@ -1,0 +1,4658 @@
+# LangGOAP
+
+> Goal-Oriented Action Planning for LangGraph: a goal and a set of actions (or LangChain tools) become a compiled StateGraph that plans with A* (optionally refined by OR-Tools CP-SAT), executes, observes and replans on failure, with JSON-native state that works with any LangGraph checkpointer.
+
+<!-- concepts/index.md -->
+
+# Concepts
+
+LangGOAP combines four building blocks: **Goal-Oriented Action
+Planning** (GOAP) search, **constraint optimization** with OR-Tools
+CP-SAT, **natural-language goal interpretation**, and **LangGraph-native
+execution**. This page is a top-down tour of how those pieces fit
+together.
+
+## Goal-Oriented Action Planning
+
+A GOAP problem is defined by three things:
+
+1. A **world state** — a dictionary of boolean/string/numeric facts.
+2. A set of **actions**, each with *preconditions* (what must be true
+   for the action to run), *effects* (how the action changes the
+   world state), and a *cost*.
+3. A **goal** — a set of conditions the world must satisfy.
+
+The planner searches the state space with A\* from the initial state,
+expanding actions whose preconditions are satisfied, applying effects,
+and stopping when the goal conditions hold. The heuristic is admissible
+and consistent — `ceil(unsatisfied goal conditions / most goal
+conditions any single action establishes) × cheapest static action
+cost` — so the first plan A\* returns is a cheapest plan. `CostFunction`
+is a `Protocol`, so users can supply dynamic, state-dependent costs. A
+cost function declares the state keys it reads in `cost_keys` (`()`
+when it reads nothing the search changes); the planner asks it once per
+distinct value of those keys in a planning call, keeps the actions that
+write them, and when no searched action writes any of them treats the
+cost as a constant the heuristic may use. Without the declaration the
+cost is asked at every evaluation, an action whose only purpose is to
+lower that cost is not searched, and the heuristic falls back to zero
+(plain Dijkstra) rather than risk overestimating. A plan the shortening
+passes would make dearer than the path A\* found is returned as that
+path.
+
+With a `time_budget_ms`, planning is *anytime*: weighted A\* runs with a
+tightening weight schedule, so a complete (bounded-suboptimal) plan is
+available early and is improved while the budget lasts; on expiry the
+best complete plan found so far is returned. `AnytimePlanningStrategy`
+wraps this for strategies that do not take a budget themselves.
+
+Actions are declared as `ActionSpec` frozen dataclasses. Every
+`ActionSpec` field is immutable (`MappingProxyType` for preconditions
+and effects) so the same action can be reused across concurrent
+planning runs without mutation hazards. Precondition, effect and goal
+values must be hashable (scalars, tuples, frozensets); a list or dict
+is rejected at construction with the offending key named.
+
+The planner only hashes and compares *planning keys* (those that appear
+in some precondition, effect or goal condition), but the rest of the
+world state is not lost: `PlanningState` carries it as a `context`, and
+cost functions, dynamic effects and `TransitionModel.expected` /
+`sample` receive `state.as_context()`, the full world state with the
+planning keys layered on top. Rich data (documents, tool output) can
+therefore drive a dynamic cost or effect without becoming part of the
+search space.
+
+## The plan *is* a compiled `StateGraph`
+
+LangGOAP does not treat planning and execution as separate systems.
+`GoapGraph.compile()` returns a real
+`langgraph.graph.state.CompiledStateGraph` whose nodes are the
+planner, executor, and observer. The plan lives inside the graph
+state (`GoapState.plan`), and execution, replanning, and goal-check
+all happen as node transitions inside the same graph.
+
+Every node has both a sync (`__call__`) and async (`acall`) variant,
+wrapped by `RunnableLambda(func=..., afunc=...)`, so
+`compiled.invoke()` and `compiled.ainvoke()` both fire the tracer
+hooks exactly once per transition.
+
+### The state is plain JSON
+
+LangGraph hands every channel value and every node write to the
+checkpointer's serializer, so the graph is built from
+`GoapStateChannels`, a schema whose values are dicts, lists and scalars
+only. That is what lets *any* `BaseCheckpointSaver` — in-memory,
+Postgres, Redis, SQLite or your own — persist a GOAP run with its stock
+serializer; LangGOAP ships no serializer and imports no backend. Typed
+objects live at the edges: `GoapGraph.invoke()` converts the goal on
+the way in and returns a `GoapState` whose `goal`, `plan` and
+`execution_history` are `GoalSpec` / `Plan` / `ActionResult` objects;
+the nodes rehydrate on entry and serialise on exit, so strategies,
+tracers, guards and stuck handlers never see the JSON form. Code that
+drives the compiled graph directly sees the JSON form and can call
+`GoapGraph.rehydrate(result)` (or `langgoap.graph.state.rehydrate_state`)
+to get objects back. Two consequences follow:
+
+- With a checkpointer attached, build the input with
+  `GoapGraph.initial_state(goal, world_state)` or pass `goal.to_dict()`.
+  LangGraph persists the raw input before the state reducers can convert
+  a `GoalSpec` object, and the stock serializer refuses it.
+- Callables are never read from a checkpoint. Plan actions are stored by
+  their declarative fields and rebound by name to the live action list;
+  a goal's callable `value` and its plan-quality `metrics` are kept
+  reachable for the lifetime of the process, and a checkpoint restored
+  in another process falls back to `value=1.0` and drops the metrics
+  with a warning.
+
+### Replanning, retries and blacklisting
+
+The observer compares the world state after each action with the
+planner's expected state and routes back to the planner on a failure or
+a deviation. Each replan is classified with a `ReplanKind` —
+`failure`, `blacklist`, `denied` (guard block or operator denial),
+`unfavourable_deviation`, `plan_exhausted`, `favourable_deviation`
+(the world skipped ahead to a later expected state along the plan, or
+— when below `max_replans` — produced a strict suffix of the remaining
+plan even with another planning key changed), or `scheduled`
+(`ReplanStrategy.EVERY_ACTION` after a step that landed on its expected
+state). Only failure-driven kinds count toward `failure_replan_count`
+and `GoalPolicy.max_replans`; scheduled replans and favourable
+skip-aheads still increment `replan_count` and `replan_counts_by_kind`
+(and can be capped separately with `GoalPolicy(max_favourable_replans=...)`),
+so long healthy runs do not fail with `max_replans_exceeded`, while
+stalling actions that make no progress still trip `max_replans`.
+`replan_reason` keeps its existing strings (e.g. `"state_deviation"`),
+while the structured kind is stored in `replan_kind` and passed to
+tracers via `on_replan(..., kind=...)` / `aon_replan(..., kind=...)`
+(optional keyword argument).
+
+A failed action is retried up to `ActionSpec.max_retries`
+times (or per its `ActionQos` policy) and then blacklisted for the rest
+of the run; the planner excludes blacklisted actions and finds another
+path if one exists. When every remaining path needs a blacklisted
+action the run ends with `status="no_plan"` and a `no_plan_explanation`
+that names the blacklisted actions and the knobs that would unblock the
+goal. `GoalPolicy(blacklist_fallback=True)` opts into the alternative:
+re-admit the failed actions and plan through them again, bounded by
+`max_replans` (and when `max_replans=0`, stopping cleanly with `no_plan`
+if the retried fallback plan fails again rather than looping indefinitely).
+
+`RepairStrategy` reuses the already-executed prefix of the previous plan
+and re-plans the suffix; blacklisted actions and spent `can_rerun=False`
+actions never survive in the prefix, and when the repair cannot reach the
+goal the strategy delegates to its inner strategy instead of returning an
+unrepaired plan.
+
+`ParallelGoapExecutor` runs independent plan actions as a wave. Each
+action's world-state delta is merged independently, a failure aborts the
+wave after the successful siblings' deltas are kept, and an action that
+requires human approval always runs in a wave of its own so the
+`interrupt()` is never raised mid-wave.
+
+## Constraint optimization
+
+When a goal carries `constraints`, `objectives`, `soft_goals` or
+`metrics` (`pipeline.needs_csp`), `GoapPlanner` routes through a
+two-phase pipeline (`langgoap.pipeline_plan`):
+
+1. A\* produces a candidate plan ignoring constraints — the
+   *construction heuristic*.
+2. CP-SAT validates or replaces that plan against resource budgets,
+   temporal precedence, and weighted objectives — the *refinement
+   phase*.
+
+A goal that states only hard limits is satisfied by the first feasible
+A\* plan. A goal that states *preferences* — objectives, soft
+constraints or soft goals (`pipeline.needs_selection`) — compares that
+plan against alternative plans and lets CP-SAT pick the best one, with
+total cost as a strict tie-breaker. Alternatives come from excluding
+actions of the A\* plan breadth-first, one swap away, then two, up to
+`max_alternatives` (8 by default), so that budget bounds how far the
+comparison reaches.
+
+**What selection guarantees.** Because A\* ignores `ActionSpec.resources`,
+the two-phase pipeline guarantees feasibility and optimality *only over
+the `plans_evaluated` candidates it actually inspected* (the primary plan
+plus up to `max_alternatives` breadth-first alternatives). Whenever
+enumeration stops at `max_alternatives` while unexplored branches remain,
+`CSPMetadata.candidates_truncated` is `True`:
+
+- If a feasible candidate was found under preferences, it is optimal among
+  the `plans_evaluated` candidates compared, not necessarily across the
+  entire action catalog.
+- If none of the explored candidates satisfied the hard constraints and
+  enumeration was truncated at `max_alternatives`, the status is
+  `CSPStatus.NO_FEASIBLE_CANDIDATE` (not `CSPStatus.INFEASIBLE`) and
+  `no_plan_explanation` reports the count of candidates explored and
+  advises raising `max_alternatives` (for example via
+  `TwoPhasePipelineStrategy(max_alternatives=...)`), since a feasible plan
+  may still exist outside the explored set.
+- `CSPStatus.INFEASIBLE` is reported when the enumeration frontier itself
+  is exhausted (or when `validate_plan` rejects a single plan).
+
+Plan-quality `metrics` are arbitrary Python callables that CP-SAT cannot
+express; they re-score the chosen plan but do not drive selection. Both
+`CSPStatus.INFEASIBLE` and `CSPStatus.NO_FEASIBLE_CANDIDATE` end the run
+with `no_plan` by default (listing the primary plan, `plans_evaluated`,
+`candidates_truncated`, and per-resource shortfalls);
+`GoalPolicy(on_infeasible="execute")` runs the primary plan anyway and
+preserves the status in `plan.metadata.csp`.
+
+The CP-SAT layer supports:
+
+- **Hard resource constraints** — `model.add(sum(...) <= budget)`.
+  Violations mark the plan `INFEASIBLE`.
+- **Soft resource constraints** — non-negative violation variables
+  whose weighted sum feeds the objective.
+- **Temporal scheduling** — one `IntervalVar` per action, precedence
+  from the dependency graph, makespan minimization.
+- **Multi-plan selection** — `BoolVar` per candidate, lexicographic
+  objective with user-supplied weights.
+
+OR-Tools CP-SAT is a core dependency, installed automatically with
+`pip install langgoap`.
+
+## Score hierarchy
+
+Every finished plan carries a `Score`:
+
+- `SimpleScore(value)` — scalar cost, used by A\*-only plans.
+- `HardSoftScore(hard, soft)` — hard/soft sign convention.
+  `hard <= 0` (feasible plan → `hard == 0`); `soft` has no sign
+  restriction, so both penalties and rewards are expressible.
+- `BendableScore(hard_levels, soft_levels)` — layered scores for
+  lexicographic multi-criteria decisions.
+
+Scores compare lexicographically (hard first, then soft) so that
+`min(plans, key=lambda p: p.score)` returns the best feasible plan.
+
+## Transition models
+
+Classical GOAP treats an action's declared `effects` as both the
+planning view *and* the runtime view — "what I expect" equals "what
+happens." That works for deterministic domains but breaks as soon as
+the world pushes back: API calls jitter, grid tiles are slippery,
+tool outputs are non-deterministic, learned models return
+distributions.
+
+`TransitionModel` decouples the two views:
+
+- `expected(state, action)` — the planner's deterministic view. A\*,
+  CSP, and MCTS tree expansion all consume this. It must equal the
+  action's declared effects unless a `DivergencePolicy` opts out.
+- `sample(state, action, rng)` — one draw from the effect
+  distribution. MCTS rollouts and the graph action-executor consume
+  this. Free to diverge from `expected`; that divergence is the
+  whole point of a non-deterministic model.
+
+`DeterministicTransitionModel` is the zero-configuration default:
+`expected` and `sample` both return the action's declared effects,
+regardless of RNG state. Every call site that does not wire a
+transition model sees this instance and behaves bit-identically to
+the pre-`TransitionModel` code.
+
+`DivergencePolicy` is the structured opt-out when a planner
+legitimately wants `expected() != action.get_effects(state)` — for
+example, a CVaR or robust-control planner whose point estimate is
+pessimistically shaded relative to the nominal effect. The policy
+carries a non-empty `reason`, a `kind` taxonomy slot
+(`"risk-averse"`, `"learned"`, `"hierarchical"`, `"other"`), an
+optional `max_relative_deviation` bound, and free-form `extra`
+configuration. `assert_expected_matches_declared` enforces the bound
+when present and the non-empty-reason invariant when not.
+
+### Runtime consumption
+
+`GoapGraph` accepts `transition_model=` and `rng=` and threads them
+through to both `GoapExecutor` and `ParallelGoapExecutor`. When an
+action's `execute` callable returns a dict, that dict is
+authoritative — real runtime data (LLM outputs, tool responses,
+sensor readings) always wins. Only when `execute` is absent or
+returns `None` does the executor fall through to
+`transition_model.sample(state, action, rng)`; without a model it
+falls through to `action.get_effects(state)` as before. This keeps
+the declared-effects path bit-identical to the pre-`TransitionModel`
+runtime while letting stochastic domains (slip, jitter, ghost noise,
+retry churn) drive the executor from the same distribution the MCTS
+rollouts sampled from.
+
+## Strategy routing
+
+`StrategyRouter` dispatches to the right `PlanningStrategy` based on
+the problem. It reads cheap `ProblemFeatures` at `plan()` time —
+action count, goal-condition count, relaxed-plan horizon,
+hard-constraint / soft-objective presence, trajectory-metric presence,
+`is_stochastic`, and `risk_profile` — and asks its `classifier` which
+registered strategy to invoke. Because `StrategyRouter` itself satisfies
+`PlanningStrategy`, callers that already accept a strategy (e.g.
+`GoapPlanner(strategy=...)`) can opt in by passing a router with no
+other changes.
+
+The default `RuleBasedClassifier` is lexicographic and conservative:
+
+1. Hard constraints, soft objectives, or trajectory metrics →
+   `"csp-pipeline"` (CP-SAT refinement).
+2. `risk_profile == "risk-averse"` → `"mcts"` (explicit user opt-in
+   via `DivergencePolicy(kind="risk-averse")`).
+3. `is_stochastic` **and** `prefer_mcts_for_stochastic=True` →
+   `"mcts"` (flag-gated opt-in).
+4. High branching (30+ actions) **and** a deep horizon → `"mcts"`.
+   The horizon is the depth of the relaxed planning graph from the
+   start state to the goal (delete effects ignored), so catalog size
+   alone never promotes a short chain to MCTS.
+5. Otherwise → `"astar"`.
+
+Routing is a pure function of the problem, so decisions are
+reproducible and easy to test. Custom classifiers are ordinary
+callables: any `Callable[[ProblemFeatures], str]` satisfies the
+`StrategyClassifier` Protocol.
+
+## Natural-language goals
+
+`GoalInterpreter(llm, actions)` converts a plain-English request into
+a `GoalSpec` by asking a `BaseChatModel` for structured output. The
+interpreter is provider-agnostic: any `langchain_core.language_models
+.BaseChatModel` with structured-output support works (`ChatOpenAI`,
+`ChatAnthropic`, `ChatVertexAI`, etc.).
+
+`GoapGraph.invoke_nl(request, llm=llm)` is the one-liner convenience
+for single-shot NL execution.
+
+## Execution history and tracing
+
+`StoreExecutionHistory(store)` persists `ExecutionRecord`s to any
+LangGraph `BaseStore` — `InMemoryStore`, `AsyncPostgresStore`, Redis,
+or a custom implementation — using `get()`/`put()` reverse indexes.
+No embedder is required.
+
+`PlanningTracer` is a `runtime_checkable` Protocol with matching
+`on_*` / `aon_*` hooks for every planner event. `NullTracer`,
+`LoggingTracer`, and `MultiTracer` ship in-tree; custom tracers
+(OpenTelemetry, LangSmith, Prometheus) are ordinary Python classes
+that implement the protocol. Tracer exceptions never propagate into
+the planner — observability is a hard invariant.
+
+`LangSmithTracer` ships the same hooks to LangSmith. A tracer that
+implements only some hooks is fine: the nodes wrap every tracer in
+`SafeTracerProxy`, which turns missing hooks into no-ops. Pass
+`record_expansions=True` to receive `on_search_expand` for every A*
+node; explicit `AStarStrategy()` / `TwoPhasePipelineStrategy()`
+instances inherit the planner's tracer, so tracing does not disappear
+when you name the default strategy. `CostAccumulator` is a LangChain
+callback that totals tokens and USD per run from a bundled price
+snapshot, warns once per unknown model, and raises instead when
+`require_known_pricing=True`. `ReflexionTracer` turns action failures
+into `Reflection`s and persists them in the history's store so later
+runs can read them back.
+
+## Pluggable strategies
+
+`GoapGraph(strategy=...)` accepts any object implementing the
+`PlanningStrategy` protocol: `plan(start, goal, actions, *,
+blacklisted_actions, prior_plan, current_step)`. The built-in strategies
+cover the common shapes:
+
+- `AStarStrategy` is plain A*; `TwoPhasePipelineStrategy` runs A* and then
+  CSP validation and selection, which is what the planner does by default
+  when the goal carries constraints or objectives.
+- `MCTSStrategy` searches stochastic domains with Monte-Carlo tree search
+  over a `TransitionModel`. `MCTSExploration`, `MCTSReuseConfig` and
+  `MCTSTracingConfig` tune exploration, tree reuse between episodes and
+  per-node tracing; the rollout policies (`RandomRollout`,
+  `HeuristicRollout`, `StochasticRollout`) and `ScalarHeuristic` shape the
+  value estimate.
+- `AnytimePlanningStrategy(time_budget_ms)` runs weighted A* with a
+  tightening weight schedule and returns the best complete plan found
+  within the budget.
+- `LazyDecompositionStrategy(lookahead=...)` plans only the next few steps
+  and re-plans as it goes; the truncated plan is re-validated against the
+  goal's constraints.
+- `RepairStrategy` patches the in-flight plan after a failure (see
+  *Replanning, retries and blacklisting*).
+- `UtilityStrategy` ranks applicable actions by expected value instead of
+  planning toward a fixed goal. Pair it with `NirvanaGoal`, a goal that is
+  never satisfied, for always-on agents that stop only when no action
+  applies or a termination policy fires.
+- `refine_with_csp(plan, goal)` validates an existing plan against a goal's
+  constraints and attaches CSP scoring without searching.
+
+`StrategyRouter` picks among these automatically (see *Strategy routing*).
+
+## Multi-goal decomposition
+
+`MultiGoal` composes several `GoalSpec`s. In `sequential` mode the planner
+works through them in order and tracks `current_subgoal_index`; a sub-goal
+the world already satisfies is skipped, and one that cannot be planned
+ends the run with `status="no_plan"` unless `on_infeasible="skip"`, which
+records it in `skipped_subgoals` and finishes with `status="partial"`. In
+`any` mode every sub-goal is planned and the cheapest feasible plan runs;
+`best_value` picks the sub-goal whose `GoalSpec.value` net of plan cost is
+highest. When no sub-goal can be planned, `no_plan_explanation` carries
+each sub-goal's own explanation.
+
+## Reliability and recovery
+
+### Retries and `ActionQos`
+
+`ActionSpec.max_retries` is the observer's budget: a failed action is
+re-planned up to that many times and then blacklisted. `ActionQos` adds
+in-executor retries without a replan: `max_attempts`, exponential back-off
+(`backoff_initial_ms`, `backoff_multiplier`, `backoff_max_ms`, `jitter`)
+and the exceptions that count as transient (`retryable_exceptions`, or
+every exception when `idempotent=True`). `DEFAULT_RETRY_POLICY` and
+`FIRE_ONCE` are ready-made policies. Back-off jitter never draws from the
+`rng` you pass for stochastic sampling, so retries keep seeded runs
+reproducible.
+
+### Human-in-the-loop and typed forms
+
+`ActionSpec(require_human_approval=True)` makes the executor call
+LangGraph's `interrupt()` before the action runs. Resume with
+`Command(resume=True)` (or `{"approved": True}`) to approve and `False` (or
+`{"approved": False, "reason": ...}`) to deny; anything else is not an
+answer to a yes/no question and is asked again. A denial is a failure that
+counts toward the action's retry budget.
+Passing a Pydantic model class instead of `True` turns the pause into a
+typed form: the resume payload is validated against the model and stored
+under `human_input_key` in the world state; a payload that fails validation
+is asked again, with `validation_errors` and the rejected payload in the
+new interrupt, and `False` (or `{"approved": False}`) declines the form
+like a denied boolean gate. The answer survives a failed
+attempt: a retry reuses an answer that still validates instead of asking
+again, and a valid answer already present in the world state skips the
+prompt. Approval actions always run alone in a parallel wave.
+
+### Stuck handlers
+
+When planning fails, the planner node consults the `stuck_handlers` given
+to `GoapGraph`, wrapped in a `MulticastStuckHandler`. A handler receives
+the state and the `no_plan_explanation` and returns a
+`StuckHandlerResult`: `REPLAN` with `state_updates` and/or a `new_goal`
+makes the planner try again, up to `max_stuck_iterations` times;
+`NO_RESOLUTION` lets the run end with `status="no_plan"`.
+`FunctionalStuckHandler` wraps a plain function, and `AsyncStuckHandler`
+implementations are awaited on the async path.
+
+### Early termination
+
+`termination_policies` stop a run before the goal is reached:
+`MaxActionsPolicy`, `MaxCostPolicy`, `MaxWallClockPolicy`,
+`MaxTokensPolicy`, `MaxLLMCallsPolicy` and `OnStuckPolicy`, combined with
+`FirstOfPolicy` or `AllOfPolicy`. The observer checks goal satisfaction
+first, so a run that reaches the goal on the step that exhausts a cap
+reports `goal_achieved`; otherwise it ends with `status="terminated"` and
+an `EarlyTermination` record naming the policy that fired. The wall-clock
+anchor is an epoch timestamp stored in the state, so budgets survive a
+resume in another process.
+
+## Sensors, guards and condition resolvers
+
+Three hooks let a graph check the world instead of trusting its state.
+`sensors` (`Sensor`, `AsyncSensor`, `FunctionalSensor`) run in the planner
+node before each planning pass and merge fresh observations into
+`world_state`. `guards` (`ActionGuard`, `FunctionalGuard`) run before an
+action executes and return `GuardResult`s: a `GuardSeverity.BLOCK` result
+fails the action and counts toward its retry budget, a `WARN` is logged
+and the action proceeds. `resolvers` (`ConditionResolver`,
+`FunctionalConditionResolver`, `PromptConditionResolver`) answer the
+preconditions no action can establish with a three-valued
+`ConditionStatus`; resolved values are written back to the state so a
+resumed run does not ask again.
+
+### Acting on a live system: observed effects, waits and threads
+
+When actions change a real system, what an action declares and what
+happened can differ, most steps wait for an outside event, and many runs are
+in flight at once. Three additions keep that out of application code.
+
+**Observed effects.** With `GoapGraph(..., sensors=[...], effects="observed")`
+the executor assumes an action's declared effects (and any dict it returns),
+then asks the sensors and lets what they report for the action's keys win.
+The action's keys are its effect keys, `ActionSpec(observe=...)` and the
+graph's `always_observe`. An action no longer re-reads and returns its own
+facts, `execute` may return nothing, and a decision-only action needs no
+`execute` at all. Planning still searches over declared effects; a sensed
+value that contradicts the plan is the observer's deviation and leads to a
+re-plan. `effects="merged"` is the same without sensors: the declared
+effects are applied and a returned dict is merged on top, so an action
+returns only what it adds. The default, `effects="declared"`, is the earlier
+behaviour: a returned dict is the truth and must set every declared effect
+key. As at
+planning time, a sensor that raises is logged and skipped, so its keys keep
+their assumed values.
+
+**Waits.** `ActionSpec.wait(name, preconditions, effects, ...)` is an action
+that pauses the graph until the world changes. It interrupts with
+`{"type": "goap_action_wait", "action": name}`; every resume makes it call
+`on_resume` once, ask the sensors once, and complete only when one of its keys
+differs from the value it had when the wait began; otherwise it pauses again,
+so notifying a thread often is cheap and never replays earlier resumes;
+through the thread API a notify that changes nothing does not run the graph
+at all. It completes with what the sensors report, whatever the plan expected.
+An `execute` given to a wait prepares it; it runs before the first pause and
+once more on the resume that runs the graph again (LangGraph replays a paused
+task), so it must be idempotent.
+
+**Threads.** Given a `goal`, the graph object runs threads itself:
+
+```python
+graph = GoapGraph(actions, goal={"delivered": True}, sensors=[read_platform],
+                  effects="observed", max_actions=60, on_stop=after)
+graph.start({"order_id": "o-1"}, thread_id="o-1")
+graph.notify("o-1", event)            # wakes a wait; never answers a question
+graph.resume(True, thread_id="o-1")   # answers an approval or a form; never ends a wait
+graph.waiting("o-1")                  # the interrupt payload, or None
+```
+
+Runs are serialised through a mailbox: a call made while a run is in
+progress, such as an action that publishes an event, is delivered after it,
+and `on_stop(thread_id, state)` is called each time a run stops. A call
+returns the state when it ran immediately and `None` when it was queued or
+had nothing to do. Calls may come from several OS threads; runs stay
+serialised. `astart`, `anotify`, `aresume` and `awaiting` are the async forms. The initial world state only needs what no
+sensor can derive, since sensors run before the first plan too.
+
+`invoke`, `ainvoke` and the thread calls return a `GoapResult`: the state
+dict with `status`, `succeeded`, `actions` (the names of the actions that
+succeeded), `interrupt` and `summary()`. A goal may be written as a plain
+mapping of conditions, and an action given a named `execute` function needs
+no `name`.
+
+A tracer hook that declares a `thread_id` keyword receives the run's thread
+id, and `graph.waiting_action(thread_id)` names the wait a thread is paused in.
+
+Tracer hooks, actions and sensors can call `current_thread_id()` to learn
+which thread they are running for, and `on_replan` receives `duration_ms`
+like the other planning hooks.
+
+## Checkpointing
+
+Any LangGraph checkpointer works with its stock serializer because the
+state is JSON (see *The state is plain JSON*). Compile with
+`checkpointer=MemorySaver()`, or the Postgres and Redis savers from the
+`checkpoint-postgres` and `checkpoint-redis` extras, build the input with
+`GoapGraph.initial_state(goal, world_state)`, and invoke with a
+`thread_id`. A run interrupted mid-plan, by a crash or by a
+human-in-the-loop pause, resumes from the last checkpoint with its plan,
+history and failure counts intact; `rehydrate_state` turns a checkpointed
+state back into typed objects.
+
+Every `ActionResult` in `execution_history` stores the world state before
+and after its action, so with large non-planning values a checkpoint grows
+with every step. `GoapGraph(history_state="delta")` keeps only the keys an
+action changed (with their prior values) and `"planning"` keeps only the
+keys preconditions, effects and the goal read; `"full"` is the default. The
+realised cost of a run does not depend on these snapshots, because each
+result records its cost at execution time.
+
+## Plan explanations
+
+A failed planning pass explains itself. `explain_no_plan` performs a
+static reachability analysis and reports the goal values no action
+produces and the precondition values nothing establishes;
+`explain_infeasibility` reports every violated constraint of a
+CSP-infeasible plan with its `ResourceShortfall`s. The planner stores the
+result under `no_plan_explanation`, stuck handlers receive it as their
+`reason`, and `langgoap explain` prints it from the command line.
+
+## Visualization
+
+`render_mermaid`, `render_dot` and `render_ascii` draw a plan as a graph;
+`render_mermaid_gantt` and `render_ascii_gantt` draw the CSP schedule of
+durative actions; `visualize(plan, format="auto")` picks a renderer for
+the current front end. Step costs are evaluated against each step's
+pre-state, and a cost function that cannot be evaluated is shown without
+a number rather than failing the render. In Jupyter a `Plan` displays as
+Markdown offline; set `LANGGOAP_DISPLAY_PNG=1` to fetch a PNG from
+mermaid.ink instead.
+
+## Command line and deployment
+
+The `langgoap` CLI loads actions from a Python module. `langgoap plan`
+plans only (add `--run` to execute), `langgoap actions` lists the catalog,
+`langgoap explain` diagnoses an unreachable goal, `langgoap visualize`
+renders a plan, and `langgoap deploy-init` writes a LangGraph deployment.
+`scaffold_deployment` is the function behind the last one: it emits
+`langgraph.json`, a `graph.py` entrypoint, `.env.example` and a README so
+`langgraph dev` serves the graph with an `/mcp` endpoint and `langgraph
+deploy` ships it to LangGraph Platform.
+
+## Deep Agents and tool interop
+
+LangGOAP graphs compose with the LangChain ecosystem in both directions.
+`goapify_tool` turns a LangChain tool into an `ActionSpec`, with an
+optional `EffectValidator` to check the tool's effects, and
+`create_goap_agent` builds a graph from a list of tools and a goal.
+`create_goap_tool` wraps a compiled graph as a `StructuredTool`,
+`create_goap_subagent` exposes it as a Deep Agents sub-agent, and
+`format_goap_result` turns a run's result into a compact report for the
+calling agent. `GoapSubgraph` and `add_goap_subgraph` embed a graph as a
+node of a larger `StateGraph`.
+
+## Related reading
+
+- {doc}`../api/index` — public API reference.
+- {doc}`../examples/index` — runnable tutorial notebooks.
+
+```{toctree}
+:maxdepth: 2
+:hidden:
+```
+
+<!-- examples/index.md -->
+
+# Examples
+
+Every example below is a runnable Jupyter notebook committed to the
+repository under `examples/`.
+
+## Flagship screencast
+
+- `screencast/research_agent/screencast.ipynb` — four-way head-to-head (`create_react_agent` baseline vs. hand-wired `StateGraph` vs. LangGOAP vs. LangGOAP-under-disruption) with real OpenAI + Tavily costs and Tavily-key revocation as the climax.
+
+## LangGraph tutorial refactors
+
+Official LangGraph tutorials rewritten as GOAP. Each notebook runs the
+condensed hand-wired original, the GOAP version and the GOAP version under
+disruption, hermetically, backed by an integration test.
+
+- `screencast/llm_compiler/llm_compiler_screencast.ipynb` — LLMCompiler: `$N` dependency references, a hand-written scheduler and a joiner that emits `Replan` become preconditions, `executor="parallel"` and the observer's blacklist-and-replan loop.
+- `screencast/email_assistant/email_assistant_screencast.ipynb` — executive-ai-assistant: three message-shape routers with `ValueError` fall-throughs and four Agent Inbox handlers become triage facts as preconditions, `require_human_approval=True` and a Pydantic form; a denied send is re-planned around, and a new process resumes a paused thread.
+- `screencast/weather_alert/weather_alert_screencast.ipynb` — GenAI_Agents weather disaster management: a router with an unreachable branch, an `input()` approval node and a swallowed SMTP failure become a sensor's facts as preconditions, `require_human_approval=True` on `approve_alert`, an `ActionQos` retry with an SMS fallback, and a stuck handler that relaxes the goal when the operator says no.
+
+## Basics
+
+Short primers — each notebook exercises a single mechanic.
+
+- `plan_visualization.ipynb` — Mermaid, DOT, ASCII, and Gantt renderers over an A* → CSP plan.
+- `nl_goal_interpreter.ipynb` — Plain-English request → `GoalSpec` via any `BaseChatModel`.
+- `create_goap_agent_quickstart.ipynb` — The Layer A one-liner: LangChain tools + goal → compiled `StateGraph`.
+- `termination_policies.ipynb` — `MaxCostPolicy`, `MaxActionsPolicy`, and `FirstOfPolicy` composition.
+- `stuck_handlers.ipynb` — `FunctionalStuckHandler` and `MulticastStuckHandler` recovering planning failures.
+- `typed_form_hitl.ipynb` — Typed-form `interrupt()` with Pydantic validation on resume.
+- `action_qos.ipynb` — In-executor retry with `ActionQos` and exponential backoff.
+- `cli.ipynb` — The `langgoap` CLI: `plan`, `actions`, `explain`, `visualize`, `deploy-init`.
+- `goap_subgraph.ipynb` — Embedding a `GoapGraph` as a node of a larger `StateGraph` with `add_goap_subgraph`.
+- `tracing.ipynb` — Observability hooks with `LoggingTracer`, `LangSmithTracer`, and `MultiTracer`.
+- `stochastic_gridworld.ipynb` — `TransitionModel` separating declared effects from sampled dynamics on FrozenLake-4x4.
+- `mcts_vs_astar_stochastic.ipynb` — When to use `MCTSStrategy` instead of A* on stochastic domains.
+
+## Tutorials
+
+Complete end-to-end walkthroughs across three tiers of complexity.
+
+**Tier 1 — Primers**
+
+1. `directory_handler.ipynb` — GOAP basics on a file-system world state.
+2. `robot_navigation.ipynb` — A* primer on a linear graph.
+3. `hungry_agent.ipynb` — Natural-language goal + cost-driven action selection.
+4. `from_routing_graphs_to_goap.ipynb` — Hand-wired LangGraph routing graph rewritten as a GOAP plan that absorbs runtime disruptions.
+
+**Tier 2 — Workflows and constraint optimization**
+
+5. `cloud_balancing.ipynb` — VM bin-packing with the `create_goap_agent` one-liner.
+6. `vehicle_routing.ipynb` — Capacity-constrained routing with CSP temporal scheduling.
+7. `nurse_rostering.ipynb` — Shift assignment with `HardSoftScore` and skill matching.
+8. `project_job_scheduling.ipynb` — RCPSP with precedence constraints and makespan minimization.
+9. `task_assigning.ipynb` — Ticket routing with the fluent `ConstraintBuilder`.
+10. `sql_query_agent.ipynb` — Schema-explore → generate → test → refine loop using `effect_validator`.
+11. `vulnerability_scanner.ipynb` — Phased discovery with action blacklisting.
+12. `cost_bounded_research_agent.ipynb` — Token / USD budget enforced via `MaxCostPolicy`.
+13. `personal_shopper_agent.ipynb` — Utility-maximizing planning with `UtilityStrategy` and `NirvanaGoal`.
+14. `scheduled_delivery_confirmer.ipynb` — Typed-form HITL with Pydantic validation.
+15. `deepagents_integration.ipynb` — Embed a `GoapGraph` as a `StructuredTool` or Deep Agents subagent.
+
+**Tier 3 — Full-stack showcases**
+
+16. `deep_research_agent.ipynb` — LLM-heavy research loop with `StoreExecutionHistory` and tracing.
+17. `hierarchical_product_launch.ipynb` — `MultiGoal` sequential decomposition.
+18. `content_builder_agent.ipynb` — Multi-objective CSP with conditional format generation.
+19. `temporal_match_cellar.ipynb` — Durative actions with overlap constraints and parallel scheduling.
+20. `flexible_job_shop.ipynb` — Every v0.1.0 feature in one notebook.
+21. `supply_chain_disruption_mediator.ipynb` — Stuck handlers and goal relaxation under cascading disruption.
+22. `code_review_agent_mcp_deployment.ipynb` — `langgoap deploy-init` scaffolds a `langgraph dev`-ready deployment with an `/mcp` endpoint.
+
+```{toctree}
+:hidden:
+:maxdepth: 1
+:caption: Flagship screencast
+
+screencast/research_agent/screencast
+```
+
+```{toctree}
+:hidden:
+:maxdepth: 1
+:caption: LangGraph tutorial refactors
+
+screencast/llm_compiler/llm_compiler_screencast
+screencast/email_assistant/email_assistant_screencast
+screencast/weather_alert/weather_alert_screencast
+```
+
+```{toctree}
+:hidden:
+:maxdepth: 1
+:caption: Basics
+
+basics/plan_visualization
+basics/nl_goal_interpreter
+basics/create_goap_agent_quickstart
+basics/termination_policies
+basics/stuck_handlers
+basics/typed_form_hitl
+basics/action_qos
+basics/cli
+basics/goap_subgraph
+basics/tracing
+basics/stochastic_gridworld
+basics/mcts_vs_astar_stochastic
+```
+
+```{toctree}
+:hidden:
+:maxdepth: 1
+:caption: Tier 1 — Primers
+
+tutorials/directory_handler
+tutorials/robot_navigation
+tutorials/hungry_agent
+tutorials/from_routing_graphs_to_goap
+```
+
+```{toctree}
+:hidden:
+:maxdepth: 1
+:caption: Tier 2 — Workflows and constraint optimization
+
+tutorials/cloud_balancing
+tutorials/vehicle_routing
+tutorials/nurse_rostering
+tutorials/project_job_scheduling
+tutorials/task_assigning
+tutorials/sql_query_agent
+tutorials/vulnerability_scanner
+tutorials/cost_bounded_research_agent
+tutorials/personal_shopper_agent
+tutorials/scheduled_delivery_confirmer
+tutorials/deepagents_integration
+```
+
+```{toctree}
+:hidden:
+:maxdepth: 1
+:caption: Tier 3 — Full-stack showcases
+
+tutorials/deep_research_agent
+tutorials/hierarchical_product_launch
+tutorials/content_builder_agent
+tutorials/temporal_match_cellar
+tutorials/flexible_job_shop
+tutorials/supply_chain_disruption_mediator
+tutorials/code_review_agent_mcp_deployment
+```
+
+# API reference
+
+## Package
+
+### langgoap.set_log_level
+
+Defined in `langgoap`.
+
+```python
+set_log_level(level: str | int) -> None
+```
+
+Set the log level for all langgoap loggers.
+
+Convenience function replacing the common 2-line pattern::
+
+    import logging
+    logging.getLogger("langgoap").setLevel(logging.ERROR)
+
+With::
+
+    import langgoap
+    langgoap.set_log_level("ERROR")
+
+Args:
+    level: Log level as a string (e.g. ``"ERROR"``, ``"DEBUG"``)
+        or an ``int`` (e.g. ``logging.WARNING``).
+
+## Actions
+
+### langgoap.ActionSpec
+
+Defined in `langgoap.actions`.
+
+```python
+ActionSpec(name: str = '', preconditions: Mapping[str, Any] = <factory>, effects: Mapping[str, Any] | EffectFunction = <factory>, effect_keys: frozenset[str] | None = None, cost: float | CostFunction = 1.0, cost_keys: frozenset[str] | None = None, execute: Callable[..., Any] | None = None, aexecute: Callable[..., Any] | None = None, effect_validator: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None, max_retries: int = 0, qos: ActionQos | None = None, can_rerun: bool = True, read_only: bool = False, utility: float | CostFunction | None = None, require_human_approval: bool | type = False, human_input_key: str | None = None, resources: Mapping[str, float] | None = None, duration: timedelta | None = None, metadata: Mapping[str, Any] | None = None, observe: tuple[str, ...] = (), is_wait: bool = False, on_resume: Callable[..., Any] | None = None, wait_payload: Mapping[str, Any] | None = None)
+```
+
+Specification of a GOAP action for planning.
+
+Attributes:
+    name: Unique identifier for the action.  May be omitted when
+        ``execute`` (or ``aexecute``) is a named function or method: the
+        action is then named after it (issue #98).
+    preconditions: World state conditions that must hold before execution.
+        Stored as an immutable MappingProxyType to match the frozen
+        contract of this dataclass.
+    effects: World state changes produced by execution.  Either a
+        static mapping (stored as an immutable MappingProxyType) or a
+        callable ``(world_state) -> Mapping[str, Any]`` for
+        state-dependent transitions.  Callable effects must declare
+        ``effect_keys`` so the planner's static analysis passes can
+        reason about which state keys the action may touch.
+    effect_keys: Required when ``effects`` is callable; lists the
+        state keys the callable may produce.  Must be ``None`` for
+        static effects.
+    cost: Static cost or callable that computes cost from world state.
+    cost_keys: For a cost function, the state keys it reads (``()`` when
+        it reads nothing the search changes). The planner then asks it
+        once per distinct value of those keys in a planning call, keeps
+        the actions that write them, and treats a cost whose keys no
+        searched action writes as a constant its heuristic may use.
+        ``None`` (the default) declares nothing: the cost is asked at
+        every evaluation, an action whose only purpose is to lower it is
+        not searched, and the heuristic falls back to zero.
+    execute: The function to call when the action is executed (sync).
+    aexecute: Optional async execute callable. When set, the async
+        executor will ``await`` this instead of calling ``execute``.
+    effect_validator: Optional runtime postcondition checker.
+        Signature: ``(pre_state: dict, post_state: dict) -> bool``.
+        Called by the executor after execution to verify actual effects.
+        Returning ``False`` signals that the action did not produce its
+        declared effects (treated as a soft failure prompting replanning).
+    max_retries: Number of allowed retries before blacklisting.
+        ``0`` (default) means the action is blacklisted on its first
+        failure.  ``N`` allows N retries before blacklisting (i.e.,
+        the action is blacklisted after N+1 total failures).
+    require_human_approval: When ``True``, the executor calls
+        ``interrupt()`` before running this action, pausing the graph
+        until a human resumes via ``Command(resume=...)``.  Requires
+        a checkpointer.  ``True`` or ``{"approved": True}`` continues
+        execution; ``False`` or ``{"approved": False, "reason": ...}``
+        denies the action and triggers replanning; any other resume
+        value (a string, a number, a dict without a boolean
+        ``approved``) is not an answer and is asked again.  A Pydantic ``BaseModel``
+        subclass instead of ``True`` makes the pause a typed form: the
+        interrupt payload carries the model's JSON schema, a resume
+        payload that validates is stored under ``human_input_key``, one
+        that fails validation is asked again with the errors in the next
+        payload, and ``False`` / ``{"approved": False}`` declines the
+        form like a denied boolean gate.
+    resources: Estimated resource consumption for this action.
+        Used by the CSP optimizer.
+        Example: ``{"tokens": 500, "cost_usd": 0.02, "api_calls": 1}``.
+    duration: Estimated wall-clock duration.
+        Used by the CSP optimizer for temporal scheduling.
+    metadata: Arbitrary key-value metadata (description, tags, etc.).
+    observe: Extra state keys to read from the sensors after this action
+        runs, besides its effect keys.  Used with
+        ``GoapGraph(effects="observed")`` and by waits (issue #96).
+    is_wait: ``True`` for an action built with :meth:`wait`: the executor
+        pauses the graph until a sensed value of one of the action's keys
+        changes.
+    on_resume: For a wait, a callable ``(world_state) -> None`` (sync or
+        async) run after every resume, before the sensors are asked.
+    wait_payload: For a wait, extra entries for its interrupt payload.
+
+### langgoap.EffectFunction
+
+Defined in `typing`.
+
+```python
+EffectFunction(*args, **kwargs)
+```
+
+### langgoap.GoapAction
+
+Defined in `langgoap.actions`.
+
+```python
+GoapAction(*args, **kwargs)
+```
+
+Base class for object-oriented GOAP action definitions.
+
+Subclass and override ``preconditions``, ``effects``, ``cost()``,
+and ``execute()`` to define an action.
+
+**Important**: declare ``preconditions`` and ``effects`` as class
+attributes on your subclass, not on ``GoapAction`` itself, to avoid
+the shared-mutable-dict antipattern::
+
+    class GatherData(GoapAction):
+        preconditions = {"has_source": True}
+        effects = {"has_data": True}
+
+        def cost(self, world_state: dict[str, Any]) -> float:
+            return 1.5
+
+        def execute(self, state: dict[str, Any]) -> dict[str, Any]:
+            return {"has_data": True}
+
+### langgoap.goap_action
+
+Defined in `langgoap.actions`.
+
+```python
+goap_action(*, preconditions: dict[str, Any] | None = None, effects: Mapping[str, Any] | EffectFunction | None = None, effect_keys: frozenset[str] | set[str] | None = None, cost: float | CostFunction = 1.0, cost_keys: Iterable[str] | None = None, name: str | None = None, max_retries: int = 0, qos: ActionQos | None = None, can_rerun: bool = True, read_only: bool = False, utility: float | CostFunction | None = None, require_human_approval: bool | type = False, human_input_key: str | None = None, resources: dict[str, float] | None = None, duration: timedelta | None = None, metadata: dict[str, Any] | None = None, observe: Iterable[str] = (), is_wait: bool = False, on_resume: Callable[..., Any] | None = None, wait_payload: Mapping[str, Any] | None = None) -> Callable[[Callable[..., Any]], ActionSpec]
+```
+
+Decorator that converts a function into an ActionSpec.
+
+Works with both sync and async functions.  Async functions are stored
+in ``aexecute`` and must be invoked via :meth:`~GoapGraph.ainvoke` —
+the sync executor will raise a clear error if you accidentally call
+:meth:`~GoapGraph.invoke` with an async-only action.
+
+**Sync usage**::
+
+    @goap_action(
+        preconditions={"has_data": True},
+        effects={"report_ready": True},
+        cost=2.0,
+        resources={"tokens": 500, "cost_usd": 0.02},
+        duration=timedelta(seconds=2),
+    )
+    def generate_report(state: dict) -> dict:
+        return {"report_ready": True}
+
+**Dynamic effects** — pass a callable and declare the keys it writes::
+
+    @goap_action(
+        effects=lambda ws: {"count": ws.get("count", 0) + 1},
+        effect_keys={"count"},
+    )
+    def bump(state: dict) -> dict:
+        return {"count": state.get("count", 0) + 1}
+
+**Async usage** — requires ``GoapGraph.ainvoke()``::
+
+    @goap_action(
+        preconditions={"has_question": True},
+        effects={"answer_ready": True},
+        cost=3.0,
+    )
+    async def ask_llm(state: dict) -> dict:
+        response = await llm.ainvoke(state["question"])
+        return {"answer_ready": True, "answer": response.content}
+
+## Conditions (three-valued logic + LLM-evaluated conditions)
+
+### langgoap.AsyncConditionResolver
+
+Defined in `langgoap.conditions`.
+
+```python
+AsyncConditionResolver(*args, **kwargs)
+```
+
+Asynchronous condition resolver — duck-typed protocol.
+
+### langgoap.ConditionResolver
+
+Defined in `langgoap.conditions`.
+
+```python
+ConditionResolver(*args, **kwargs)
+```
+
+Synchronous condition resolver — duck-typed protocol.
+
+### langgoap.ConditionStatus
+
+Defined in `langgoap.conditions`.
+
+```python
+ConditionStatus(*args, **kwargs)
+```
+
+Three-valued truth value for runtime condition resolution.
+
+Subclasses ``str`` (not ``enum.Enum``) for JSON-serialisation
+compatibility and direct use as a dict key.  Use the module-level
+constants :data:`TRUE`, :data:`FALSE`, and :data:`UNKNOWN` instead of
+constructing instances directly.
+
+### langgoap.FunctionalConditionResolver
+
+Defined in `langgoap.conditions`.
+
+```python
+FunctionalConditionResolver(name: str, fn: Callable[[str, dict[str, Any]], Any])
+```
+
+Wrap a plain callable into a :class:`ConditionResolver`.
+
+The callable receives ``(key, world_state)`` and may return a
+:class:`ConditionStatus`, a plain ``bool``, or ``None`` (which maps
+to :attr:`ConditionStatus.UNKNOWN`).  Coroutine callables are also
+supported — they are awaitable via :meth:`aresolve` — but such a
+resolver is async-only: the sync driver refuses it with ``TypeError``.
+
+Args:
+    name: Human-readable resolver name.
+    fn:   ``(key: str, world_state: dict) -> ConditionStatus | bool | None``
+          A sync or async callable.
+
+Example::
+
+    FunctionalConditionResolver(
+        "stock_check",
+        lambda key, ws: ConditionStatus.TRUE if ws.get("stock", 0) > 0
+                        else ConditionStatus.FALSE,
+    )
+
+### langgoap.PromptConditionResolver
+
+Defined in `langgoap.conditions`.
+
+```python
+PromptConditionResolver(llm: Any, *, prompt_template: str | None = None, timeout_s: float = 30.0)
+```
+
+Resolve a condition key by querying an LLM.
+
+Uses LangChain's ``BaseChatModel.with_structured_output`` to obtain a
+structured ``TRUE / FALSE / UNKNOWN`` answer from the model.  The
+model is given the condition key and the current world-state as context.
+
+Args:
+    llm: Any LangChain ``BaseChatModel`` (ChatOpenAI, ChatAnthropic, …).
+    prompt_template: Optional f-string template.  Available variables:
+        ``{key}`` — the condition key being resolved;
+        ``{world_state}`` — the current world state dict as a string.
+        Defaults to a concise diagnostic prompt.
+    timeout_s: Per-call timeout in seconds (default 30).
+
+Example::
+
+    from langchain_openai import ChatOpenAI
+    from langgoap.conditions import PromptConditionResolver
+
+    resolver = PromptConditionResolver(ChatOpenAI(model="gpt-4o-mini"))
+    status = resolver.resolve("has_permission", {"user_role": "admin"})
+
+### langgoap.aresolve_conditions
+
+Defined in `langgoap.conditions`.
+
+```python
+aresolve_conditions(resolvers: list[ConditionResolver | AsyncConditionResolver], keys: list[str], world_state: dict[str, Any], *, overwrite: bool = False) -> dict[str, Any]
+```
+
+Async variant of :func:`resolve_conditions`.
+
+Uses ``aresolve`` when available, falls back to ``resolve`` in a thread
+executor for sync-only resolvers.
+
+Raises:
+    TypeError: A resolver has neither ``aresolve`` nor ``resolve``.
+
+### langgoap.resolve_conditions
+
+Defined in `langgoap.conditions`.
+
+```python
+resolve_conditions(resolvers: list[ConditionResolver | AsyncConditionResolver], keys: list[str], world_state: dict[str, Any], *, overwrite: bool = False) -> dict[str, Any]
+```
+
+Run all resolvers against *keys* and return an updated world-state copy.
+
+Keys already present in *world_state* are skipped unless *overwrite* is
+``True``.  :attr:`~ConditionStatus.TRUE` writes ``True``,
+:attr:`~ConditionStatus.FALSE` writes ``False``, and
+:attr:`~ConditionStatus.UNKNOWN` leaves the key absent.
+
+Args:
+    resolvers: Registered condition resolvers.
+    keys:      Condition keys to evaluate (typically from goal + action
+               preconditions).
+    world_state: Current world state (not mutated; a copy is returned).
+    overwrite:   Re-evaluate even when the key is already set (default
+                 ``False``).
+
+Returns:
+    Updated world-state dict with resolved TRUE/FALSE keys merged in.
+
+Raises:
+    TypeError: A resolver can only answer asynchronously.  Raised before
+        any resolver runs when it is known up front (no ``resolve``, or
+        a :class:`FunctionalConditionResolver` around a coroutine
+        function), and as soon as a ``resolve`` returns a coroutine
+        otherwise.  Skipping it would let the sync driver plan without
+        facts the async driver resolves.
+
+## Goals
+
+### langgoap.ConstraintSpec
+
+Defined in `langgoap.goals`.
+
+```python
+ConstraintSpec(key: str, max: float | None = None, min: float | None = None, weight: float = 1.0, level: Literal['hard', 'soft'] = 'hard')
+```
+
+A resource/budget constraint for CSP optimization.
+
+Constraints can be ``"hard"`` (the default) or ``"soft"``.  A hard
+constraint violation marks the plan ``INFEASIBLE``; a soft violation
+contributes a penalty to the plan's :class:`~langgoap.score.HardSoftScore`
+but does not disqualify the plan.
+
+Attributes:
+    key: The resource key this constraint applies to
+        (e.g. ``"total_tokens"``, ``"cost_usd"``).
+    max: Upper bound.  ``None`` means no upper bound.
+    min: Lower bound.  ``None`` means no lower bound.
+    weight: Penalty weight per unit of violation (default 1.0).
+        Used by the CSP optimizer and the Score hierarchy.
+    level: ``"hard"`` (default) or ``"soft"``.  Hard constraints
+        mark the plan infeasible on violation; soft constraints
+        subtract ``weight * violation_amount`` from the plan's
+        soft score.
+
+### langgoap.Goal
+
+Defined in `langgoap.goals`.
+
+```python
+Goal(conditions: Mapping[str, Any] = <factory>, policy: GoalPolicy = <factory>, objectives: Mapping[str, ObjectiveDirection] | None = None, constraints: tuple[ConstraintSpec, ...] = <factory>, soft_goals: tuple[SoftGoal, ...] = <factory>, metrics: tuple['PlanQualityMetric', ...] = <factory>, value: float | Callable[[Mapping[str, Any]], float] = 1.0)
+```
+
+Specification of a GOAP goal.
+
+Attributes:
+    conditions: Required world state for the goal to be satisfied.
+        Stored as an immutable MappingProxyType.
+    policy: :class:`GoalPolicy` bundling the replanning strategy,
+        multi-goal priority, and replan budget.  Defaults to
+        ``GoalPolicy()`` (ON_DEVIATION, priority 0, max_replans 10).
+    objectives: Optional optimization objectives for the CSP phase.
+        Maps resource/metric name to an :class:`~langgoap.types.ObjectiveDirection`.
+        Example: ``{"cost_usd": Minimize, "quality": Maximize}``.
+    constraints: Optional hard resource/budget constraints for the CSP phase.
+    soft_goals: Optional soft (penalty-weighted) goal predicates.
+    metrics: Optional plan-quality metrics consumed by the CSP phase.
+
+### langgoap.GoalSpec
+
+Defined in `langgoap.goals`.
+
+```python
+GoalSpec(conditions: Mapping[str, Any] = <factory>, policy: GoalPolicy = <factory>, objectives: Mapping[str, ObjectiveDirection] | None = None, constraints: tuple[ConstraintSpec, ...] = <factory>, soft_goals: tuple[SoftGoal, ...] = <factory>, metrics: tuple['PlanQualityMetric', ...] = <factory>, value: float | Callable[[Mapping[str, Any]], float] = 1.0)
+```
+
+Specification of a GOAP goal.
+
+Attributes:
+    conditions: Required world state for the goal to be satisfied.
+        Stored as an immutable MappingProxyType.
+    policy: :class:`GoalPolicy` bundling the replanning strategy,
+        multi-goal priority, and replan budget.  Defaults to
+        ``GoalPolicy()`` (ON_DEVIATION, priority 0, max_replans 10).
+    objectives: Optional optimization objectives for the CSP phase.
+        Maps resource/metric name to an :class:`~langgoap.types.ObjectiveDirection`.
+        Example: ``{"cost_usd": Minimize, "quality": Maximize}``.
+    constraints: Optional hard resource/budget constraints for the CSP phase.
+    soft_goals: Optional soft (penalty-weighted) goal predicates.
+    metrics: Optional plan-quality metrics consumed by the CSP phase.
+
+### langgoap.GoalPolicy
+
+Defined in `langgoap.goals`.
+
+```python
+GoalPolicy(replan_strategy: ReplanStrategy = <ReplanStrategy.ON_DEVIATION: 'on_deviation'>, priority: int = 0, max_replans: int = 10, max_favourable_replans: int = 0, on_infeasible: Literal['fail', 'execute'] = 'fail', blacklist_fallback: bool = False)
+```
+
+Replanning + multi-goal-priority policy for a :class:`GoalSpec`.
+
+Grouping these three orthogonal-to-the-conditions knobs into a
+sub-dataclass keeps the :class:`GoalSpec` constructor focused on
+*what* the goal is, not *how* the planner should chase it.
+
+Attributes:
+    replan_strategy: When the observer should trigger replanning
+        during execution.
+    priority: Multi-goal scenarios use this to break ties when
+        :class:`MultiGoal` chooses the next sub-goal.  Higher = more
+        important.
+    max_replans: Maximum number of failure-driven replanning cycles
+        before the observer gives up.  Scheduled replans
+        (``ReplanStrategy.EVERY_ACTION``) and favourable skip-ahead
+        deviations do not count against this cap (issues #127, #128).
+        Guards against infinite replan loops when an action keeps
+        failing or the world state never converges.  Set to ``0`` to
+        disable the limit.
+    max_favourable_replans: Optional cap on favourable-deviation
+        (skip-ahead) replans before the observer stops.  ``0`` (default)
+        means unlimited.
+    on_infeasible: What the planner does when the best plan it can
+        find violates a *hard* constraint (CSP status
+        ``INFEASIBLE``).  ``"fail"`` (default) rejects the plan: the
+        run ends with ``status="no_plan"`` and a
+        ``no_plan_explanation`` carrying the resource shortfalls, so
+        stuck handlers can relax the constraint.  ``"execute"`` keeps
+        the pre-0.2 advisory behaviour and runs the plan anyway; the
+        violation stays visible in ``plan.metadata.csp``.
+    blacklist_fallback: When every path to the goal needs a
+        blacklisted action, ``True`` lets the planner retry with the
+        full action set (re-admitting the failed action) and clear
+        the blacklist.  ``False`` (default) reports ``no_plan`` so a
+        permanently failing, human-denied, or guard-blocked action
+        is never re-run; use ``ActionSpec.max_retries`` or an
+        :class:`~langgoap.qos.ActionQos` for transient failures.
+
+### langgoap.MultiGoal
+
+Defined in `langgoap.goals`.
+
+```python
+MultiGoal(goals: tuple[GoalSpec, ...], mode: Literal['sequential', 'any', 'best_value'] = 'sequential', on_infeasible: Literal['fail', 'skip'] = 'fail')
+```
+
+A composite goal made up of one or more :class:`GoalSpec` children.
+
+Two execution modes are supported:
+
+* ``"sequential"`` (default) — the observer plans and executes
+  ``goals[0]`` to completion, then uses the resulting world state
+  as the starting state for ``goals[1]``, and so on.  This is the
+  right model when sub-goals represent successive stages of a
+  workflow (e.g. "collect data → analyse → publish").
+  A sub-goal that is already satisfied is passed over without
+  planning.  A sub-goal that cannot be planned ends the run with
+  ``no_plan`` (``on_infeasible="fail"``, the default); with
+  ``on_infeasible="skip"`` the planner moves on to the next
+  sub-goal, records the index in ``GoapState.skipped_subgoals``,
+  and the run finishes with ``status="partial"`` instead of
+  ``"goal_achieved"`` (issue #35).
+* ``"any"`` — the planner plans each sub-goal independently and
+  the observer picks the lowest-:class:`~langgoap.score.Score`
+  feasible plan.  Useful when several possible goals are
+  acceptable and the system should chase the cheapest one.
+
+Recursive (HTN-style) decomposition where a sub-goal is itself a
+Nested ``MultiGoal`` is **out of scope** — only flat
+composition is supported and :meth:`__post_init__` rejects
+non-:class:`GoalSpec` children with a clear ``ValueError``.
+
+In ``"any"`` mode, ties on plan cost are broken by list order:
+the first sub-goal whose plan has the lowest cost wins.  This
+makes the order of ``goals`` semantically meaningful when
+several candidates are equally cheap.
+
+Args:
+    goals: Non-empty sequence of :class:`GoalSpec` children.
+        Accepts tuples or lists; a list is coerced to a tuple.
+    mode: Either ``"sequential"``, ``"any"`` or ``"best_value"``.
+    on_infeasible: Sequential mode only.  ``"fail"`` (default) stops
+        with ``no_plan`` at the first sub-goal that cannot be planned;
+        ``"skip"`` continues with the next one and reports ``partial``.
+
+### langgoap.SoftGoal
+
+Defined in `langgoap.goals`.
+
+```python
+SoftGoal(conditions: Mapping[str, Any] = <factory>, weight: float = 1.0, name: str = '')
+```
+
+An optional goal condition with a utility weight (oversubscription planning).
+
+Hard goal conditions (:attr:`GoalSpec.conditions`) *must* be satisfied for
+a plan to be valid.  Soft goals are optional — the planner prefers plans
+that achieve them but will not fail if they cannot be satisfied.
+
+Attributes:
+    conditions: Target conditions for this soft goal.  Accepted as a
+        plain ``dict``; silently wrapped in :class:`~types.MappingProxyType`.
+    weight: Non-negative utility weight (default ``1.0``).  Higher values
+        make this goal more valuable; the planner maximises the total
+        achieved weight across all soft goals when selecting among plans.
+    name: Optional human-readable identifier used in logging and
+        :class:`~langgoap.planner.csp.CSPMetadata` objective keys.
+        Defaults to ``str(conditions)`` when empty.
+
+## Constraint builder
+
+### langgoap.BuilderOutput
+
+Defined in `langgoap.constraints`.
+
+```python
+BuilderOutput(constraints: tuple[ConstraintSpec, ...] = (), objectives: MappingProxyType[str, ObjectiveDirection] = <factory>)
+```
+
+Tagged bundle returned by :meth:`ConstraintBuilder.build`.
+
+Attributes:
+    constraints: Tuple of :class:`~langgoap.goals.ConstraintSpec`
+        instances — hard and soft constraints.
+    objectives: Immutable mapping from objective key to direction.
+
+### langgoap.ChainOutput
+
+Defined in `langgoap.constraints`.
+
+```python
+ChainOutput(constraint: ConstraintSpec | None = None, objective: tuple[str, ObjectiveDirection] | None = None)
+```
+
+Output of a single terminated builder chain.
+
+Exactly one of ``constraint`` or ``objective`` is set.  Consumed by
+:meth:`ConstraintBuilder.build`.
+
+### langgoap.ConstraintBuilder
+
+Defined in `langgoap.constraints`.
+
+```python
+ConstraintBuilder(*args, **kwargs)
+```
+
+Factory and aggregator for :class:`ConstraintChain` instances.
+
+Chains start from :meth:`for_plan` (planet-wide aggregate) or
+:meth:`for_each_action` (placeholder for future per-action filtering;
+currently identical to ``for_plan`` because all constraints are
+plan-level).  Call :meth:`build` with the chain outputs to get a
+:class:`BuilderOutput`.
+
+### langgoap.ConstraintChain
+
+Defined in `langgoap.constraints`.
+
+```python
+ConstraintChain(state: _ChainState)
+```
+
+A single in-progress fluent chain.
+
+Users should not instantiate this directly — use the factories on
+:class:`ConstraintBuilder`.
+
+## Integrations (low-code LangGraph on-ramp)
+
+### langgoap.EffectValidator
+
+Defined in `typing`.
+
+```python
+EffectValidator(*args, **kwargs)
+```
+
+### langgoap.create_goap_agent
+
+Defined in `langgoap.integrations.prebuilt`.
+
+```python
+create_goap_agent(tools: list[BaseTool], goal: str | GoalSpec, *, llm: BaseChatModel | None = None, preconditions: dict[str, dict[str, Any]] | None = None, effects: dict[str, dict[str, Any]] | None = None, resources: dict[str, dict[str, float]] | None = None, costs: dict[str, float] | None = None, result_keys: dict[str, str] | None = None, max_retries: dict[str, int] | None = None, durations: dict[str, timedelta] | None = None, effect_validators: dict[str, EffectValidator] | None = None, qos: dict[str, ActionQos] | None = None, require_human_approval: dict[str, bool | type] | None = None, human_input_key: dict[str, str] | None = None, can_rerun: dict[str, bool] | None = None, read_only: dict[str, bool] | None = None, utility: dict[str, float | CostFunction] | None = None, metadata: dict[str, dict[str, Any]] | None = None, strategy: PlanningStrategy | None = None, tracer: PlanningTracer | None = None, history: StoreExecutionHistory | None = None, sensors: list[Sensor | AsyncSensor] | None = None, guards: list[ActionGuard | AsyncActionGuard] | None = None, resolvers: list[ConditionResolver | AsyncConditionResolver] | None = None, record_expansions: bool = False, transition_model: TransitionModel | None = None, rng: random.Random | None = None, stuck_handlers: list[StuckHandler] | None = None, max_stuck_iterations: int = 3, termination_policies: list[TerminationPolicy] | None = None, executor: Literal['sequential', 'parallel'] = 'sequential', history_state: Literal['full', 'delta', 'planning'] = 'full', **compile_kwargs: Any) -> CompiledStateGraph
+```
+
+Create a compiled GOAP agent from a list of LangChain tools and a goal.
+
+The returned graph exposes LangGraph's ``invoke`` / ``ainvoke`` and
+returns the JSON-native :class:`~langgoap.graph.state.GoapStateChannels`
+form (``plan`` and ``execution_history`` entries are dicts); use
+:func:`langgoap.rehydrate_state` to get typed objects.  Pass the goal
+as ``agent.goap_goal`` (or ``goal.to_dict()`` when a checkpointer is
+attached, because LangGraph persists the raw input).
+
+**NL-at-invocation-time limitation**: the returned ``CompiledStateGraph``
+only exposes LangGraph's ``invoke({"goal": GoalSpec, "world_state":
+dict})`` and ``ainvoke`` interfaces.  It does **not** have
+:meth:`~langgoap.graph.builder.GoapGraph.invoke_nl`, because that
+method lives on the ``GoapGraph`` builder, not on the compiled
+graph.  For single-shot NL execution pass ``goal=request_string``
+directly (NL interpretation happens once at construction).  For
+repeated NL-driven invocations against the same tool set,
+construct a :class:`GoapGraph` directly and use ``invoke_nl()``.
+
+Args:
+    tools: The LangChain tools the agent may call.
+    goal: A :class:`GoalSpec`, or a natural-language string.  If a
+        string, ``llm`` must be provided.
+    llm: Chat model used to interpret a string goal.  Ignored when
+        ``goal`` is already a :class:`GoalSpec`.
+    preconditions: Optional mapping of tool name → preconditions
+        dict.  Missing tools get empty preconditions.
+    effects: Optional mapping of tool name → effects dict.
+        Missing tools get empty effects.
+    resources: Optional mapping of tool name → resources dict.
+    costs: Optional mapping of tool name → action cost override.
+    result_keys: Optional mapping of tool name → world-state key
+        that should receive the tool's raw return value at
+        execution time.  Use this to wire one tool's output into
+        the next tool's input — e.g. ``{"research_topic":
+        "brief"}`` makes the return value of ``research_topic``
+        available to a downstream ``write_article(brief)`` tool
+        via ``world_state["brief"]``.  Planning is unaffected;
+        A* still reasons over the boolean flags in ``effects``.
+        A key here must not collide with any key declared for the
+        same tool in ``effects`` (see :func:`goapify_tool`).
+    max_retries: Optional mapping of tool name → planner-level
+        retry budget.  ``0`` (default) blacklists the action on
+        its first failure; ``N`` allows ``N`` extra planner-level
+        replans before blacklisting (i.e. ``N + 1`` total
+        failures).  This is the knob that lets a transient
+        failure trigger replanning without giving up entirely.
+    durations: Optional mapping of tool name → :class:`datetime.timedelta`.
+        Used by the CSP scheduler when computing parallel
+        execution windows.  Tools with no entry default to
+        instantaneous actions.
+    effect_validators: Optional mapping of tool name → callable
+        ``(pre_state, post_state) -> bool`` invoked after
+        execution.  Returning ``False`` signals the action did
+        not produce its declared effects (soft failure → replan).
+    qos: Optional mapping of tool name →
+        :class:`~langgoap.qos.ActionQos` retry / idempotency policy.
+    require_human_approval: Optional mapping of tool name → ``True``
+        (approve/deny gate) or a Pydantic ``BaseModel`` subclass
+        (typed form) that pauses the run with ``interrupt()`` before
+        the tool executes.
+    human_input_key: Optional mapping of tool name → world-state key
+        receiving the approved form.
+    can_rerun: Optional mapping of tool name → ``False`` for tools
+        that must not run twice in one run.
+    read_only: Optional mapping of tool name → ``True`` for tools
+        that do not mutate the world.
+    utility: Optional mapping of tool name → utility score for
+        :class:`~langgoap.planner.utility.UtilityStrategy`.
+    metadata: Optional mapping of tool name → free-form metadata dict.
+    strategy, tracer, history, sensors, guards, resolvers,
+    record_expansions, transition_model, rng, stuck_handlers,
+    max_stuck_iterations, termination_policies, executor, history_state: Forwarded verbatim to
+        :class:`~langgoap.graph.builder.GoapGraph`; see its docstring.
+    **compile_kwargs: Forwarded to :meth:`GoapGraph.compile`
+        (``checkpointer``, ``store``, ``interrupt_before``,
+        ``interrupt_after``).  Any other name raises ``TypeError``.
+
+Returns:
+    A compiled :class:`CompiledStateGraph` ready for ``.invoke()``
+    or ``.ainvoke()``.  It carries two attributes for convenience:
+    ``goap_goal`` (the resolved :class:`GoalSpec`) and ``goap_actions``
+    (the wrapped :class:`ActionSpec` list, e.g. for
+    :func:`langgoap.rehydrate_state`).
+
+Raises:
+    ValueError: If ``goal`` is a string but ``llm`` is ``None``.
+    TypeError: If ``**compile_kwargs`` contains a name that
+        :meth:`GoapGraph.compile` does not accept.
+
+### langgoap.create_goap_tool
+
+Defined in `langgoap.integrations.deepagents`.
+
+```python
+create_goap_tool(actions: list[ActionSpec], *, llm: BaseChatModel, name: str = 'goap_planner', description: str = 'Run a GOAP (Goal-Oriented Action Planning) loop to achieve a goal described in natural language.', world_state: dict[str, Any] | None = None, graph_kwargs: dict[str, Any] | None = None) -> StructuredTool
+```
+
+Create a LangChain ``BaseTool`` that runs a GOAP planning loop.
+
+The returned tool accepts a ``request`` string (natural language),
+interprets it as a ``GoalSpec`` via ``GoalInterpreter``, and runs
+the ``GoapGraph`` to completion.
+
+Args:
+    actions: The action library for the planner.
+    llm: Chat model for natural-language goal interpretation.
+    name: Tool name visible to the calling agent.
+    description: Tool description for the agent's tool catalog.
+    world_state: Default initial world state.  May be overridden
+        per-invocation if the caller passes a ``world_state`` key.
+    graph_kwargs: Extra keyword arguments forwarded to
+        :class:`~langgoap.graph.builder.GoapGraph`.
+
+Returns:
+    A :class:`~langchain_core.tools.StructuredTool` with both sync
+    and async implementations.
+
+### langgoap.create_goap_subagent
+
+Defined in `langgoap.integrations.deepagents`.
+
+```python
+create_goap_subagent(actions: list[ActionSpec], *, llm: BaseChatModel, name: str = 'goap_planner', description: str = 'A GOAP (Goal-Oriented Action Planning) subagent that achieves goals described in natural language.', world_state: dict[str, Any] | None = None, graph_kwargs: dict[str, Any] | None = None) -> dict[str, Any]
+```
+
+Create a ``CompiledSubAgent``-compatible dict for DeepAgents.
+
+The returned dict has ``name``, ``description``, and ``runnable``
+keys.  The ``runnable`` is a compiled ``StateGraph`` whose state
+includes a ``messages`` list — the DeepAgents subagent protocol.
+
+The bridge graph has a single node that:
+
+1. Extracts the task from the last ``HumanMessage``.
+2. Runs ``GoapGraph.invoke_nl`` / ``ainvoke_nl``.
+3. Returns an ``AIMessage`` with the formatted result.
+
+Args:
+    actions: The action library for the planner.
+    llm: Chat model for natural-language goal interpretation.
+    name: Subagent name.
+    description: Subagent description for routing.
+    world_state: Default initial world state.
+    graph_kwargs: Extra keyword arguments forwarded to
+        :class:`~langgoap.graph.builder.GoapGraph`.
+
+Returns:
+    A dict matching the ``CompiledSubAgent`` protocol:
+    ``{"name": str, "description": str, "runnable": Runnable}``.
+
+### langgoap.format_goap_result
+
+Defined in `langgoap.integrations.deepagents`.
+
+```python
+format_goap_result(result: dict[str, Any]) -> str
+```
+
+Format a ``GoapState`` result dict as a compact human-readable report.
+
+This text is what a calling agent receives as a tool result, so it
+must stay small regardless of world-state size (issue #57): history
+entries render as one line each (never their state snapshots), failed
+steps show their error, and world-state values are clipped to
+:data:`_VALUE_CLIP` characters with at most :data:`_KEY_CAP` keys.
+
+Args:
+    result: The dict returned by ``GoapGraph.invoke`` / ``ainvoke``
+        (or ``invoke_nl`` / ``ainvoke_nl``), or the JSON-native state
+        of a compiled graph.
+
+Returns:
+    A multi-line string summarising the outcome, executed actions,
+    and final world state.
+
+### langgoap.goapify_tool
+
+Defined in `langgoap.integrations.tools`.
+
+```python
+goapify_tool(tool: BaseTool, *, preconditions: dict[str, Any] | None = None, effects: dict[str, Any] | None = None, cost: float = 1.0, resources: dict[str, float] | None = None, duration: timedelta | None = None, max_retries: int = 0, effect_validator: EffectValidator | None = None, result_key: str | None = None, qos: ActionQos | None = None, require_human_approval: bool | type = False, human_input_key: str | None = None, can_rerun: bool = True, read_only: bool = False, utility: float | CostFunction | None = None, metadata: dict[str, Any] | None = None) -> ActionSpec
+```
+
+Wrap a LangChain :class:`BaseTool` into a LangGOAP :class:`ActionSpec`.
+
+The resulting action's ``execute`` callable invokes ``tool`` with the
+state dict filtered to match the tool's declared input schema (if any)
+and returns the declared ``effects`` dict.  A tool failure is an action
+failure: tools created with ``handle_tool_error`` / ``handle_validation_error``
+are invoked through a copy with those options off, so a ``ToolException``
+raises (and the observer blacklists and replans) instead of the error
+text being applied as a successful result.  Passing no
+``preconditions``/``effects`` yields an action with empty pre/eff —
+legal but rarely useful, which is why :func:`create_goap_agent` emits a
+warning in that case.
+
+Args:
+    tool: Any LangChain ``BaseTool`` instance (e.g. produced by
+        the ``@tool`` decorator).
+    preconditions: World-state conditions required before the tool
+        runs.  Keys must be hashable scalars.
+    effects: World-state changes produced by executing the tool.
+        These boolean/scalar flags are what A* reasons over.
+    cost: Static action cost for A* search.  Defaults to 1.0.
+    resources: Per-run resource usage for CSP optimization
+        (e.g. ``{"cost_usd": 0.02, "tokens": 500}``).
+    duration: Estimated wall-clock duration for temporal scheduling.
+    max_retries: Number of retries before the executor blacklists
+        the action.
+    effect_validator: Optional postcondition checker.
+    result_key: When set, the tool's raw return value is stored in
+        ``world_state[result_key]`` after execution so that downstream
+        actions can read it.  Planning is unaffected — A* continues to
+        reason over the boolean flags in ``effects``.  Typical usage::
+
+            search = goapify_tool(
+                search_tool,
+                effects={"search_done": True},
+                result_key="search_results",
+            )
+            # After execution: world_state["search_results"] == <raw output>
+
+        ``result_key`` must not overlap with any key in ``effects`` —
+        a collision would silently overwrite the planning flag with raw
+        tool output, corrupting the world state A* reasons over.
+    qos: Optional :class:`~langgoap.qos.ActionQos` retry / idempotency
+        policy applied by the executor.
+    require_human_approval: ``True`` to gate the tool behind a LangGraph
+        ``interrupt()`` approve/deny prompt, or a Pydantic ``BaseModel``
+        subclass to collect a typed form on resume.
+    human_input_key: World-state key that receives the approved form
+        (defaults to the action name).
+    can_rerun: ``False`` for actions that must not run twice within one
+        run (the planner will not re-plan through a spent instance).
+    read_only: ``True`` for actions that do not mutate the world; a
+        planning hint consumed by strategies and validators.
+    utility: Optional utility score (static or callable) consumed by
+        :class:`~langgoap.planner.utility.UtilityStrategy`.
+    metadata: Free-form, JSON-serialisable metadata attached to the
+        action.  Merged over ``{"description": tool.description,
+        "args": tool.args}`` (your keys win), so the natural-language
+        goal interpreter sees the tool's docstring and arguments.
+
+    Every remaining :class:`ActionSpec` field has the same meaning and
+    default as on :class:`ActionSpec` itself, so a tool wrapped here is
+    a first-class action.
+
+Returns:
+    A frozen :class:`ActionSpec` ready to feed into
+    :class:`~langgoap.graph.builder.GoapGraph`.
+
+Raises:
+    TypeError:  If ``tool`` is not a :class:`BaseTool` instance.
+    ValueError: If ``result_key`` matches a key already declared in
+        ``effects``.  This would silently overwrite the planning flag
+        with raw tool output at execution time.
+
+### langgoap.GoapSubgraph
+
+Defined in `langgoap.integrations.subgraph`.
+
+```python
+GoapSubgraph(actions: list[ActionSpec], goal: GoalSpec, *, strategy: PlanningStrategy | None = None, tracer: PlanningTracer | None = None, history: StoreExecutionHistory | None = None, sensors: list[Sensor | AsyncSensor] | None = None, guards: list[ActionGuard | AsyncActionGuard] | None = None, resolvers: list[ConditionResolver | AsyncConditionResolver] | None = None, record_expansions: bool = False, transition_model: TransitionModel | None = None, rng: random.Random | None = None, stuck_handlers: list[StuckHandler] | None = None, max_stuck_iterations: int = 3, termination_policies: list[TerminationPolicy] | None = None, executor: Literal['sequential', 'parallel'] = 'sequential', history_state: Literal['full', 'delta', 'planning'] = 'full')
+```
+
+A GOAP planner packaged as a reusable sub-graph.
+
+Args:
+    actions: Actions the planner may use.
+    goal: Goal specification.  Pre-resolved at construction time;
+        NL interpretation must happen before this class is built.
+    strategy, tracer, history, sensors, guards, resolvers,
+    record_expansions, transition_model, rng, stuck_handlers,
+    max_stuck_iterations, termination_policies, executor, history_state: Forwarded verbatim to
+        :class:`~langgoap.graph.builder.GoapGraph`; see its docstring.
+
+Example::
+
+    sub = GoapSubgraph(
+        actions=[a1, a2, a3],
+        goal=GoalSpec(conditions={"done": True}),
+    )
+    compiled = sub.compile()
+    result = compiled.invoke({"world_state": {}, "goal": goal})
+
+``result`` is the JSON-native state (``execution_history`` entries
+are dicts); :func:`langgoap.rehydrate_state` converts it back to
+typed objects.  When the sub-graph is compiled with a checkpointer,
+pass ``goal.to_dict()`` as the input goal.
+
+### langgoap.add_goap_subgraph
+
+Defined in `langgoap.integrations.subgraph`.
+
+```python
+add_goap_subgraph(parent_builder: StateGraph, *, name: str, actions: list[ActionSpec], goal: GoalSpec, input_key: str = 'world_state', output_key: str = 'plan_result', compile_kwargs: dict[str, Any] | None = None, strategy: PlanningStrategy | None = None, tracer: PlanningTracer | None = None, history: StoreExecutionHistory | None = None, sensors: list[Sensor | AsyncSensor] | None = None, guards: list[ActionGuard | AsyncActionGuard] | None = None, resolvers: list[ConditionResolver | AsyncConditionResolver] | None = None, record_expansions: bool = False, transition_model: TransitionModel | None = None, rng: random.Random | None = None, stuck_handlers: list[StuckHandler] | None = None, max_stuck_iterations: int = 3, termination_policies: list[TerminationPolicy] | None = None, executor: Literal['sequential', 'parallel'] = 'sequential', history_state: Literal['full', 'delta', 'planning'] = 'full') -> None
+```
+
+Attach a GOAP sub-graph as a node inside a parent ``StateGraph``.
+
+The sub-graph is compiled and registered as a node with sync and
+async variants.  Each variant:
+
+1. Reads ``state[input_key]`` from the parent state.
+2. Invokes the sub-graph (``invoke`` under ``parent.invoke``,
+   ``ainvoke`` under ``parent.ainvoke``) with a fresh JSON-native
+   input carrying that world state and the configured ``goal``, and
+   with the parent's ``RunnableConfig``, so the parent's
+   checkpointer, callbacks, tags and thread reach the child.  An
+   ``interrupt()`` raised inside the child (human approval) pauses
+   the parent run and resumes with ``Command(resume=...)`` on the
+   parent.
+3. Writes the final sub-graph state into ``state[output_key]`` as
+   the plain JSON dict LangGraph produced, so the parent schema stays
+   decoupled from the GOAP state and any parent checkpointer can
+   persist it.  Use :func:`langgoap.rehydrate_state` to get typed
+   objects back.
+
+The parent graph must declare ``input_key`` and ``output_key`` in
+its state schema (both are plain ``dict[str, Any]`` slots).
+
+Args:
+    parent_builder: The parent :class:`StateGraph` under
+        construction.
+    name: Node name to register in the parent graph.
+    actions: Actions for the sub-graph's planner.
+    goal: Goal specification for the sub-graph.
+    input_key: Parent-state key providing the initial world state.
+        Defaults to ``"world_state"``.
+    output_key: Parent-state key where the sub-graph's final
+        state will be stored.  Defaults to ``"plan_result"``.
+    compile_kwargs: Optional :meth:`GoapGraph.compile` options for the
+        child (``interrupt_before`` / ``interrupt_after``; a
+        checkpointer is normally inherited from the parent).
+    strategy, tracer, history, sensors, guards, resolvers,
+    record_expansions, transition_model, rng, stuck_handlers,
+    max_stuck_iterations, termination_policies, executor, history_state: Forwarded verbatim to
+        :class:`~langgoap.graph.builder.GoapGraph`; see its docstring.
+
+### langgoap.scaffold_deployment
+
+Defined in `langgoap.integrations.langgraph_deploy`.
+
+```python
+scaffold_deployment(out_dir: Path | str, *, graph_factory_module: str, graph_factory_attr: str, agent_name: str, agent_description: str, python_version: str = '3.12', extra_dependencies: tuple[str, ...] = (), force: bool = False) -> Path
+```
+
+Emit a deployable LangGraph directory for a LangGOAP agent.
+
+Args:
+    out_dir: Target directory.  Created if missing.
+    graph_factory_module: Importable module path the user holds
+        their :class:`GoapGraph` factory in (e.g. ``"my_agent.graph"``).
+    graph_factory_attr: Name of the no-argument callable inside
+        ``graph_factory_module`` that returns a configured
+        :class:`GoapGraph` (e.g. ``"build_graph"``).
+    agent_name: Short identifier — becomes the key under ``graphs``
+        in ``langgraph.json`` and the MCP tool name once deployed.
+    agent_description: Human-readable description, surfaced in the
+        generated README.  When LangGraph's MCP route enriches tool
+        descriptions in a future release, this is also the natural
+        place to source from.
+    python_version: Python version pinned in ``langgraph.json``.
+        Defaults to ``"3.12"`` — LangGraph requires ≥3.11.
+    extra_dependencies: Extra pip dependencies appended to the
+        default ``["langgoap"]``.  Use to add LangChain provider
+        packages (``"langchain-openai>=0.3"``), checkpointer
+        backends, etc.
+    force: When ``True``, overwrite existing files in ``out_dir``.
+
+Returns:
+    The output directory path.
+
+Raises:
+    FileExistsError: When ``out_dir`` already contains scaffolded
+        files and ``force`` is ``False``.
+
+## Interpreter
+
+### langgoap.GoalInterpreter
+
+Defined in `langgoap.interpreter`.
+
+```python
+GoalInterpreter(llm: BaseChatModel, actions: list[ActionSpec], system_prompt: str | None = None, structured_output_kwargs: dict[str, Any] | None = None, include_world_state: bool = True, max_world_state_chars: int = 2000)
+```
+
+Converts natural language requests into GoalSpec objects via LLM.
+
+Uses ``BaseChatModel.with_structured_output()`` to extract structured
+goals from free-text requests.  Provider-agnostic: any chat model
+that supports structured output works.
+
+Args:
+    llm: A LangChain chat model (e.g. ``ChatOpenAI``, ``ChatAnthropic``).
+    actions: Available GOAP actions (used to build the prompt catalog).
+    system_prompt: Custom system prompt template.  Must contain
+        ``{action_catalog}`` and ``{world_state}`` placeholders.
+        Defaults to :data:`DEFAULT_SYSTEM_PROMPT`.
+    structured_output_kwargs: Optional keyword arguments forwarded to
+        ``llm.with_structured_output()``.  Use this for provider-specific
+        options, e.g. ``{"method": "function_calling"}`` for OpenAI when
+        ``conditions`` must remain an open dict (OpenAI strict JSON-schema
+        mode requires ``additionalProperties: false`` on all objects, which
+        is incompatible with a free-form conditions mapping).  When
+        ``None`` (the default), auto-detects OpenAI-compatible models
+        and applies ``{"method": "function_calling"}`` automatically.
+    include_world_state: Whether the prompt shows the current world
+        state at all.  Only planning-relevant keys (those some action
+        reads or writes) are ever included.
+    max_world_state_chars: Cap on the rendered world state.
+
+### langgoap.InterpretedConstraint
+
+Defined in `langgoap.interpreter`.
+
+```python
+InterpretedConstraint(**data: Any)
+```
+
+A resource constraint extracted from natural language.
+
+``level`` distinguishes hard ("must not exceed $5") from soft
+("would be nice to stay under $5") constraints.  Defaults to
+``"hard"`` so pre-existing mocks that omit the field continue to
+produce hard constraints.
+
+### langgoap.InterpretedGoal
+
+Defined in `langgoap.interpreter`.
+
+```python
+InterpretedGoal(**data: Any)
+```
+
+Structured goal extracted from a natural language request.
+
+This is a transient LLM output — deliberately a mutable Pydantic model,
+not a frozen dataclass.  Converted to ``GoalSpec`` before use in planning.
+
+Note:
+    ``conditions`` defaults to an empty dict so that LLM structured output
+    always parses successfully even when a model omits the field (common
+    with smaller models in function-calling mode when constraints dominate
+    the request).  Emptiness is validated by :func:`to_goal_spec`, which
+    raises ``ValueError`` if no conditions were extracted.
+
+### langgoap.InterpretedObjective
+
+Defined in `langgoap.interpreter`.
+
+```python
+InterpretedObjective(**data: Any)
+```
+
+An optimization objective extracted from natural language.
+
+## Graph
+
+### langgoap.async_execute_action
+
+Defined in `langgoap.graph.nodes.executor`.
+
+```python
+async_execute_action(action: ActionSpec, world_state: dict[str, Any]) -> Any
+```
+
+Resolve and await the best async callable for *action*.
+
+Resolution priority:
+1. ``action.aexecute`` — explicit async callable (highest priority)
+2. ``action.execute`` if it is a coroutine function
+3. ``action.execute`` run in the default thread-pool executor (sync → async)
+4. No callable — returns ``None``; caller applies declared effects
+
+This is a public helper so that advanced callers (e.g. custom executors,
+test utilities) can reuse the resolution logic without duplicating it.
+
+### langgoap.GoapGraph
+
+Defined in `langgoap.graph.builder`.
+
+```python
+GoapGraph(actions: list[ActionSpec], *, strategy: PlanningStrategy | None = None, tracer: PlanningTracer | None = None, history: StoreExecutionHistory | None = None, sensors: Sequence[Sensor | AsyncSensor | Callable[[dict[str, Any]], dict[str, Any]]] | None = None, guards: list[ActionGuard | AsyncActionGuard] | None = None, resolvers: list[ConditionResolver | AsyncConditionResolver] | None = None, record_expansions: bool = False, transition_model: TransitionModel | None = None, rng: random.Random | None = None, stuck_handlers: list[StuckHandler] | None = None, max_stuck_iterations: int = 3, termination_policies: list[TerminationPolicy] | None = None, executor: Literal['sequential', 'parallel'] = 'sequential', history_state: Literal['full', 'delta', 'planning'] = 'full', goal: GoalSpec | MultiGoal | Mapping[str, Any] | None = None, effects: Literal['declared', 'merged', 'observed'] = 'declared', always_observe: Iterable[str] = (), max_actions: int | None = None, checkpointer: Checkpointer | None = None, on_stop: Callable[[str, GoapResult], Any] | None = None)
+```
+
+Builder that produces a compiled LangGraph for GOAP execution.
+
+Supports two usage styles:
+
+**Explicit compile + invoke** (for power users who need the compiled graph)::
+
+    graph = GoapGraph(actions=[action1, action2, ...])
+    compiled = graph.compile(checkpointer=saver)
+    result = compiled.invoke({
+        "goal": GoalSpec(conditions={"done": True}),
+        "world_state": {"a": True},
+    })
+
+**Convenience invoke** (single-shot, no persistence)::
+
+    graph = GoapGraph(actions=[action1, action2, ...])
+    result = graph.invoke(
+        goal=GoalSpec(conditions={"done": True}),
+        world_state={"a": True},
+    )
+
+**Custom planning strategy**::
+
+    from langgoap.planner.strategy import LazyDecompositionStrategy
+    graph = GoapGraph(
+        actions=[action1, action2, ...],
+        strategy=LazyDecompositionStrategy(lookahead=2),
+    )
+    result = graph.invoke(goal=goal, world_state={})
+
+The graph structure is::
+
+    START → planner → executor → observer ──→ END
+              ↑                     │
+              └─────────────────────┘
+
+Args:
+    actions: The action library available to the planner and executor.
+    strategy: Optional :class:`~langgoap.planner.strategy.PlanningStrategy`.
+        Defaults to the A\* strategy wired inside :class:`GoapPlanner`.
+    tracer: Optional :class:`~langgoap.tracing.PlanningTracer` for
+        planning/execution observability.
+    history: Optional :class:`~langgoap.history.StoreExecutionHistory`
+        for persisting execution traces.
+    sensors: Optional list of :class:`~langgoap.sensors.Sensor` /
+        :class:`~langgoap.sensors.AsyncSensor` run before every planning
+        round, the first included.  A plain function
+        ``(world_state) -> updates`` is accepted and named after itself.
+    guards: Optional list of :class:`~langgoap.guards.ActionGuard` /
+        :class:`~langgoap.guards.AsyncActionGuard` evaluated before each
+        action executes.
+    resolvers: Optional list of dynamic condition resolvers applied to
+        precondition evaluation.
+    record_expansions: Forwarded to :class:`GoapPlanner`; enables node
+        expansion trace recording for post-hoc analysis.
+    transition_model: Optional
+        :class:`~langgoap.planner.transitions.TransitionModel` threaded
+        into :class:`GoapExecutor`.  When provided, actions with no
+        ``execute`` callable (or those returning ``None``) have their
+        runtime effects drawn from ``transition_model.sample``.  Use
+        the same model you passed to :class:`MCTSStrategy` so plan-time
+        and runtime share one noise distribution.
+    rng: Optional ``random.Random`` forwarded to the executor for
+        reproducible sampling; retry back-off jitter never draws from it.
+    executor: ``"sequential"`` (default) runs one plan step per
+        executor node invocation with :class:`GoapExecutor`;
+        ``"parallel"`` wires :class:`ParallelGoapExecutor`, which runs
+        every independent action of the next wave in one invocation
+        (actions requiring human approval always run alone).  Under
+        both drivers every member of a wave sees the world state from
+        the start of the wave; actions declaring the same effect key
+        run in separate waves, and two members returning different
+        values for one key raise ``InvalidUpdateError``.  When members
+        fail, each is recorded and counted against its own
+        ``max_retries``; the first in plan order is the one reported.
+    history_state: What each ``ActionResult`` in ``execution_history``
+        keeps of the world state.  ``"full"`` (default) stores complete
+        before/after snapshots; ``"delta"`` stores only the keys an action
+        changed, with their prior values; ``"planning"`` stores only the
+        keys preconditions, effects and the goal read.  Use a compact mode
+        when the world state carries large non-planning data (documents,
+        LLM output), so checkpoints stop growing with every step
+        (issue #74).  Realised costs are recorded per action and do not
+        depend on the snapshots.
+    goal: Default goal for :meth:`start`, :meth:`invoke` and
+        :meth:`ainvoke`: a
+        :class:`~langgoap.goals.GoalSpec`, a
+        :class:`~langgoap.goals.MultiGoal`, or a plain mapping of
+        conditions.
+    effects: Who says what an action did.  ``"declared"`` (default)
+        believes a returned dict, which must then set every declared
+        effect key, else the declared effects.  ``"merged"`` applies the
+        declared effects and merges a returned dict on top, so an action
+        returns only what it adds or what differs (issue #97).
+        ``"observed"`` does the same, then asks the sensors and lets what
+        they report for the action's keys win, so actions need not
+        re-read and return their own facts.  Requires ``sensors``.
+    always_observe: State keys read from the sensors after every action
+        and watched by every wait, besides each action's effect keys and
+        :attr:`ActionSpec.observe <langgoap.actions.ActionSpec>`.
+    max_actions: Shorthand for
+        ``termination_policies=[MaxActionsPolicy(max_actions)]``.
+    checkpointer: Checkpointer for the thread API (:meth:`start`,
+        :meth:`notify`, :meth:`resume`, :meth:`waiting`).  Defaults to an
+        in-memory saver.  :meth:`compile` keeps taking its own.
+    on_stop: ``(thread_id, state) -> None`` called whenever a run made
+        through the thread API stops: at the goal, at a wait, at a
+        question for a person, or on failure.
+
+**Threads** (issue #96).  With a ``goal`` the graph object runs threads
+itself; runs are serialised, so a call made while another run is in
+progress (an action that publishes an event) is delivered after it::
+
+    graph = GoapGraph(actions, goal={"delivered": True}, sensors=[read_platform])
+    graph.start({"order_id": "o-1"}, thread_id="o-1")
+    graph.notify("o-1", event)          # wakes a wait; never answers a question
+    graph.resume(True, thread_id="o-1") # answers a question; never ends a wait
+    graph.waiting("o-1")                # the interrupt payload, or None
+
+``astart``, ``anotify``, ``aresume`` and ``awaiting`` are the async forms.
+The calls may come from several OS threads; runs are still serialised.
+
+### langgoap.GoapPlanner
+
+Defined in `langgoap.graph.nodes.planner`.
+
+```python
+GoapPlanner(actions: list[ActionSpec], *, strategy: PlanningStrategy | None = None, tracer: PlanningTracer | None = None, sensors: list[Sensor | AsyncSensor] | None = None, resolvers: list[ConditionResolver | AsyncConditionResolver] | None = None, record_expansions: bool = False, stuck_handlers: list[StuckHandler] | None = None, max_stuck_iterations: int = 3)
+```
+
+LangGraph node that invokes the planner.
+
+Reads world_state and goal from GoapState, runs the configured
+:class:`~langgoap.planner.strategy.PlanningStrategy` (default: pure
+A* when the goal has no constraints/objectives, or the two-phase
+A*→CSP pipeline otherwise), and writes the resulting plan back.
+
+Args:
+    actions: Available actions for planning.
+    strategy: Optional custom :class:`PlanningStrategy`.  When
+        ``None`` (default) the planner auto-selects between pure A*
+        and the two-phase pipeline based on the goal — identical to
+        the pre-strategy behavior.  Pass a concrete strategy (or a
+        user-defined one implementing the Protocol) to override
+        this routing.
+
+### langgoap.GoapExecutor
+
+Defined in `langgoap.graph.nodes.executor`.
+
+```python
+GoapExecutor(*, tracer: PlanningTracer | None = None, guards: list[ActionGuard | AsyncActionGuard] | None = None, transition_model: TransitionModel | None = None, rng: random.Random | None = None, actions: list[ActionSpec] | None = None, history_state: HistoryState = 'full', sensors: list[Sensor | AsyncSensor] | None = None, effects: str = 'declared', always_observe: Iterable[str] = ())
+```
+
+LangGraph node that executes the current action in the plan.
+
+Runs ``plan.actions[current_step]``, updates world_state with the
+action's effects, and appends to execution_history.
+
+Both sync (:meth:`__call__`) and async (:meth:`acall`) paths share the
+same pre-condition checks, result building, and failure handling via the
+module-level helpers :func:`_prepare_execution`, :func:`_apply_result`,
+:func:`_build_success`, and :func:`_build_failure`.
+
+Args:
+    tracer: Optional :class:`PlanningTracer` invoked around each
+        action execution.
+    guards: Optional list of :class:`~langgoap.guards.ActionGuard` or
+        :class:`~langgoap.guards.AsyncActionGuard` objects evaluated
+        *before* each action executes.  A ``WARN``-severity failure is
+        logged but execution continues.  A ``BLOCK``-severity failure
+        aborts the action and immediately blacklists it (equivalent to
+        ``max_retries + 1`` failures), triggering replanning via the
+        observer.
+    transition_model: Optional
+        :class:`~langgoap.planner.transitions.TransitionModel` that
+        drives runtime effects when an action's ``execute`` callable
+        returns ``None`` (or is absent).  Dict returns from ``execute``
+        remain authoritative.  Pair with a seeded ``rng`` for
+        reproducible stochastic rollouts.
+    rng: Optional ``random.Random`` forwarded to
+        ``transition_model.sample``.  When omitted, a single
+        ``random.Random()`` is created at construction time and
+        reused for every action — callers who want true
+        reproducibility should pass a seeded instance.  QoS back-off
+        jitter uses a separate, unseeded stream, so retries never
+        perturb the sampled effects.
+    history_state: What each ``ActionResult`` keeps of the world state:
+        ``"full"`` (default) both complete snapshots, ``"delta"`` only
+        the keys the action changed with their prior values, or
+        ``"planning"`` only planning-relevant keys.  Bounds checkpoint
+        growth with rich world states (issue #74); the realised cost is
+        recorded separately, so accounting is unaffected.
+    sensors: The graph's sensors, asked after an action when
+        ``effects="observed"`` and by every wait (issue #96).
+    effects: ``"declared"`` (default) believes a returned dict, else the
+        declared effects.  ``"merged"`` applies the declared effects and
+        merges a returned dict on top.  ``"observed"`` does the same, then
+        lets the sensors overrule them for the action's keys.
+    always_observe: State keys read from the sensors after every action,
+        besides each action's effect keys and ``ActionSpec.observe``.
+
+### langgoap.GoapObserver
+
+Defined in `langgoap.graph.nodes.observer`.
+
+```python
+GoapObserver(actions: list[ActionSpec] | None = None, *, tracer: PlanningTracer | None = None, history: StoreExecutionHistory | None = None, termination_policies: list[TerminationPolicy] | None = None)
+```
+
+LangGraph node that decides the next step via Command routing.
+
+After each action execution, the observer checks:
+1. Goal achieved → END
+2. Action failed → replan
+3. EVERY_ACTION replan strategy → replan
+4. State deviation from expected → replan
+5. More actions remain → continue executing
+6. Plan exhausted but goal not met → replan
+
+Args:
+    actions: The available action specs.  When provided, deviation
+        detection compares only planning-relevant keys (those
+        appearing in action preconditions/effects and goal
+        conditions) rather than the entire world state.  This
+        prevents non-planning data (document lists, LLM responses)
+        from triggering spurious replanning.  ``max_retries`` for
+        blacklisting is read from these specs first and from the specs
+        carried by the plan otherwise, so a manual graph built without
+        ``actions`` keeps its retry budgets.
+    tracer: Optional :class:`PlanningTracer` invoked on terminal
+        states (``on_goal_achieved`` / ``on_plan_failed``).
+        **Known limitation:** mid-run ``MultiGoal``
+        sub-goal completions do **not** emit tracer events — the
+        tracer stays silent until the whole ``MultiGoal``
+        terminates.  A future ``on_subgoal_achieved`` hook is out
+        of scope for now.
+    history: Optional :class:`StoreExecutionHistory` that records
+        one :class:`ExecutionRecord` per terminal state so downstream
+        analytics can query past runs by goal or by failing action.
+        For ``MultiGoal`` runs the record captures the sub-goal
+        that was active at termination.
+
+### langgoap.ParallelGoapExecutor
+
+Defined in `langgoap.graph.nodes.parallel_executor`.
+
+```python
+ParallelGoapExecutor(*, tracer: PlanningTracer | None = None, guards: list[ActionGuard | AsyncActionGuard] | None = None, transition_model: TransitionModel | None = None, rng: random.Random | None = None, actions: list[ActionSpec] | None = None, history_state: HistoryState = 'full', sensors: list[Sensor | AsyncSensor] | None = None, effects: str = 'declared', always_observe: Iterable[str] = ())
+```
+
+LangGraph node that executes independent plan actions in parallel.
+
+See :class:`~langgoap.graph.nodes.executor.GoapExecutor` for
+sequential semantics; this class differs only in detecting the
+maximal *parallel wave* starting at ``current_step`` and running
+its members concurrently in the async path.
+
+Args:
+    tracer: Optional :class:`~langgoap.tracing.PlanningTracer` invoked for
+        each action in the wave.
+    guards: Optional list of :class:`~langgoap.guards.ActionGuard` /
+        :class:`~langgoap.guards.AsyncActionGuard` evaluated before each
+        action.  A ``BLOCK`` failure aborts that action and the whole wave.
+    transition_model: Optional
+        :class:`~langgoap.planner.transitions.TransitionModel` consumed
+        when a wave action's ``execute`` callable returns ``None`` (or
+        is absent).  Mirrors :class:`GoapExecutor` so direct users of
+        this class get identical stochastic runtime semantics.
+    rng: Optional ``random.Random`` forwarded to
+        ``transition_model.sample``.  When omitted, a single
+        ``random.Random()`` is created at construction time and
+        reused across waves.  Back-off jitter uses a separate stream.
+    history_state: See :class:`GoapExecutor`; applied to every record of
+        a wave.
+    sensors: See :class:`GoapExecutor`.
+    effects: See :class:`GoapExecutor`.
+    always_observe: See :class:`GoapExecutor`.
+
+### langgoap.GoapState
+
+Defined in `langgoap.graph.state`.
+
+```python
+GoapState(*args, **kwargs)
+```
+
+The GOAP execution state as Python objects.
+
+This is what :meth:`GoapGraph.invoke <langgoap.graph.builder.GoapGraph.invoke>`
+and :func:`rehydrate_state` return and what the planner / executor /
+observer nodes, stuck handlers and termination policies work with.
+LangGraph itself stores the JSON-native form described by
+:class:`GoapStateChannels`; the two differ only in the ``goal``,
+``plan`` and ``execution_history`` keys.
+
+Keys
+----
+``world_state``
+    Current world state as a flat dictionary.
+``goal``
+    The goal to achieve: a :class:`~langgoap.goals.GoalSpec` or a
+    :class:`~langgoap.goals.MultiGoal` wrapping several sub-goals.
+``plan``
+    The current :class:`~langgoap.planner.types.Plan`, or ``None``
+    when the planner found none (set by the planner node).
+``current_step``
+    Index of the next action to execute.
+``execution_history``
+    Append-only log of :class:`ActionResult` records.
+``replan_count``
+    Total number of replans (all :class:`~langgoap.types.ReplanKind`
+    values combined, including ``scheduled`` and ``favourable_deviation``)
+    for the current (sub-)goal.  ``GoalPolicy.max_replans`` is enforced
+    against ``failure_replan_count``, not this total.  Reset to zero when
+    a :class:`~langgoap.goals.MultiGoal` advances between sequential
+    sub-goals.
+``failure_replan_count``
+    Number of failure-driven replans (``failure``, ``blacklist``,
+    ``denied``, ``unfavourable_deviation``, ``plan_exhausted``) for the
+    current (sub-)goal.  This is the counter enforced against
+    ``GoalPolicy.max_replans``.  Reset to zero on sequential
+    :class:`~langgoap.goals.MultiGoal` advance.
+``replan_reason``
+    Why the last replan (or replan-limit stop) was triggered. One of
+    ``"action_failed"``, ``"state_deviation"``,
+    ``"every_action_replan"``, ``"plan_exhausted"``,
+    ``"max_replans_exceeded (<cap>)"``,
+    ``"max_favourable_replans_exceeded (<cap>)"``, or
+    ``"subgoal_achieved"`` (only emitted when a
+    :class:`~langgoap.goals.MultiGoal` advances between sequential
+    sub-goals).
+``replan_kind``
+    Structured :class:`~langgoap.types.ReplanKind` value (string) for the
+    most recent replan, or ``None`` before any replan has occurred.
+``replan_counts_by_kind``
+    Per-kind replan counters mapping :class:`~langgoap.types.ReplanKind`
+    string values to counts for the current (sub-)goal.  Reset to ``{}``
+    on sequential :class:`~langgoap.goals.MultiGoal` advance.
+``status``
+    Current execution status.
+``blacklisted_actions``
+    Action names the planner must skip.
+``action_failure_counts``
+    Per-action cumulative failure counts.
+``current_subgoal_index``
+    When ``goal`` is a :class:`~langgoap.goals.MultiGoal` running in
+    ``sequential`` mode, the 0-based index of the sub-goal being
+    worked on.  Defaults to 0.
+``skipped_subgoals``
+    Indices of sequential :class:`~langgoap.goals.MultiGoal` sub-goals
+    the planner skipped because they could not be planned
+    (``MultiGoal(on_infeasible="skip")``).  Absent or empty otherwise;
+    when non-empty the run finishes with ``status="partial"``.
+``prepared_wait``
+    The name of the wait (:meth:`ActionSpec.wait
+    <langgoap.actions.ActionSpec.wait>`) at ``current_step`` that has run
+    its ``execute`` and paused at least once, so the executor does not
+    prepare it again when a resume that changed nothing sends it back to
+    the same step; ``None`` otherwise.  Cleared when the wait ends and
+    by every new plan.
+``no_plan_explanation``
+    Serialised :class:`~langgoap.planner.explain.NoPlanExplanation`
+    (via ``.to_dict()``) produced when A* returns ``None``.  ``None``
+    when a plan was found.  Use
+    :meth:`~langgoap.planner.explain.NoPlanExplanation.from_dict` to
+    reconstruct the object.
+``reflection_context``
+    Ordered list of verbal reflection summaries produced by
+    :class:`~langgoap.reflexion.ReflexionTracer` after action failures.
+    Each entry is a human-readable string of the form
+    ``"[action_name] reflection → suggestion"``.  Set by the planner
+    node on each planning round so downstream LLM-evaluated conditions
+    can read them without coupling directly to the tracer.
+``wall_clock_started_at``
+    Epoch timestamp (``time.time()``) set by the planner on its first
+    invocation; consulted by wall-clock termination policies.  Epoch
+    seconds stay meaningful after a checkpoint resume in another
+    process.
+
+### langgoap.GoapResult
+
+Defined in `langgoap.graph.state`.
+
+```python
+GoapResult(*args, **kwargs)
+```
+
+The state a run stopped in, with the questions people ask of it (issue #101).
+
+It **is** the :class:`GoapState` dict, so ``result["status"]``,
+``result.get(...)``, iteration and equality work as before; the
+properties save taking it apart by hand.  Returned by
+:meth:`GoapGraph.invoke <langgoap.graph.builder.GoapGraph.invoke>`,
+``ainvoke``, ``rehydrate`` and the thread API, and usable on the raw
+JSON-native state of a compiled graph: ``GoapResult(compiled.invoke(...))``.
+
+### langgoap.GoapStateChannels
+
+Defined in `langgoap.graph.state`.
+
+```python
+GoapStateChannels(*args, **kwargs)
+```
+
+LangGraph channel schema for the GOAP loop: the JSON-native state.
+
+``GoapGraph.compile`` builds its ``StateGraph`` from this schema, so
+every value LangGraph checkpoints is a dict, list, string, number,
+boolean or ``None`` and any checkpointer / serializer works.  It has
+the same keys as :class:`GoapState`; the three that differ are:
+
+``goal``
+    :meth:`GoalSpec.to_dict <langgoap.goals.GoalSpec.to_dict>` /
+    :meth:`MultiGoal.to_dict <langgoap.goals.MultiGoal.to_dict>`
+    form.  The reducer also accepts the typed objects and stores
+    their dict form, so ``compiled.invoke({"goal": GoalSpec(...)})``
+    works when no checkpointer is attached.
+``plan``
+    :meth:`Plan.to_dict <langgoap.planner.types.Plan.to_dict>` form,
+    or ``None``.
+``execution_history``
+    :meth:`ActionResult.to_dict` form.  The reducer also accepts
+    :class:`ActionResult` objects.
+
+Use :func:`rehydrate_state` (or ``GoapGraph.rehydrate``) to turn a
+value of this shape into a :class:`GoapState`.
+
+### langgoap.ActionResult
+
+Defined in `langgoap.graph.state`.
+
+```python
+ActionResult(action_name: str, success: bool, state_before: dict[str, Any] = <factory>, state_after: dict[str, Any] = <factory>, error: str | None = None, cost: float | None = None)
+```
+
+Result of executing a single GOAP action.
+
+Attributes:
+    action_name: Name of the action that was executed.
+    success: Whether the action completed successfully.
+    state_before: World state before execution.
+    state_after: World state after execution.
+    error: Error message if the action failed.
+    cost: The action's cost evaluated on the full pre-state at execution
+        time (``None`` for failures and for records written before
+        0.2.0).  Recorded by the executor so realised-cost accounting
+        does not depend on the stored snapshots, which
+        ``GoapGraph(history_state="delta")`` compacts (issue #74).
+
+### langgoap.rehydrate_state
+
+Defined in `langgoap.graph.state`.
+
+```python
+rehydrate_state(state: Mapping[str, Any], actions: ActionsLike = None) -> GoapState
+```
+
+Return a copy of *state* with typed ``goal``, ``plan`` and history.
+
+Bookkeeping keys that are absent are filled from
+:data:`STATE_DEFAULTS`; ``goal``, ``world_state``, ``plan`` and
+``status`` stay absent when absent.  Keys already holding typed objects
+pass through.  *actions* is the live action list (or ``name -> spec``
+mapping) used to rebind plan actions.
+
+### langgoap.successful_action_names
+
+Defined in `langgoap.graph.state`.
+
+```python
+successful_action_names(result: Mapping[str, Any]) -> list[str]
+```
+
+Return names of successfully executed actions from a GOAP result.
+
+Accepts both the typed state returned by ``GoapGraph.invoke`` and the
+raw JSON state of a compiled graph.  Replaces the common pattern::
+
+    [h.action_name for h in result["execution_history"] if h.success]
+
+Args:
+    result: A :class:`GoapState` (or compatible dict) containing an
+        ``execution_history`` key.
+
+Returns:
+    List of action names that completed successfully, in execution order.
+
+## Planning
+
+### langgoap.PlanQualityMetric
+
+Defined in `langgoap.planner.metrics`.
+
+```python
+PlanQualityMetric(*args, **kwargs)
+```
+
+Quality metric evaluated against a :class:`Plan`'s trajectory.
+
+Concrete metrics are minimisation-oriented: lower is better.  The
+contribution to :class:`~langgoap.score.HardSoftScore.soft` is
+``-weight * evaluate(plan)``.
+
+### langgoap.MinimizeFinalStateExpression
+
+Defined in `langgoap.planner.metrics`.
+
+```python
+MinimizeFinalStateExpression(name: str, expression: _StateExpression, weight: float = 1.0)
+```
+
+Minimise ``expression`` evaluated on the final expected state.
+
+Mirrors unified-planning's ``MinimizeExpressionOnFinalState``.
+
+### langgoap.MinimizeTrajectorySum
+
+Defined in `langgoap.planner.metrics`.
+
+```python
+MinimizeTrajectorySum(name: str, expression: _StateExpression, weight: float = 1.0)
+```
+
+Minimise the sum of ``expression`` over every expected state.
+
+The canonical shape for *integral* trajectory metrics — e.g. the
+Pac-Man ghost-proximity integral
+``sum(1 / distance_to_nearest_ghost(state) for state in plan)``
+which penalises any plan step that passes close to a ghost.
+
+### langgoap.MinimizeTrajectoryMax
+
+Defined in `langgoap.planner.metrics`.
+
+```python
+MinimizeTrajectoryMax(name: str, expression: _StateExpression, weight: float = 1.0)
+```
+
+Minimise the worst-case (maximum) value of ``expression``.
+
+Useful for *peak-threat* semantics: a plan whose integral
+proximity is low but which briefly spikes close to a ghost may
+be acceptable under :class:`MinimizeTrajectorySum` and
+unacceptable under :class:`MinimizeTrajectoryMax`.
+
+### langgoap.plan
+
+Defined in `langgoap.planner.astar`.
+
+```python
+plan(start: PlanningState | dict[str, Any], goal: GoalSpec, actions: list[ActionSpec], blacklisted_actions: list[str] | None = None, *, time_budget_ms: float | None = None, tracer: Any = None, record_expansions: bool = False, blacklist_fallback: bool | None = None) -> Plan | None
+```
+
+Find an optimal action sequence from start to goal using A*.
+
+Args:
+    start: Current world state.  Accepts a plain ``dict`` for
+        convenience; it will be coerced to ``PlanningState`` internally.
+    goal: Goal specification with target conditions.
+    actions: Available actions to choose from.
+    blacklisted_actions: Action names to exclude from planning.
+    blacklist_fallback: When the blacklist makes the goal unreachable,
+        ``True`` retries with the full action set (re-admitting the
+        blacklisted actions) instead of returning ``None``.  ``None``
+        (default) reads ``goal.policy.blacklist_fallback``, which is
+        ``False`` unless the caller opted in: a permanently failing,
+        human-denied, or guard-blocked action must not be re-run just
+        because it is the only path (issue #15).
+    time_budget_ms: Optional wall-clock budget in milliseconds.
+        When set, the search is *anytime*: weighted A* runs with the
+        tightening schedule :data:`ANYTIME_WEIGHTS`, so a complete
+        (bounded-suboptimal) plan is available early and is improved
+        while the budget lasts; the final iteration is optimal A*.
+        On expiry the best complete plan found so far is returned, or
+        ``None`` when not even the loosest iteration finished.
+        ``None`` (the default) means no limit — plain optimal A*.
+    tracer: Optional :class:`~langgoap.tracing.PlanningTracer` that
+        receives per-expansion, dead-end, and completion events when
+        ``record_expansions`` is also ``True``.
+    record_expansions: Opt-in gate for the search-tree firehose.
+        Off by default so production planning stays zero-overhead.
+
+Returns:
+    A Plan if a path exists, None if the goal is unreachable.
+
+### langgoap.pipeline_plan
+
+Defined in `langgoap.planner.pipeline`.
+
+```python
+pipeline_plan(start: PlanningState | dict[str, Any], goal: GoalSpec, actions: list[ActionSpec], blacklisted_actions: list[str] | None = None, *, max_alternatives: int = 8, tracer: Any = None, record_expansions: bool = False, blacklist_fallback: bool | None = None) -> Plan | None
+```
+
+Two-phase planning: A* finds sequences, CSP validates/optimizes.
+
+Args:
+    start: Current world state.  Accepts a plain ``dict`` for
+        convenience; it will be coerced to ``PlanningState`` internally.
+    goal: Goal specification with target conditions, constraints, objectives.
+    actions: Available actions.
+    blacklisted_actions: Action names to exclude.
+    max_alternatives: Maximum number of alternative plans to compare
+        against the primary plan, when it fails CSP validation or when
+        the goal states preferences.  Alternatives are enumerated
+        breadth-first over excluded actions (one swap away, then two,
+        ...), so this bounds how far the search widens; the default of 8
+        reaches two swaps on a four-step plan.
+    tracer: Optional :class:`~langgoap.tracing.PlanningTracer` whose
+        ``on_search_expand`` / ``on_search_dead_end`` hooks receive
+        primary-search expansions and pipeline-level dead-end events
+        (e.g. ``csp_infeasible``).  The pipeline owns a single
+        ``on_search_complete`` emission for the logical plan call —
+        alternative-enumeration A* runs do **not** re-emit completions.
+    record_expansions: Opt-in gate for the per-expansion firehose.
+        Must be ``True`` *and* a tracer supplied for any hook to fire.
+    blacklist_fallback: Forwarded to :func:`langgoap.planner.astar.plan`
+        for the primary search; ``None`` reads the goal policy.
+
+Returns:
+    A ``Plan`` with ``metadata.csp`` attached.  A* ignores resources, so
+    this pipeline guarantees selection only over the ``plans_evaluated``
+    candidates it actually inspects (the primary plan plus up to
+    ``max_alternatives`` breadth-first alternatives).  When no inspected
+    candidate fits the hard constraints, the *primary* plan is returned
+    with ``CSPStatus.NO_FEASIBLE_CANDIDATE`` (and
+    ``candidates_truncated=True``) if enumeration stopped at
+    ``max_alternatives``, or ``CSPStatus.INFEASIBLE`` if the enumeration
+    frontier was exhausted.  Returns ``None`` only when A* cannot find
+    any plan at all.
+
+### langgoap.Plan
+
+Defined in `langgoap.planner.types`.
+
+```python
+Plan(actions: tuple[ActionSpec, ...], expected_states: Sequence[PlanningState] = (), total_cost: float = 0.0, metadata: PlanMetadata = <factory>, score: Score = <factory>)
+```
+
+A sequence of actions that achieves a goal from a given start state.
+
+Attributes:
+    actions: Ordered list of ActionSpecs to execute.
+    expected_states: The world state expected after each action.
+    total_cost: Sum of action costs along the plan.
+    metadata: Planning algorithm statistics.
+    score: :class:`~langgoap.score.Score` for the plan.  A*-only plans
+        carry a :class:`~langgoap.score.SimpleScore` equal to
+        ``total_cost``; after CSP evaluation, the pipeline replaces
+        this with a :class:`~langgoap.score.HardSoftScore` whose
+        ``hard`` level is 0.0 for feasible plans and whose ``soft``
+        level aggregates weighted objectives and soft penalties.
+
+### langgoap.PlanMetadata
+
+Defined in `langgoap.planner.types`.
+
+```python
+PlanMetadata(nodes_explored: int = 0, applicable_count: int = 0, planning_time_ms: float = 0.0, actions_pruned: int = 0, csp: CSPMetadata | None = None)
+```
+
+Metadata about how a plan was generated.
+
+Attributes:
+    nodes_explored: Number of A* / MCTS / pipeline nodes expanded
+        during search.  Search-style strategies populate this; the
+        greedy :class:`~langgoap.planner.utility.UtilityStrategy`
+        leaves it at ``0`` and reports its per-tick branching
+        factor in :attr:`applicable_count` instead.
+    applicable_count: Number of actions whose preconditions were
+        satisfied during this planning round.  Populated by the
+        utility planner; ``0`` for the search planners.
+    planning_time_ms: Wall-clock time spent planning in milliseconds.
+    actions_pruned: Number of actions removed by optimization passes.
+    csp: Results from CSP constraint validation/optimization, or ``None``
+        when no constraints or objectives were specified.
+
+### langgoap.PlanningState
+
+Defined in `langgoap.state`.
+
+```python
+PlanningState(conditions: frozenset[tuple[str, Any]], context: Mapping[str, Any] = <factory>)
+```
+
+Immutable, hashable representation of a GOAP world state.
+
+Internally stores state as a frozenset of (key, value) tuples to ensure
+immutability and hashability. This enables use as dictionary keys and
+in sets — critical for A* closed-set tracking.
+
+The public attribute :attr:`conditions` exposes the underlying frozenset
+so callers can inspect it directly without an allocation.
+
+In practice, a GOAP world state dict may contain both **planning flags**
+(hashable booleans/scalars used by the A* planner) and **execution
+context** (rich data like document lists or LLM responses).  Use the
+``keys`` parameter of :meth:`from_dict` to extract only the
+planning-relevant subset.
+
+### langgoap.infer_start_state
+
+Defined in `langgoap.state`.
+
+```python
+infer_start_state(actions: list[ActionSpec]) -> dict[str, bool]
+```
+
+Build a clean-slate world state from action preconditions and effects.
+
+Collects every condition key referenced in preconditions and boolean
+effects, then sets each to ``False``.  Non-boolean effect values are
+skipped.
+
+This eliminates the hand-written start-state factories common in
+notebooks and tutorial modules::
+
+    start = infer_start_state(actions)
+    # → {"has_data": False, "report_complete": False, ...}
+
+Args:
+    actions: List of actions whose preconditions/effects define the
+        planning state space.
+
+Returns:
+    A dict mapping every discovered boolean condition key to ``False``.
+
+## Planning strategies
+
+### langgoap.PlanningStrategy
+
+Defined in `langgoap.planner.strategy`.
+
+```python
+PlanningStrategy(*args, **kwargs)
+```
+
+A pluggable planning strategy.
+
+Implementations must produce a complete :class:`Plan` — returning
+``None`` when no plan exists.  Strategies are stateless with respect
+to planning runs; construction-time configuration (heuristics,
+solver knobs, etc.) lives on ``__init__``.
+
+### langgoap.AStarStrategy
+
+Defined in `langgoap.planner.strategy`.
+
+```python
+AStarStrategy(*, time_budget_ms: float | None = None, tracer: Any = None, record_expansions: bool = False)
+```
+
+Pure A* construction heuristic.
+
+Delegates to :func:`langgoap.planner.astar.plan`.  Use this when a
+goal has neither constraints nor objectives and CSP overhead is
+unwanted.
+
+Args:
+    time_budget_ms: Optional wall-clock budget in milliseconds.  When
+        set, A* returns the best complete plan found within the budget
+        (anytime behaviour).  ``None`` means run until exhaustion.
+    tracer: Optional :class:`~langgoap.tracing.PlanningTracer` that
+        receives the search hooks.  When omitted, ``GoapPlanner`` hands
+        the strategy its own tracer, so passing ``strategy=AStarStrategy()``
+        explicitly keeps the same tracing as the default (#63).
+    record_expansions: Emit ``on_search_expand`` per expanded node.
+
+### langgoap.AnytimePlanningStrategy
+
+Defined in `langgoap.planner.strategy`.
+
+```python
+AnytimePlanningStrategy(time_budget_ms: float, *, inner: PlanningStrategy | None = None)
+```
+
+Return the best plan found within a wall-clock time budget.
+
+With the default inner strategy (A*) the deadline is enforced natively:
+:func:`langgoap.planner.astar.plan` runs weighted A* with a tightening
+weight schedule, so a complete plan exists early and is improved while
+the budget lasts, and the best complete plan found so far is returned
+on expiry (see :data:`langgoap.planner.astar.ANYTIME_WEIGHTS`).
+
+Any other ``inner`` strategy is a black box: it runs in a worker thread
+and, when it exceeds the budget, this strategy returns ``None``
+immediately with a :class:`RuntimeWarning`.  Python cannot interrupt a
+running thread, so the inner strategy keeps running in the background
+until it finishes on its own; prefer strategies that accept a budget
+themselves (``AStarStrategy(time_budget_ms=...)``, ``MCTSStrategy``
+iteration limits) when the planning problem is large.
+
+Args:
+    time_budget_ms: Wall-clock budget in milliseconds.
+    inner: Strategy to wrap.  ``None`` (default) or an
+        :class:`AStarStrategy` uses the native anytime A* path.
+
+### langgoap.CSPRefinementStrategy
+
+Defined in `langgoap.planner.strategy`.
+
+```python
+CSPRefinementStrategy(candidate: Plan)
+```
+
+Deprecated: call :func:`refine_with_csp` instead.
+
+This class never fit the :class:`PlanningStrategy` contract: its
+``plan()`` ignored ``start`` and ``actions`` and refined the plan
+given at construction time (#63).  It remains as a thin wrapper until
+0.3.0 and warns on construction.
+
+### langgoap.refine_with_csp
+
+Defined in `langgoap.planner.strategy`.
+
+```python
+refine_with_csp(plan: Plan, goal: GoalSpec) -> Plan
+```
+
+Validate ``plan`` against ``goal``'s constraints and attach CSP scoring.
+
+Runs :func:`langgoap.planner.csp.validate_plan` over an existing plan
+and returns the plan re-scored with a
+:class:`~langgoap.score.HardSoftScore` and ``metadata.csp`` filled in.
+It does **not** search: pair it with A* (or use
+:class:`TwoPhasePipelineStrategy`, which does both) when you need a
+plan constructed as well as checked.
+
+### langgoap.LazyDecompositionStrategy
+
+Defined in `langgoap.planner.strategy`.
+
+```python
+LazyDecompositionStrategy(*, lookahead: int = 1, inner: PlanningStrategy | None = None)
+```
+
+ADaPT-style incremental planning.
+
+Plans only the first ``lookahead`` actions at each planning round.
+After execution, the observer triggers replanning from the updated
+world state.  The overall behaviour emerges from the GOAP loop's
+existing replan machinery.
+
+Works with any inner strategy (A*, TwoPhase, custom).  When the full
+plan has fewer actions than ``lookahead``, the full plan is returned
+unchanged.
+
+Args:
+    lookahead: Maximum number of actions to keep per planning round.
+        ``1`` gives pure ADaPT behaviour (plan one, execute one,
+        replan); higher values trade more speculative planning for
+        fewer replan cycles.
+    inner: Inner planning strategy.  Defaults to
+        :class:`AStarStrategy` when ``None``.
+
+### langgoap.MCTSStrategy
+
+Defined in `langgoap.planner.mcts`.
+
+```python
+MCTSStrategy(exploration: MCTSExploration = <factory>, reuse: MCTSReuseConfig = <factory>, tracing: MCTSTracingConfig = <factory>, rollout_policy: RolloutPolicy | None = None, transition_model: TransitionModel = <factory>, scalar_heuristic: ScalarHeuristic | None = None)
+```
+
+Monte Carlo Tree Search planning strategy.
+
+Implements the classical four-phase MCTS loop (selection,
+expansion, simulation, backpropagation) over GOAP action edges.
+Adapted from LATS's ``select_node`` / ``expand_node`` /
+``rollout`` / ``backpropagate`` quartet.
+
+Configuration is grouped into three small dataclasses so callers
+only construct what they need to override:
+
+* :class:`MCTSExploration` — search budget and UCB1 knobs.
+* :class:`MCTSReuseConfig` — tree-reuse, variable-depth, anytime.
+* :class:`MCTSTracingConfig` — observability.
+
+Standalone fields are pluggable strategy components (rollout
+policy, transition model, scalar heuristic) rather than flags.
+
+### langgoap.MCTSExploration
+
+Defined in `langgoap.planner.mcts`.
+
+```python
+MCTSExploration(iterations: int = 200, wall_clock_ms: float = 200.0, c: float = 1.4142135623730951, rollout_depth: int = 4, seed: int = 0)
+```
+
+Search budget and exploration knobs for :class:`MCTSStrategy`.
+
+Budgets:
+    iterations: Hard cap on tree iterations per ``plan()`` call.
+    wall_clock_ms: Hard cap on wall-clock per call.  Zero
+        disables the check.  Whichever budget trips first ends
+        the search; at least one must be > 0.
+
+Knobs:
+    c: UCB1 exploration constant.  LATS default √2.
+    rollout_depth: Max simulation horizon per rollout.
+    seed: Base seed for the RNG driving random tie-breaks and
+        the default :class:`RandomRollout` fallback.
+
+### langgoap.MCTSReuseConfig
+
+Defined in `langgoap.planner.mcts`.
+
+```python
+MCTSReuseConfig(reuse_tree: bool = False, tree_reuse_decay: float = 0.6, anytime_fallback: bool = False, path_length_budget: int | None = None, force_deterministic_tree: bool = False)
+```
+
+Tree-reuse and variable-depth selection config.
+
+Attributes:
+    reuse_tree: Soemers–Winands CIG 2016 §IV-B tree reuse.  When
+        ``True``, the subtree rooted at the action played last
+        tick is retained across consecutive :meth:`MCTSStrategy.plan`
+        calls via :meth:`MCTSStrategy.advance`; stored visit
+        counts are multiplied by ``tree_reuse_decay`` before the
+        next search.
+    tree_reuse_decay: Decay factor in ``[0, 1]`` applied to
+        carry-over visits.  Ignored when ``reuse_tree`` is False.
+    anytime_fallback: Kocsis–Szepesvári "robust" anytime
+        fallback: when ``True`` and no goal-terminal leaf was
+        discovered, return a partial plan whose first action is
+        the most-visited root child.
+    path_length_budget: Pepels BSc §4.1 variable-depth selection
+        budget.  When set, selection stops once the cumulative
+        action cost along the root→leaf path reaches this value.
+    force_deterministic_tree: Kocsis–Szepesvári 2006
+        Determinized UCT.  When ``True``, the tree expands through
+        the deterministic path even when a stochastic
+        :class:`TransitionModel` is supplied.
+
+### langgoap.MCTSTracingConfig
+
+Defined in `langgoap.planner.mcts`.
+
+```python
+MCTSTracingConfig(tracer: Any = None, record_expansions: bool = False)
+```
+
+Observability config for :class:`MCTSStrategy`.
+
+``record_expansions`` is a no-op when ``tracer`` is ``None``;
+both must be set for ``on_search_expand`` events to fire.
+
+### langgoap.RepairStrategy
+
+Defined in `langgoap.planner.repair`.
+
+```python
+RepairStrategy(inner: PlanningStrategy | None = None)
+```
+
+Plan-repair wrapper around any inner :class:`PlanningStrategy`.
+
+On the first planning call (``prior_plan=None``), delegates to the
+inner strategy unchanged.  When a ``prior_plan`` is supplied (i.e.
+the planner is replanning after state drift), attempts
+:func:`repair_plan` first.  Blacklisted actions and single-use actions
+that already ran are never kept in the reused prefix.  Falls back to a
+full inner-strategy replan only when repair fails to produce a valid
+plan, or when no prefix was reusable and the inner strategy is not
+plain A* (so CSP refinement still applies).
+
+Args:
+    inner: The base strategy to delegate to.  Defaults to
+        :class:`~langgoap.planner.strategy.AStarStrategy` when ``None``.
+
+### langgoap.RepairResult
+
+Defined in `langgoap.planner.repair`.
+
+```python
+RepairResult(repaired_plan: Plan | None, repair_applied: bool, valid_prefix_length: int, suffix_replanned: bool, suffix_length: int)
+```
+
+Outcome of a plan-repair attempt.
+
+Attributes:
+    repaired_plan: The repaired plan, or ``None`` if repair failed
+        (both prefix reuse and suffix replanning were unsuccessful).
+    repair_applied: ``True`` if a valid prefix was found and reused.
+    valid_prefix_length: Number of actions in the reused prefix.
+    suffix_replanned: ``True`` if A* was invoked to plan the suffix.
+    suffix_length: Number of actions in the newly planned suffix.
+
+### langgoap.repair_plan
+
+Defined in `langgoap.planner.repair`.
+
+```python
+repair_plan(plan: Plan, current_state: PlanningState, goal: GoalSpec, actions: list[ActionSpec], *, current_step: int = 0, blacklisted_actions: list[str] | None = None) -> RepairResult
+```
+
+Repair a partially-executed plan by reusing its valid prefix.
+
+Args:
+    plan: The original plan.
+    current_state: Current world state (may have drifted from expected).
+    goal: The goal to achieve.
+    actions: Available actions for replanning.
+    current_step: First step to consider (steps before this were already
+        executed and must not be reconsidered).
+    blacklisted_actions: Action names to exclude from suffix replanning.
+
+Returns:
+    A :class:`RepairResult` describing the outcome.  ``repaired_plan``
+    is ``None`` only when no suffix plan could be found and the goal
+    remains unsatisfied.
+
+### langgoap.TwoPhasePipelineStrategy
+
+Defined in `langgoap.planner.strategy`.
+
+```python
+TwoPhasePipelineStrategy(*, max_alternatives: int = 8, tracer: Any = None, record_expansions: bool = False)
+```
+
+A* construction + CSP refinement, composed as a single strategy.
+
+This is the default strategy: it is equivalent to calling
+:func:`langgoap.planner.pipeline.plan` directly.  The wrapper class
+exists so ``GoapPlanner(strategy=...)`` can accept it via the same
+Protocol-typed kwarg used for custom strategies.
+
+### langgoap.AgentModel
+
+Defined in `langgoap.planner.agents`.
+
+```python
+AgentModel(*args, **kwargs)
+```
+
+Predicts an external agent's next action given a world state.
+
+Generic over the action type ``A``.  Conventional values include
+direction strings (``"North"``, ``"South"``, ...),
+:class:`~langgoap.ActionSpec` references, or any domain-specific
+hashable action token.
+
+### langgoap.UniformRandomAgentModel
+
+Defined in `langgoap.planner.agents`.
+
+```python
+UniformRandomAgentModel(*, enumerate_actions: Callable[[Mapping[str, Any]], Sequence[A]], default: A)
+```
+
+Baseline :class:`AgentModel` that draws uniformly from a legal set.
+
+``enumerate_actions`` returns the legal actions available to the
+modelled agent in ``state``.  ``sample`` picks one uniformly via
+the supplied RNG; :meth:`expected` returns ``default`` because
+the mode of a uniform distribution is ill-defined — callers who
+want a particular point estimate should plug a smarter
+:class:`AgentModel` implementation.
+
+The ``default`` action is also returned when
+``enumerate_actions`` yields an empty sequence (no legal moves).
+
+### langgoap.ScalarHeuristic
+
+Defined in `langgoap.planner.mcts`.
+
+```python
+ScalarHeuristic(*args, **kwargs)
+```
+
+Continuous state-value function consumed by MCTS rollouts.
+
+Maps ``(state, goal)`` onto ``[-1.0, +1.0]`` where higher values
+indicate states closer to satisfaction.  ``+1.0`` is reserved for
+fully satisfied states (set automatically by :func:`_shape_reward`
+when ``state.satisfies(goal.conditions)``), so implementations
+should return strictly less than ``+1.0`` for non-terminal states.
+
+Used instead of the default goal-condition-count reward when
+supplied to :class:`MCTSStrategy` or a rollout policy; gives UCB1
+a continuous gradient on GOAP problems whose binary condition
+reward would otherwise collapse to a single value.  Not required
+to be admissible (that's an A* property); better-is-higher is
+the only contract.
+
+### langgoap.RolloutPolicy
+
+Defined in `langgoap.planner.mcts`.
+
+```python
+RolloutPolicy(*args, **kwargs)
+```
+
+Pluggable rollout policy Protocol.
+
+Implementations simulate forward from ``state`` for at most
+``max_depth`` steps, returning a scalar reward in the
+``[-1.0, +1.0]`` range defined by :func:`_shape_reward`.
+
+### langgoap.RandomRollout
+
+Defined in `langgoap.planner.mcts`.
+
+```python
+RandomRollout(max_depth: int = 4, rng: random.Random = <factory>, scalar_heuristic: ScalarHeuristic | None = None)
+```
+
+Baseline control condition — uniformly random applicable action.
+
+``rng`` is injected for deterministic reproducibility per the
+pre-registered experiment's rollout-seed protocol.
+
+### langgoap.HeuristicRollout
+
+Defined in `langgoap.planner.mcts`.
+
+```python
+HeuristicRollout(max_depth: int = 4, scalar_heuristic: ScalarHeuristic | None = None)
+```
+
+Greedy rollout: pick the applicable action minimising ``h``.
+
+Reuses the A* admissible heuristic (count of unsatisfied goal
+conditions).  Ties are broken by action-precondition specificity,
+mirroring A*'s expansion order.  A ``scalar_heuristic`` may be
+supplied to replace the default binary reward shape at rollout
+leaves with a continuous value; action selection during rollout
+continues to use the integer admissible heuristic so the greedy
+choice rule is decoupled from the leaf value function.
+
+### langgoap.StochasticRollout
+
+Defined in `langgoap.planner.mcts`.
+
+```python
+StochasticRollout(max_depth: int, model: TransitionModel, rng: random.Random = <factory>, scalar_heuristic: ScalarHeuristic | None = None)
+```
+
+Rollout policy that advances via a :class:`TransitionModel`.
+
+Distinct from :class:`RandomRollout` / :class:`HeuristicRollout` in
+one dimension: state transitions are sampled through
+``model.sample(state, action, rng)`` rather than applied directly
+from ``action.get_effects``.  This is the hook that lets MCTS
+observe transition noise (slip, learned-model drift, risk-averse
+pessimism) during simulation.
+
+Action selection remains greedy on the heuristic of the *expected*
+(not sampled) successor so the policy's bias is orthogonal to
+the noise source.
+
+## Utility (greedy) planner
+
+### langgoap.NIRVANA_NAME
+
+Constant of type `str`.
+
+### langgoap.NirvanaGoal
+
+Defined in `langgoap.planner.utility`.
+
+```python
+NirvanaGoal(**kwargs: Any)
+```
+
+Marker goal that is never satisfied.
+
+Useful with :class:`UtilityStrategy` for always-on agents that
+react to state changes opportunistically rather than aiming at a
+fixed completion criterion.  The observer's
+:func:`~langgoap.graph.nodes._is_goal_satisfied` check returns
+``False`` for any :class:`NirvanaGoal` instance, so the run only
+ends when the utility planner runs out of applicable actions
+(semantically: STUCK without error).
+
+Subclasses :class:`GoalSpec` so the existing planner / observer
+type signatures continue to accept it; the only behavioural
+difference is the never-satisfied semantics enforced by
+``_is_goal_satisfied`` and :func:`is_nirvana`.
+
+### langgoap.UtilityStrategy
+
+Defined in `langgoap.planner.utility`.
+
+```python
+UtilityStrategy(*args, **kwargs)
+```
+
+Greedy one-step utility planner.
+
+On each :meth:`plan` call:
+
+1. Filter to actions whose preconditions are satisfied by the
+   current state and whose names are not in
+   ``blacklisted_actions``.
+2. Score each by :func:`_net_value`.
+3. Return the highest-scoring action as a single-step
+   :class:`Plan`.  Ties tie-break by list order for stability.
+4. Return ``None`` when no applicable action remains.
+
+Pair with ``policy=GoalPolicy(replan_strategy=ReplanStrategy.EVERY_ACTION)``
+on the goal so the loop calls the planner again after every action —
+the utility model is iterative, not multi-step.
+
+### langgoap.is_nirvana
+
+Defined in `langgoap.planner.utility`.
+
+```python
+is_nirvana(goal: Any) -> bool
+```
+
+Return True iff ``goal`` is a :class:`NirvanaGoal` instance.
+
+Public helper so the observer / planner / user code can branch on
+"is this an unsatisfiable always-on goal" without import gymnastics.
+
+## Router
+
+### langgoap.ProblemFeatures
+
+Defined in `langgoap.planner.router`.
+
+```python
+ProblemFeatures(action_count: int, goal_condition_count: int, has_hard_constraints: bool, has_soft_objectives: bool, has_trajectory_metrics: bool, is_stochastic: bool, risk_profile: RiskProfile, admissible_h_at_start: int, horizon_estimate: int)
+```
+
+Cheap-to-compute routing features extracted at plan time.
+
+### langgoap.RuleBasedClassifier
+
+Defined in `langgoap.planner.router`.
+
+```python
+RuleBasedClassifier(branching_threshold: int = 30, horizon_threshold: int = 20, prefer_mcts_for_stochastic: bool = False)
+```
+
+Lexicographic classifier with conservative defaults.
+
+Order of precedence:
+    1. Hard constraints / soft objectives / trajectory metrics
+       → ``"csp-pipeline"``.
+    2. ``risk_profile == "risk-averse"`` → ``"mcts"`` (explicit
+       user opt-in via :class:`DivergencePolicy`).
+    3. ``is_stochastic`` + ``prefer_mcts_for_stochastic=True``
+       → ``"mcts"`` (gated opt-in).
+    4. Large branching (``action_count >= branching_threshold``)
+       + deep horizon (``horizon_estimate >= horizon_threshold``)
+       → ``"mcts"``.
+    5. Default → ``"astar"``.
+
+### langgoap.StrategyClassifier
+
+Defined in `langgoap.planner.router`.
+
+```python
+StrategyClassifier(*args, **kwargs)
+```
+
+Maps :class:`ProblemFeatures` to a registered strategy name.
+
+### langgoap.StrategyRouter
+
+Defined in `langgoap.planner.router`.
+
+```python
+StrategyRouter(strategies: Mapping[str, PlanningStrategy], classifier: StrategyClassifier, transition_model: TransitionModel | None = None, default: str = 'astar', on_unknown: Literal['raise', 'default'] = 'raise', on_strategy_chosen: Callable[[str], None] | None = None)
+```
+
+Dispatches to a registered :class:`PlanningStrategy` by name.
+
+``StrategyRouter`` itself satisfies the :class:`PlanningStrategy`
+Protocol, so callers that already accept a strategy (e.g.
+``GoapPlanner(strategy=...)``) can opt in by passing a router
+with no other changes.
+
+Args:
+    strategies: Mapping from strategy name to strategy instance.
+    classifier: Callable from :class:`ProblemFeatures` to a
+        registered strategy name.
+    transition_model: Optional model consulted by
+        :func:`extract_features` for the ``is_stochastic`` and
+        ``risk_profile`` features.  Defaults to
+        :class:`DeterministicTransitionModel`.
+    default: Name of the fallback strategy used when
+        ``on_unknown="default"`` and the classifier returns a
+        name not registered in ``strategies``.
+    on_unknown: ``"raise"`` (default) turns unknown classifier
+        outputs into :class:`KeyError` — strict mode catches
+        misconfigured routers loudly.  ``"default"`` silently
+        falls back to ``strategies[default]``.
+    on_strategy_chosen: Optional callback invoked with the name of
+        the strategy actually dispatched to (after ``on_unknown``
+        fallback resolution).  Useful for observers that need to
+        know which concrete strategy ran — e.g. a dashboard
+        recorder that renders an A* tree for one turn and an MCTS
+        tree for the next.
+
+### langgoap.extract_features
+
+Defined in `langgoap.planner.router`.
+
+```python
+extract_features(start: PlanningState, goal: GoalSpec, actions: list[ActionSpec], *, transition_model: TransitionModel | None = None) -> ProblemFeatures
+```
+
+Extract routing features.  Pure function, no side effects.
+
+## Transition models
+
+### langgoap.DeterministicTransitionModel
+
+Defined in `langgoap.planner.transitions`.
+
+```python
+DeterministicTransitionModel(divergence_policy: DivergencePolicy | None = None)
+```
+
+Default model: ``expected`` and ``sample`` both equal the
+action's declared effects, regardless of RNG state.
+
+This is the zero-configuration path.  Every existing call site
+that does not wire a transition model sees this instance and its
+behaviour is bit-identical to the pre-``TransitionModel`` code.
+
+### langgoap.DivergencePolicy
+
+Defined in `langgoap.planner.transitions`.
+
+```python
+DivergencePolicy(reason: str, kind: DivergenceKind = 'other', max_relative_deviation: float | None = None, extra: Mapping[str, Any] = <factory>)
+```
+
+Declared divergence between ``expected()`` and declared effects.
+
+Presence of this policy on a :class:`TransitionModel` instance opts
+the model out of strict-equality enforcement and documents *why*,
+*how far*, and (optionally) *how* the divergence is configured.
+
+Attributes:
+    reason: Short human-readable label, required.  Empty strings
+        are rejected at conformance-check time so every opt-out
+        carries at least one sentence of documentation.
+    kind: Structured taxonomy slot consumed by the router.  See
+        :data:`DivergenceKind`.
+    max_relative_deviation: Optional bound on
+        ``|expected - declared| / max(|declared|, 1.0)`` for each
+        numeric effect value.  Boolean and string effects still
+        require exact equality regardless of this bound.  ``None``
+        means divergence is unbounded (only the ``reason``
+        documentation is enforced).
+    extra: Implementation-specific configuration — e.g. CVaR
+        ``alpha``, pessimism weight, learned-model version hash.
+        Opaque to the core library; read by implementations.
+
+### langgoap.TransitionModel
+
+Defined in `langgoap.planner.transitions`.
+
+```python
+TransitionModel(*args, **kwargs)
+```
+
+Separates action specs from world dynamics.
+
+Implementations expose two views:
+
+* :meth:`expected` — deterministic point estimate, used by A*,
+  CSP, and MCTS tree expansion.  Must equal
+  ``action.get_effects(state)`` unless ``divergence_policy`` opts
+  out (see :class:`DivergencePolicy`).
+* :meth:`sample` — one draw from the effect distribution, used by
+  MCTS rollouts and the graph action-executor.  Free to diverge
+  from :meth:`expected` — that divergence is the whole point of
+  a non-deterministic model.
+
+The optional ``divergence_policy`` attribute declares intentional
+divergence between :meth:`expected` and the action's declared
+effects.  Its absence (or ``None``) means strict equality is
+enforced by :func:`assert_expected_matches_declared`.
+
+### langgoap.assert_expected_matches_declared
+
+Defined in `langgoap.planner.transitions`.
+
+```python
+assert_expected_matches_declared(model: TransitionModel, *, state: Mapping[str, Any], action: ActionSpec) -> None
+```
+
+Enforce the ``expected()`` / declared-effects contract.
+
+Dispatches on the model's ``divergence_policy`` attribute:
+
+* **None / absent (strict path)** — require ``model.expected(state,
+  action) == action.get_effects(state)`` exactly.  Catches silent
+  declared-effect typos in user-authored :class:`TransitionModel`
+  implementations.
+* **Set, unbounded** (``max_relative_deviation is None``) — skip
+  the equality check, but require a non-empty ``reason`` so every
+  opt-out carries at least a sentence of documentation.
+* **Set, bounded** — require
+  ``|expected - declared| / max(|declared|, 1.0) ≤
+  max_relative_deviation`` for every numeric effect value.
+  Boolean and string values still require exact equality; only
+  numeric values are bound-relaxed, because flipping a boolean
+  flag is a categorical change, not a bounded perturbation.
+
+Raises:
+    ValueError: when the model diverges from the declared effects (or
+        an opt-out carries no reason).  A plain ``raise`` rather than
+        ``assert`` so the contract also holds under ``python -O``.
+
+## Guards
+
+### langgoap.ActionGuard
+
+Defined in `langgoap.guards`.
+
+```python
+ActionGuard(*args, **kwargs)
+```
+
+Synchronous action guard protocol.
+
+A guard may also define ``on_error`` (a :class:`GuardSeverity`, default
+``BLOCK``): the severity of the failed result recorded when ``check``
+raises or returns something other than a :class:`GuardResult`.  It is
+not part of the protocol so existing guards keep matching.
+
+### langgoap.AsyncActionGuard
+
+Defined in `langgoap.guards`.
+
+```python
+AsyncActionGuard(*args, **kwargs)
+```
+
+Asynchronous action guard protocol.
+
+``on_error`` works as for :class:`ActionGuard`.  An async-only guard
+runs only under the async driver (``ainvoke``, ``astart``).
+
+### langgoap.FunctionalGuard
+
+Defined in `langgoap.guards`.
+
+```python
+FunctionalGuard(name: str, fn: Callable[[ActionSpec, dict[str, Any]], GuardResult], severity: GuardSeverity = <GuardSeverity.WARN: 'warn'>, on_error: GuardSeverity = <GuardSeverity.BLOCK: 'block'>)
+```
+
+Wraps a callable into an :class:`ActionGuard`.
+
+Args:
+    name:     Human-readable guard name.
+    fn:       A callable ``(action, world_state) -> GuardResult``.
+    severity: Default severity applied when constructing failure results
+              inside ``fn``.  This attribute is informational — ``fn``
+              is responsible for embedding severity in the
+              :class:`GuardResult` it returns.
+    on_error: Severity of the failed result recorded when ``fn`` raises
+              or returns something other than a :class:`GuardResult`.
+              ``BLOCK`` by default (fail closed); pass
+              ``GuardSeverity.WARN`` for an advisory guard whose own
+              failure must not stop the action.
+
+Example::
+
+    guard = FunctionalGuard(
+        "budget_check",
+        lambda action, ws: GuardResult(
+            passed=ws.get("budget", 0) > 0,
+            message="Insufficient budget",
+            severity=GuardSeverity.BLOCK,
+        ),
+    )
+
+### langgoap.GuardResult
+
+Defined in `langgoap.guards`.
+
+```python
+GuardResult(passed: bool, message: str, severity: GuardSeverity = <GuardSeverity.WARN: 'warn'>)
+```
+
+Immutable result returned by a guard check.
+
+Attributes:
+    passed:   ``True`` if the guard passed (no problem detected).
+    message:  Human-readable explanation of the result.
+    severity: Severity level applied when ``passed`` is ``False``.
+              Ignored when ``passed`` is ``True``.
+
+### langgoap.GuardSeverity
+
+Defined in `langgoap.guards`.
+
+```python
+GuardSeverity(*args, **kwds)
+```
+
+Severity of a guard failure.
+
+* ``WARN``  — failure is logged but execution continues.
+* ``BLOCK`` — failure aborts the action and triggers replanning.
+
+### langgoap.has_blocking_failure
+
+Defined in `langgoap.guards`.
+
+```python
+has_blocking_failure(results: list[GuardResult]) -> bool
+```
+
+Return ``True`` if any result has ``passed=False`` with ``severity=BLOCK``.
+
+Args:
+    results: Output of :func:`run_guards_sync` or :func:`run_guards_async`.
+
+Returns:
+    ``True`` when at least one BLOCK-severity failure is present.
+
+### langgoap.run_guards_async
+
+Defined in `langgoap.guards`.
+
+```python
+run_guards_async(guards: list[ActionGuard | AsyncActionGuard], action: ActionSpec, world_state: dict[str, Any]) -> list[GuardResult]
+```
+
+Run all guards concurrently via :func:`asyncio.gather`.
+
+Sync guards are dispatched to a thread executor; async guards are awaited
+directly.  Guards fail closed: a guard that raises, or returns something
+other than a :class:`GuardResult`, yields a failed result with its
+``on_error`` severity (``BLOCK`` unless the guard declares ``WARN``).
+
+Args:
+    guards:      Guards to run.
+    action:      The action about to execute.
+    world_state: Current world state snapshot.
+
+Returns:
+    :class:`GuardResult` for every guard.
+
+### langgoap.run_guards_sync
+
+Defined in `langgoap.guards`.
+
+```python
+run_guards_sync(guards: list[ActionGuard | AsyncActionGuard], action: ActionSpec, world_state: dict[str, Any]) -> list[GuardResult]
+```
+
+Run all guards synchronously and return one :class:`GuardResult` each.
+
+Guards fail closed.  A guard that raises, or returns something other than
+a :class:`GuardResult`, yields a failed result with its ``on_error``
+severity (``BLOCK`` unless the guard declares ``WARN``).
+
+Args:
+    guards:      Guards to run.
+    action:      The action about to execute.
+    world_state: Current world state snapshot.
+
+Returns:
+    :class:`GuardResult` for every guard, in order.
+
+Raises:
+    TypeError: A guard implements only ``acheck``.  Raised before any
+        guard runs: skipping it would let the action through unchecked.
+
+## LLM cost / token accounting
+
+### langgoap.CostAccumulator
+
+Defined in `langgoap.callbacks`.
+
+```python
+CostAccumulator(world_state: dict[str, Any], *, cost_per_1k_tokens: Mapping[str, tuple[float, float]] | None = None, default_input_price: float = 0.0, default_output_price: float = 0.0, require_known_pricing: bool = False)
+```
+
+Accumulate LLM cost / tokens / call count into a ``world_state`` dict.
+
+Wire it on the LLM you call from your action's ``execute`` /
+``aexecute``::
+
+    from langgoap import CostAccumulator
+    from langchain_openai import ChatOpenAI
+
+    def research(world_state: dict) -> dict:
+        llm = ChatOpenAI(
+            model='gpt-4o-mini',
+            temperature=0,
+            callbacks=[CostAccumulator(world_state)],
+        )
+        response = llm.invoke('summarise these sources: ...')
+        return {'summary': response.content}
+
+After the call, ``world_state['total_cost_usd']``,
+``['total_tokens']``, and ``['llm_call_count']`` carry the running
+totals — exactly what :class:`MaxCostPolicy` /
+:class:`MaxTokensPolicy` / :class:`MaxLLMCallsPolicy` consume.
+
+Args:
+    world_state: The dict to write totals into.  Mutated in place
+        so the policies see live values across action invocations.
+    cost_per_1k_tokens: Optional pricing override (``model_name``
+        substring → ``(input_per_1k, output_per_1k)`` in USD).
+        Merged with :data:`DEFAULT_COST_PER_1K_TOKENS` — your
+        entries win on collision.
+    default_input_price: Used when no model-specific entry matches.
+        Defaults to ``0.0``; with both defaults at zero an unknown
+        model is counted at $0 and a ``UserWarning`` is emitted once
+        per model name so the gap is visible (issue #55).
+    default_output_price: As above.
+    require_known_pricing: When ``True``, an unknown model raises
+        ``ValueError`` instead of being priced at the defaults.
+
+The bundled :data:`DEFAULT_COST_PER_1K_TOKENS` is a convenience
+snapshot, not a maintained price list: pass ``cost_per_1k_tokens`` for
+any model you rely on for budget enforcement.
+
+### langgoap.DEFAULT_COST_PER_1K_TOKENS
+
+Constant of type `dict`.
+
+## Action QoS / retry policy
+
+### langgoap.ActionQos
+
+Defined in `langgoap.qos`.
+
+```python
+ActionQos(max_attempts: int = 1, backoff_initial_ms: float = 250.0, backoff_multiplier: float = 2.0, backoff_max_ms: float = 30000.0, jitter: float = 0.1, idempotent: bool = False, retryable_exceptions: tuple[type[BaseException], ...] = (<class 'TimeoutError'>,))
+```
+
+Quality-of-service / retry policy for a single action.
+
+Attributes:
+    max_attempts: Total attempts allowed (1 = no retry).
+    backoff_initial_ms: Wait between attempt 1 and 2.
+    backoff_multiplier: Factor applied each subsequent retry.
+    backoff_max_ms: Hard cap on a single backoff interval.
+    jitter: Multiplicative noise applied to each backoff in
+        ``[1 - jitter, 1 + jitter]``.  ``0.0`` disables jitter.
+    idempotent: When ``True``, retry on **any** exception.  When
+        ``False``, retry only on exceptions in
+        :attr:`retryable_exceptions`.
+    retryable_exceptions: Tuple of exception types that are safe to
+        retry even for non-idempotent actions (network hiccups,
+        timeouts).  Default: ``(TimeoutError,)``.
+
+### langgoap.DEFAULT_RETRY_POLICY
+
+Defined in `langgoap.qos`.
+
+Constant of type `ActionQos`.
+
+### langgoap.FIRE_ONCE
+
+Defined in `langgoap.qos`.
+
+Constant of type `ActionQos`.
+
+## Stuck-handler protocol
+
+### langgoap.FunctionalStuckHandler
+
+Defined in `langgoap.stuck`.
+
+```python
+FunctionalStuckHandler(name: str, fn: Callable[[Any, Any], StuckHandlerResult])
+```
+
+Adapter that turns a callable into a :class:`StuckHandler`.
+
+Useful for one-off handlers, especially in tests and notebooks.
+
+### langgoap.MulticastStuckHandler
+
+Defined in `langgoap.stuck`.
+
+```python
+MulticastStuckHandler(handlers: Sequence[StuckHandler | AsyncStuckHandler], name: str = 'multicast')
+```
+
+Composite handler that consults each child in order.
+
+Returns the first ``REPLAN`` result.  If every child returns
+``NO_RESOLUTION`` (or raises — exceptions are caught), returns an
+aggregated ``NO_RESOLUTION`` whose message lists every handler tried.
+
+Mirrors
+``https://github.com/embabel/embabel-agent/blob/HEAD/embabel-agent-api/src/main/kotlin/
+com/embabel/agent/api/common/MulticastStuckHandler.kt``.
+
+### langgoap.StuckHandler
+
+Defined in `langgoap.stuck`.
+
+```python
+StuckHandler(*args, **kwargs)
+```
+
+Recovery hook fired when the planner cannot find a plan.
+
+Implementations inspect the current ``state`` (typically the
+:class:`~langgoap.graph.state.GoapState` dict at the moment of
+failure) and the optional ``reason`` (a
+:class:`~langgoap.planner.explain.NoPlanExplanation` from
+:func:`~langgoap.planner.explain.explain_no_plan`) and return a
+:class:`StuckHandlerResult` that either resolves the situation
+(``REPLAN``) or declines (``NO_RESOLUTION``).
+
+### langgoap.AsyncStuckHandler
+
+Defined in `langgoap.stuck`.
+
+```python
+AsyncStuckHandler(*args, **kwargs)
+```
+
+Coroutine-based twin of :class:`StuckHandler` (issue #53).
+
+Implement ``ahandle_stuck`` when recovery needs to await something (an
+LLM, a store, a network call).  Under ``GoapGraph.ainvoke`` the planner
+awaits it; under the synchronous ``invoke`` an async-only handler cannot
+run and is skipped with a warning.
+
+### langgoap.StuckHandlerResult
+
+Defined in `langgoap.stuck`.
+
+```python
+StuckHandlerResult(code: StuckHandlingResultCode, message: str, handler_name: str | None = None, state_updates: Mapping[str, Any] = <factory>, new_goal: Any = None, timestamp: datetime = <factory>)
+```
+
+Outcome of a stuck-handler invocation.
+
+Attributes:
+    code: ``REPLAN`` or ``NO_RESOLUTION``.
+    message: Human-readable explanation of what happened.
+    handler_name: Name of the handler that produced this result;
+        ``None`` for aggregated results (e.g. multicast NO_RESOLUTION).
+    state_updates: Optional world-state delta merged into
+        ``world_state`` before the next planning attempt.  Only
+        consulted when ``code == REPLAN``.  Defaults to empty.
+    new_goal: Optional :class:`~langgoap.goals.GoalSpec` /
+        :class:`~langgoap.goals.MultiGoal` that replaces the goal
+        for the next planning attempt.  Only consulted when
+        ``code == REPLAN``.  ``None`` keeps the current goal.
+    timestamp: When the result was produced (UTC).
+
+### langgoap.StuckHandlingResultCode
+
+Defined in `langgoap.stuck`.
+
+```python
+StuckHandlingResultCode(*args, **kwds)
+```
+
+Whether a handler resolved a stuck situation.
+
+## Early-termination policies
+
+### langgoap.AllOfPolicy
+
+Defined in `langgoap.termination`.
+
+```python
+AllOfPolicy(*policies: TerminationPolicy)
+```
+
+Composite: terminate only when **every** child policy fires.
+
+LangGOAP-specific symmetry with :class:`FirstOfPolicy`.  The
+aggregated reason concatenates the inner reasons.
+
+### langgoap.EarlyTermination
+
+Defined in `langgoap.termination`.
+
+```python
+EarlyTermination(policy_name: str, reason: str, error: bool = True)
+```
+
+Termination decision returned by a policy.
+
+Attributes:
+    policy_name: The policy that triggered termination.
+    reason: Human-readable explanation.
+    error: Whether the termination is considered a failure.
+        ``OnStuckPolicy`` returns ``False`` (graceful stop, useful
+        for utility-style agents).  Cost / action-count policies
+        return ``True`` (the run hit a configured ceiling).
+
+### langgoap.FirstOfPolicy
+
+Defined in `langgoap.termination`.
+
+```python
+FirstOfPolicy(*policies: TerminationPolicy)
+```
+
+Composite: terminate when **any** child policy fires.
+
+Policies are evaluated in declaration order; the first non-``None``
+result wins.  Mirrors Embabel's
+``EarlyTerminationPolicy.firstOf(...)`` semantics.
+
+### langgoap.MaxActionsPolicy
+
+Defined in `langgoap.termination`.
+
+```python
+MaxActionsPolicy(max_actions: int, name: str = 'MaxActionsPolicy')
+```
+
+Terminate after ``max_actions`` actions have been executed.
+
+### langgoap.MaxCostPolicy
+
+Defined in `langgoap.termination`.
+
+```python
+MaxCostPolicy(usd: float, name: str = 'MaxCostPolicy')
+```
+
+Terminate when ``world_state['total_cost_usd']`` exceeds ``usd``.
+
+Users supply the bookkeeping — typically by emitting
+``total_cost_usd`` from their action's ``execute`` / ``aexecute``
+return value, or by wiring a LangChain ``BaseCallbackHandler`` that
+accumulates per-call cost into the world state.
+
+### langgoap.MaxLLMCallsPolicy
+
+Defined in `langgoap.termination`.
+
+```python
+MaxLLMCallsPolicy(max_calls: int, name: str = 'MaxLLMCallsPolicy')
+```
+
+Terminate when ``world_state['llm_call_count']`` exceeds ``max_calls``.
+
+### langgoap.MaxTokensPolicy
+
+Defined in `langgoap.termination`.
+
+```python
+MaxTokensPolicy(tokens: int, name: str = 'MaxTokensPolicy')
+```
+
+Terminate when ``world_state['total_tokens']`` exceeds ``tokens``.
+
+### langgoap.MaxWallClockPolicy
+
+Defined in `langgoap.termination`.
+
+```python
+MaxWallClockPolicy(seconds: float, name: str = 'MaxWallClockPolicy')
+```
+
+Terminate after ``seconds`` of wall-clock time since the run started.
+
+Reads ``state['wall_clock_started_at']``, the epoch timestamp
+(``time.time()``) the planner stores on its first invocation (see
+:class:`~langgoap.graph.nodes.GoapPlanner`).  Epoch seconds survive a
+checkpoint resume in another process, which a ``time.monotonic()``
+reading would not (issue #50).  Until the planner has set the anchor
+the policy returns ``None``; construction time is intentionally **not**
+the start anchor so a long-lived ``GoapGraph`` does not bleed
+wall-clock between runs.
+
+### langgoap.OnStuckPolicy
+
+Defined in `langgoap.termination`.
+
+```python
+OnStuckPolicy(name: str = 'OnStuckPolicy')
+```
+
+Convert a ``no_plan`` status into a graceful termination.
+
+Useful for utility-style agents where "no productive next action"
+is the natural stopping condition rather than a failure.  ``error``
+is ``False`` so downstream tooling can distinguish from a hit
+cost / action ceiling.
+
+### langgoap.TerminationPolicy
+
+Defined in `langgoap.termination`.
+
+```python
+TerminationPolicy(*args, **kwargs)
+```
+
+Policy that decides whether the GOAP loop should terminate.
+
+Implementations must be stateless / thread-safe and **never raise**;
+the observer wraps each call in a try/except as a last line of
+defence, but a well-behaved policy is fire-and-forget.
+
+## Scores
+
+### langgoap.Score
+
+Defined in `langgoap._score_base`.
+
+```python
+Score()
+```
+
+Abstract base for all score types.
+
+Subclasses must implement :attr:`value`, :meth:`is_feasible`, and
+:meth:`_compare_payload`.  Cross-subclass comparison raises
+``TypeError`` so callers stay within a single score type per
+planning run.
+
+### langgoap.SimpleScore
+
+Defined in `langgoap.score`.
+
+```python
+SimpleScore(scalar: float = 0.0)
+```
+
+A single scalar score.
+
+``value`` returns the stored value; ``is_feasible`` is always ``True``
+(A*-produced plans are feasible by construction because A* would not
+return them otherwise).
+
+Comparison: lower is better.  This matches the existing A* convention
+where ``total_cost`` is minimized.
+
+### langgoap.HardSoftScore
+
+Defined in `langgoap.score`.
+
+```python
+HardSoftScore(hard: float = 0.0, soft: float = 0.0)
+```
+
+A two-level score with hard and soft components.
+
+``hard`` is bounded above by 0.  A feasible plan has ``hard == 0.0``;
+every hard-constraint violation subtracts its penalty amount.  ``soft``
+has no sign restriction — maximize objectives push it positive,
+minimize objectives and soft-constraint violations push it negative.
+
+Comparison is lexicographic: a plan with a greater (less-negative)
+``hard`` is strictly better; ties break by ``soft`` (greater is
+better).  Using ``>`` is more natural than ``<`` because rewards
+accumulate positively.
+
+### langgoap.BendableScore
+
+Defined in `langgoap.score`.
+
+```python
+BendableScore(hard_levels: tuple[float, ...] = <factory>, soft_levels: tuple[float, ...] = <factory>)
+```
+
+A variable-width score with any number of hard and soft levels.
+
+Use this when the problem has multiple tiers of constraints that
+must be respected in strict priority order (e.g. "never violate
+legal limits; then never violate corporate policy; then minimize
+cost").
+
+Every level in ``hard_levels`` is bounded above by 0.  ``soft_levels``
+are unconstrained in sign.
+
+## CSP
+
+### langgoap.CSPMetadata
+
+Defined in `langgoap.planner.csp`.
+
+```python
+CSPMetadata(status: CSPStatus, solver_time_ms: float = 0.0, resource_usage: tuple[ResourceUsage, ...] = (), objective_values: MappingProxyType[str, float] = <factory>, schedule: tuple[ScheduleEntry, ...] = (), makespan: timedelta | None = None, plans_evaluated: int = 0, candidates_truncated: bool = False, scale_factor: int = 1000, explanation: Any = None)
+```
+
+Results from the CSP optimizer.
+
+Attributes:
+    status: Solve outcome.
+    solver_time_ms: Wall-clock time spent in the solver.
+    resource_usage: Per-key resource breakdown.
+    objective_values: Objective function values for the selected plan.
+    schedule: Per-action temporal schedule.
+    makespan: Total schedule duration (max end time), or ``None``
+        if no scheduling was performed.
+    plans_evaluated: Number of candidate plans evaluated.
+    candidates_truncated: ``True`` when alternative enumeration stopped
+        at ``max_alternatives`` while unexplored candidates remained.
+        When ``True``, neither optimality nor infeasibility is proven
+        across the full action catalog — only over the ``plans_evaluated``
+        candidates examined.
+    scale_factor: Integer scaling factor used for CP-SAT (float → int).
+    explanation: Explanation of why the plan is infeasible, or ``None``
+        when the plan is feasible or when no explanation has been
+        computed.
+
+### langgoap.CSPStatus
+
+Defined in `langgoap.planner.csp`.
+
+```python
+CSPStatus(*args, **kwds)
+```
+
+Status of a CSP solve attempt.
+
+``INFEASIBLE`` means either a single evaluated plan violates a hard
+constraint (``validate_plan`` / ``schedule_plan``) or the pipeline
+exhausted its candidate enumeration without hitting ``max_alternatives``
+and found no feasible plan.
+
+``NO_FEASIBLE_CANDIDATE`` means the pipeline evaluated ``plans_evaluated``
+candidates (the primary plan plus ``max_alternatives`` enumerated
+alternatives), none satisfied the hard constraints, and enumeration
+stopped because it hit ``max_alternatives`` while unexplored branches
+remained — so a feasible plan may still exist outside the explored set.
+
+### langgoap.ResourceUsage
+
+Defined in `langgoap.planner.csp`.
+
+```python
+ResourceUsage(key: str, total: float, constraint_min: float | None = None, constraint_max: float | None = None, satisfied: bool = True, level: Literal['hard', 'soft', 'info'] = 'info')
+```
+
+Per-key resource breakdown for a plan.
+
+Attributes:
+    key: Resource identifier (e.g. ``"tokens"``, ``"cost_usd"``).
+    total: Total consumption across all actions.
+    constraint_min: Lower bound from the constraint, or ``None``.
+    constraint_max: Upper bound from the constraint, or ``None``.
+    satisfied: Whether the total falls within the constraint bounds.
+    level: Constraint level.
+
+        * ``"hard"`` — the usage corresponds to a
+          :class:`~langgoap.goals.ConstraintSpec` with
+          ``level="hard"``.  Violation marks the plan
+          :attr:`CSPStatus.INFEASIBLE`.
+        * ``"soft"`` — the usage corresponds to a soft constraint.
+          Violation contributes to the plan's soft score.
+        * ``"info"`` (default) — informational only; the resource
+          key has no matching ``ConstraintSpec``.  Violation is
+          impossible because there is no bound to violate.
+
+### langgoap.ScheduleEntry
+
+Defined in `langgoap.planner.csp`.
+
+```python
+ScheduleEntry(action_name: str, start: timedelta, duration: timedelta, end: timedelta)
+```
+
+Per-action temporal slot in a schedule.
+
+Attributes:
+    action_name: Name of the scheduled action.
+    start: Start time offset from plan begin.
+    duration: Duration of the action.
+    end: End time (start + duration).
+
+### langgoap.pareto_plans
+
+Defined in `langgoap.planner.csp`.
+
+```python
+pareto_plans(plans: list['Plan'], goal: GoalSpec, *, scale: int = 1000, max_frontier: int | None = None) -> list[tuple['Plan', CSPMetadata]]
+```
+
+Enumerate the Pareto-optimal subset of candidate plans.
+
+From a finite set of candidate plans, returns the non-dominated subset
+(Pareto frontier) ordered by primary objective value.  A plan A
+*dominates* plan B when A is at least as good on **all** objectives and
+strictly better on **at least one**.
+
+Hard constraints are respected: plans violating any hard
+:class:`~langgoap.goals.ConstraintSpec` are excluded from the frontier
+entirely before dominance is computed.
+
+When ``goal.objectives`` is empty or ``None``, every feasible plan is
+non-dominated (no objective can distinguish them) and the full feasible
+set is returned (subject to *max_frontier*) sorted by plan cost.
+
+Args:
+    plans:         Candidate plans.  Typically produced by running A*
+                   with different starting states, action subsets, or by
+                   :class:`~langgoap.planner.strategy.LazyDecompositionStrategy`.
+    goal:          Goal spec with constraints and objectives.
+    scale:         Integer scaling factor for resource computations
+                   (forwarded to :func:`validate_plan`).
+    max_frontier:  Cap on the number of returned frontier plans.  The
+                   ``max_frontier`` plans with the best primary-objective
+                   value are kept.  ``None`` returns all non-dominated
+                   plans.
+
+Returns:
+    A list of ``(Plan, CSPMetadata)`` tuples for non-dominated plans,
+    ordered by the primary (first) objective value.  Empty when all
+    plans are infeasible or the input list is empty.
+
+Raises:
+    ValueError: When *plans* is empty.
+
+## Plan explanation
+
+### langgoap.InfeasibilityExplanation
+
+Defined in `langgoap.planner.explain`.
+
+```python
+InfeasibilityExplanation(conflicting_constraints: tuple[ConstraintSpec, ...], resource_shortfalls: tuple[ResourceShortfall, ...], suggestion: str)
+```
+
+Explanation of why a plan is infeasible.
+
+Attributes:
+    conflicting_constraints: Every hard constraint the plan violates.
+        Resource totals are fixed per plan, so each violated bound is
+        independently unsatisfiable and the set is its own minimal
+        unsatisfiable subset.
+    resource_shortfalls: Per-resource breakdown of violations.
+    suggestion: Human-readable suggestion for resolving the conflict.
+
+### langgoap.NoPlanExplanation
+
+Defined in `langgoap.planner.explain`.
+
+```python
+NoPlanExplanation(unreachable_conditions: tuple[str, ...], missing_preconditions: tuple[str, ...], suggestion: str)
+```
+
+Explanation of why A* could not find a valid plan.
+
+Attributes:
+    unreachable_conditions: Goal conditions that no available action can
+        produce as an effect.  These keys can never be set regardless of
+        action ordering.
+    missing_preconditions: Preconditions required by available actions
+        that neither appear in the start state nor can be produced by any
+        other action.  These create unsatisfiable prerequisite chains.
+    suggestion: Human-readable explanation and corrective advice.
+
+### langgoap.ResourceShortfall
+
+Defined in `langgoap.planner.explain`.
+
+```python
+ResourceShortfall(key: str, required: float, available_max: float | None = None, available_min: float | None = None, overrun: float = 0.0)
+```
+
+A single resource that exceeds its constraint.
+
+Attributes:
+    key: Resource identifier.
+    required: Total consumption in the plan.
+    available_max: Upper bound from the constraint (or None if the
+        violation is a lower-bound violation).
+    available_min: Lower bound from the constraint (or None if the
+        violation is an upper-bound violation).
+    overrun: Amount by which the constraint is violated. Always >= 0.
+
+### langgoap.explain_infeasibility
+
+Defined in `langgoap.planner.explain`.
+
+```python
+explain_infeasibility(plan: Plan, goal: GoalSpec, meta: CSPMetadata) -> InfeasibilityExplanation | None
+```
+
+Analyze an INFEASIBLE plan and explain which constraints conflict.
+
+Resource totals of a fixed plan do not interact, so every violated hard
+constraint is independently unsatisfiable: the minimal unsatisfiable
+subset is exactly the set of violated constraints.  All of them are
+reported, each with its own shortfall, so a plan over both its cost
+and its token budget names both (issue #25).
+
+Args:
+    plan: The infeasible plan.
+    goal: Goal specification with constraints.
+    meta: CSP metadata from the validation run.
+
+Returns:
+    An :class:`InfeasibilityExplanation` describing the conflict,
+    or ``None`` if the plan is not infeasible (no hard violations).
+
+### langgoap.explain_no_plan
+
+Defined in `langgoap.planner.explain`.
+
+```python
+explain_no_plan(start: PlanningState, goal: GoalSpec, actions: list[ActionSpec]) -> NoPlanExplanation
+```
+
+Explain why A* could not find a valid plan.
+
+Performs a lightweight static analysis of the action set to surface two
+categories of failure:
+
+1. **Unreachable conditions** — goal conditions whose required value the
+   start state does not hold and no action produces.  They can *never*
+   be met regardless of ordering, so the root cause is a missing action
+   or a typo in the goal.
+2. **Missing preconditions** — precondition values that actions require
+   but that neither hold in the start state nor are produced by any
+   other action.  These create unsatisfiable prerequisite chains.
+
+Comparisons are value-aware: ``x=False`` is not satisfied by an action
+that sets ``x=True``, and ``0``/``""`` count as present.
+
+Args:
+    start: The initial world state from which A* searched.
+    goal: Goal specification whose conditions A* failed to satisfy.
+    actions: The full set of actions A* had available.
+
+Returns:
+    A :class:`NoPlanExplanation` with categorised unreachable conditions,
+    missing preconditions, and a human-readable suggestion.
+
+## Types
+
+### langgoap.CostFunction
+
+Defined in `langgoap.types`.
+
+```python
+CostFunction(*args, **kwargs)
+```
+
+Protocol for dynamic action cost functions.
+
+Receives the current world state and returns a numeric cost.
+
+### langgoap.Maximize
+
+Defined in `langgoap.types`.
+
+Direction for numeric optimization objectives.
+
+### langgoap.Minimize
+
+Defined in `langgoap.types`.
+
+Direction for numeric optimization objectives.
+
+### langgoap.ObjectiveDirection
+
+Defined in `langgoap.types`.
+
+```python
+ObjectiveDirection(*args, **kwds)
+```
+
+Direction for numeric optimization objectives.
+
+### langgoap.ReplanKind
+
+Defined in `langgoap.types`.
+
+```python
+ReplanKind(*args, **kwds)
+```
+
+Why a replan was triggered (issues #127, #128).
+
+Separates failure-driven replans (which count against
+:attr:`~langgoap.goals.GoalPolicy.max_replans`) from progress or
+scheduled replans (which do not).
+
+### langgoap.ReplanStrategy
+
+Defined in `langgoap.types`.
+
+```python
+ReplanStrategy(*args, **kwds)
+```
+
+When to trigger replanning during execution.
+
+## Visualization
+
+### langgoap.render_mermaid
+
+Defined in `langgoap.viz.mermaid`.
+
+```python
+render_mermaid(plan: Plan, *, show_resources: bool = True, show_schedule: bool = True) -> str
+```
+
+Render a Plan as a Mermaid ``flowchart TD`` diagram.
+
+Nodes are actions; edges are effect→precondition dependencies from
+:func:`langgoap.planner.csp.build_dependency_graph`.  When
+``plan.metadata.csp`` carries a schedule, actions at the same
+start time are grouped into ``subgraph`` blocks to highlight
+parallelism.  Resource totals are appended as a Mermaid comment
+block at the bottom when ``show_resources`` is True.
+
+Args:
+    plan: Plan to render.
+    show_resources: If True, append resource usage summary.
+    show_schedule: If True, group parallel actions into subgraphs
+        and highlight the critical path.
+
+Returns:
+    Mermaid source code as a plain string.
+
+### langgoap.render_mermaid_gantt
+
+Defined in `langgoap.viz.mermaid`.
+
+```python
+render_mermaid_gantt(plan: Plan) -> str
+```
+
+Render a Plan's schedule as a Mermaid ``gantt`` chart.
+
+Requires ``plan.metadata.csp.schedule`` to be populated.  Returns a
+minimal ``gantt`` block whose entries have integer-millisecond
+start/duration values.
+
+Raises:
+    ValueError: If the plan has no schedule attached.
+
+### langgoap.render_dot
+
+Defined in `langgoap.viz.dot`.
+
+```python
+render_dot(plan: Plan, *, show_resources: bool = True, show_schedule: bool = True) -> str
+```
+
+Render a Plan as a Graphviz DOT digraph.
+
+Args:
+    plan: Plan to render.
+    show_resources: If True, append a legend node with resource usage.
+    show_schedule: If True and the plan has a schedule, group
+        actions with equal start time into clusters.
+
+Returns:
+    DOT source code as a plain string.
+
+### langgoap.render_ascii
+
+Defined in `langgoap.viz.ascii`.
+
+```python
+render_ascii(plan: Plan, *, show_resources: bool = True, show_schedule: bool = True) -> str
+```
+
+Render a Plan as a top-to-bottom ASCII tree.
+
+Each action is one line prefixed with its index.  Dependency arrows
+are drawn to the left.  When a schedule is attached, entries at the
+same start time are grouped into a ``┬── parallel:`` block.
+
+Args:
+    plan: Plan to render.
+    show_resources: If True, append a resource usage table.
+    show_schedule: If True, render parallel groups from the schedule.
+
+Returns:
+    ASCII string representation of the plan.
+
+### langgoap.render_ascii_gantt
+
+Defined in `langgoap.viz.ascii`.
+
+```python
+render_ascii_gantt(plan: Plan, *, width: int = 60) -> str
+```
+
+Render the plan's schedule as an ASCII Gantt chart.
+
+Args:
+    plan: Plan whose ``metadata.csp.schedule`` will be rendered.
+    width: Number of characters for the time axis (excluding labels).
+
+Returns:
+    ASCII Gantt block as a plain string.
+
+Raises:
+    ValueError: If the plan has no schedule.
+
+### langgoap.visualize
+
+Defined in `langgoap.viz.jupyter`.
+
+```python
+visualize(plan: Plan, *, format: VizFormat = 'auto', show_resources: bool = True, show_schedule: bool = True) -> str | Any
+```
+
+Render a Plan for display.
+
+Return types:
+
+* ``format="ascii"`` or ``format="ascii_gantt"`` → always a ``str``.
+* ``format="mermaid"`` → ``IPython.display.Markdown`` if IPython is
+  importable, otherwise a plain ``str``.
+* ``format="gantt"`` → same detection rules as ``"mermaid"``.
+* ``format="dot"`` → ``IPython.display.Image`` when IPython *and* the
+  ``graphviz`` Python package with the ``dot`` binary are available.
+  Otherwise returns the DOT source as ``str``.
+* ``format="auto"`` → ``"mermaid"`` when IPython is available,
+  ``"ascii"`` otherwise.
+
+Args:
+    plan: Plan to render.
+    format: Output format selector.
+    show_resources: Forwarded to the underlying renderer.
+    show_schedule: Forwarded to the underlying renderer.
+
+Returns:
+    Rendered output; exact type depends on ``format`` and the
+    presence of IPython in the current environment.
+
+## Tracing
+
+### langgoap.SafeTracerProxy
+
+Defined in `langgoap.tracing._safe_proxy`.
+
+```python
+SafeTracerProxy(inner: PlanningTracer)
+```
+
+Wrap a :class:`PlanningTracer` so every hook call is exception-safe.
+
+``__getattr__`` intercepts attribute access, returning an
+error-swallowing wrapper for callables and the raw value for
+everything else (so attributes like
+:attr:`~langgoap.reflexion.ReflexionTracer.reflections` keep
+working transparently).
+
+Usage::
+
+    tracer = LangSmithTracer()
+    safe = SafeTracerProxy(tracer)
+    safe.on_plan_start(goal, state, "AStar")  # never raises
+
+The proxy is itself a valid :class:`PlanningTracer` because the
+Protocol is structural and the proxy responds to every hook name
+via ``__getattr__``.  Hooks the wrapped tracer does not implement
+resolve to no-ops, so a tracer written against an older protocol
+never changes execution outcomes.
+
+Idempotent wrapping: ``SafeTracerProxy(SafeTracerProxy(t))`` is
+indistinguishable from ``SafeTracerProxy(t)`` because the proxy
+flattens itself in :meth:`__init__`.
+
+### langgoap.PlanningTracer
+
+Defined in `langgoap.tracing._protocol`.
+
+```python
+PlanningTracer(*args, **kwargs)
+```
+
+Sync + async observability hooks for the GOAP planning loop.
+
+Every hook is fire-and-forget.  Implementations must **never**
+raise — :class:`~langgoap.tracing.multi.MultiTracer` catches and
+logs exceptions, but user-facing nodes also wrap each call in a
+try/except as a second line of defence.
+
+### langgoap.NullTracer
+
+Defined in `langgoap.tracing.null`.
+
+```python
+NullTracer(*args, **kwargs)
+```
+
+No-op tracer — the default when no tracer is configured.
+
+Every hook is a silent pass.  Zero overhead.
+
+### langgoap.LoggingTracer
+
+Defined in `langgoap.tracing.logging`.
+
+```python
+LoggingTracer(*args, **kwargs)
+```
+
+Tracer that routes every event through stdlib ``logging``.
+
+Useful for quick local debugging without setting up OTel or
+LangSmith.  Each hook logs at ``INFO`` level to the
+``langgoap.tracing`` logger.
+
+### langgoap.MultiTracer
+
+Defined in `langgoap.tracing.multi`.
+
+```python
+MultiTracer(tracers: list[PlanningTracer])
+```
+
+Fan a single event out to multiple tracers.
+
+Each inner tracer is invoked in sequence; exceptions raised by an
+individual tracer are caught and logged so one broken tracer
+cannot break the planner or stop other tracers from receiving
+the event.
+
+### langgoap.LangSmithTracer
+
+Defined in `langgoap.tracing.langsmith`.
+
+```python
+LangSmithTracer(*, client: Any | None = None, project_name: str | None = None, max_search_events: int = 1000, flush_every: int = 1)
+```
+
+Emit GOAP planning events to LangSmith as a structured run tree.
+
+Args:
+    client: Optional pre-configured :class:`langsmith.Client`.
+        When omitted, a default ``Client()`` is constructed.
+        Injectable for tests via a mock.
+    project_name: Project name override.  When omitted, LangSmith
+        uses ``LANGCHAIN_PROJECT`` or its built-in default.
+    max_search_events: Cap on ``search_expand`` events retained for
+        a single root run (default ``1000``).  Beyond the cap a
+        single ``search_truncated`` marker is appended and further
+        expansions are dropped for that run; ``search_dead_end``
+        events bypass the cap.
+    flush_every: Number of appended search events that must
+        accumulate before a batched ``update_run`` upload fires
+        (default ``1``).  Terminal lifecycle events
+        (``on_plan_complete`` / ``on_plan_failed`` /
+        ``on_goal_achieved``) always force a final flush.
+
+The tracer degrades to no-op behaviour and emits a single
+``logger.warning`` when no API key is configured, so misconfigured
+environments never break the planner.  Every ``client`` call is
+wrapped in a ``try``/``except`` that swallows and logs exceptions —
+observability must never propagate failures into the GOAP loop.
+
+Concurrency note: a single instance holds mutable per-invocation
+state (the open root run, the search-event buffer, and the in-flight
+action-run map).  All mutations are serialised by an internal
+:class:`threading.Lock` so the tracer is safe to share across the
+threads that
+:class:`~langgoap.graph.nodes.ParallelGoapExecutor` and the asyncio
+``aon_*`` hooks fan out across — concurrent ``on_action_start`` /
+``on_action_complete`` pairs are correlated by ``action_name``.
+Two distinct top-level graph invocations sharing one tracer is still
+unsupported: build one tracer per top-level graph call.
+
+### langgoap.current_thread_id
+
+Defined in `langgoap.tracing._context`.
+
+```python
+current_thread_id() -> str | None
+```
+
+The ``thread_id`` of the graph run this code is executing in, or ``None``.
+
+Tracer hooks, actions, sensors and guards run inside a LangGraph node, so
+the run's config is in scope: a tracer shared by many threads can attribute
+each event without the application setting state on it before every
+invocation (issue #96).
+
+Returns ``None`` outside a run, when the run has no ``thread_id``, and on
+the async path under Python 3.10, where LangGraph cannot propagate the
+run's context.
+
+## Execution history
+
+### langgoap.ExecutionRecord
+
+Defined in `langgoap.history`.
+
+```python
+ExecutionRecord(goal_hash: str, goal_conditions: Mapping[str, Any], plan_actions: tuple[str, ...], expected_cost: float, actual_cost: float, outcome: str, replan_count: int, timestamp: datetime, metadata: Mapping[str, Any] = <factory>, failed_actions: tuple[str, ...] = ())
+```
+
+One planner → executor → observer loop outcome.
+
+Attributes:
+    goal_hash: Stable identifier for the goal (user-chosen or
+        derived from ``GoalSpec``).
+    goal_conditions: The goal's target condition dict, stored for
+        later diagnostics.
+    plan_actions: Names of the steps that executed successfully, in
+        order, across every plan of the run.
+    expected_cost: The plan's ``total_cost`` at planning time.
+    actual_cost: Realised cost after execution: the sum of ``get_cost``
+        over the successful steps in ``plan_actions`` (issue #51).
+        Failed attempts are listed in ``metadata["failed_attempts"]``.
+    outcome: One of ``"success"``, ``"failed"``,
+        ``"partial"``.  Open string so new tracer implementations
+        can introduce extra states without churning the schema.
+    replan_count: Number of replans that happened during
+        execution.
+    timestamp: UTC timestamp at record creation.
+    metadata: Optional free-form dict for tracer-specific extras
+        (token counts, provider, model name, etc.).  Never
+        required by the indexing code.
+    failed_actions: Names of the steps that failed (``ActionResult.success``
+        is ``False``), in execution order, across every plan of the run
+        (issue #130).  Used by :class:`StoreExecutionHistory` to populate
+        the failure reverse-index.
+
+### langgoap.StoreExecutionHistory
+
+Defined in `langgoap.history`.
+
+```python
+StoreExecutionHistory(store: BaseStore, *, index_limit: int = 100)
+```
+
+Execution history backed by a LangGraph :class:`BaseStore`.
+
+Args:
+    store: Any ``BaseStore`` implementation.  ``get``/``put`` are
+        the only methods invoked (plus ``aget``/``aput`` on the
+        async path).  ``search()`` is **never** called — see
+        module docstring for the rationale.
+    index_limit: Maximum number of execution IDs kept in a single
+        reverse-index entry.  Defaults to 100 which is enough
+        for most diagnostic use cases without incurring
+        large per-write overhead.
+
+Example::
+
+    store = InMemoryStore()
+    history = StoreExecutionHistory(store)
+    history.record(ExecutionRecord(...))
+    recent = history.query_by_goal("goal_abc", limit=5)
+
+### langgoap.compute_goal_hash
+
+Defined in `langgoap.history`.
+
+```python
+compute_goal_hash(goal: GoalSpec) -> str
+```
+
+Return a stable short hash of a goal's conditions.
+
+The hash is deterministic across runs (unlike Python's built-in
+``hash``) and short enough to read in logs.  It is the same key
+used by :class:`StoreExecutionHistory` to file records under its
+goal reverse-index, so callers can look up the history of a goal
+by passing the result to :meth:`StoreExecutionHistory.query_by_goal`.
+
+Example::
+
+    history = StoreExecutionHistory(store)
+    records = history.query_by_goal(compute_goal_hash(goal))
+
+## Sensors
+
+### langgoap.Sensor
+
+Defined in `langgoap.sensors`.
+
+```python
+Sensor(*args, **kwargs)
+```
+
+Reads external state into the world state before planning.
+
+### langgoap.AsyncSensor
+
+Defined in `langgoap.sensors`.
+
+```python
+AsyncSensor(*args, **kwargs)
+```
+
+Async variant of :class:`Sensor`.
+
+### langgoap.FunctionalSensor
+
+Defined in `langgoap.sensors`.
+
+```python
+FunctionalSensor(name: str, fn: Callable[[dict[str, Any]], dict[str, Any]])
+```
+
+Convenience wrapper: construct a :class:`Sensor` from a plain function.
+
+Args:
+    name: Human-readable sensor name.
+    fn: A callable ``(world_state: dict) -> dict`` that returns
+        state updates to merge.
+
+Example::
+
+    sensor = FunctionalSensor("check_api", lambda ws: {"api_up": True})
+
+### langgoap.run_sensors_sync
+
+Defined in `langgoap.sensors`.
+
+```python
+run_sensors_sync(sensors: list[Sensor | AsyncSensor], world_state: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]
+```
+
+Run all sensors synchronously and return (name, updates) pairs.
+
+Exceptions from individual sensors are caught and logged.  A failing
+sensor never blocks the planner.
+
+Raises:
+    TypeError: A sensor implements only ``asense``.  Raised before any
+        sensor runs: skipping it would let the planner work from facts
+        the sensor never refreshed.
+
+### langgoap.run_sensors_async
+
+Defined in `langgoap.sensors`.
+
+```python
+run_sensors_async(sensors: list[Sensor | AsyncSensor], world_state: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]
+```
+
+Run all sensors asynchronously and return (name, updates) pairs.
+
+Falls back to ``sense()`` in a thread executor for sensors that only
+implement the sync :class:`Sensor` protocol.  Exceptions from individual
+sensors are caught and logged so a single failing sensor never halts the
+rest.
+
+**Execution order**: sensors are awaited *sequentially* (one at a time).
+This is intentional — each sensor receives the cumulative ``world_state``
+that includes all updates from sensors that ran before it, enabling
+dependent sensor chains (e.g. sensor B reads the value written by sensor
+A).  If your sensors are fully independent and latency is critical, run
+them concurrently yourself with :func:`asyncio.gather` and merge the
+result dicts manually.
+
+## Reflexion
+
+### langgoap.Reflection
+
+Defined in `langgoap.reflexion`.
+
+```python
+Reflection(action_name: str, error: str, reflection: str, suggestion: str, timestamp: str)
+```
+
+A verbal reflection on an execution failure.
+
+Attributes:
+    action_name: Name of the action that failed.
+    error: Error message from the failure.
+    reflection: Analysis of what went wrong.
+    suggestion: Suggestion for the next attempt.
+    timestamp: When the reflection was generated (ISO format).
+
+### langgoap.ReflexionTracer
+
+Defined in `langgoap.reflexion`.
+
+```python
+ReflexionTracer(llm: Any = None, history: Any = None, max_reflections: int = 5)
+```
+
+Tracer that captures failures and generates verbal reflections.
+
+On ``on_action_complete`` with a failure, generates a
+:class:`Reflection`.  On ``on_plan_start``, logs accumulated
+reflections for the current planning session.
+
+Args:
+    llm: Optional LangChain ``BaseChatModel``.  When ``None``,
+        reflections are template-based (no LLM call).
+    history: Optional :class:`~langgoap.history.StoreExecutionHistory`
+        for persisting reflections.  When ``None``, reflections are
+        stored in-memory only.
+    max_reflections: Maximum number of reflections to keep (FIFO).
+
+## Serde
+
+### langgoap.LANGGOAP_ALLOWED_MSGPACK_TYPES
+
+Constant of type `tuple`.
+
+### langgoap.LangGOAPSerializer
+
+Defined in `langgoap.serde`.
+
+```python
+LangGOAPSerializer(*, pickle_fallback: bool = False, allowed_json_modules: Any = None, allowed_msgpack_modules: Any = None, **_ignored: Any)
+```
+
+Deprecated no-op subclass of LangGraph's ``JsonPlusSerializer``.
+
+### langgoap.install_langgoap_serde
+
+Defined in `langgoap.serde`.
+
+```python
+install_langgoap_serde(checkpointer: BaseCheckpointSaver, *, extra_allowed_types: tuple[type, ...] = ()) -> BaseCheckpointSaver
+```
+
+Deprecated no-op: returns *checkpointer* unchanged.

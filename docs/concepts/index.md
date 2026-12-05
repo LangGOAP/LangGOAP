@@ -571,6 +571,24 @@ renders a plan, and `langgoap deploy-init` writes a LangGraph deployment.
 `langgraph dev` serves the graph with an `/mcp` endpoint and `langgraph
 deploy` ships it to LangGraph Platform.
 
+**Reviewing plan changes in pull requests.** Planning is deterministic and
+needs no model, so the plan for a canonical goal can be pinned like a UI
+snapshot. `langgoap plan shop:ACTIONS shop:CHECKOUT --snapshot
+plans/checkout.json` records the plan's actions, total cost and strategy
+on its first run; later runs exit 1 with a unified diff when a catalog
+change altered the plan, and `--update` accepts the change, so the new
+snapshot appears in the pull request next to the change that caused it.
+Inside pytest, `langgoap.testing.assert_plan_snapshot(plan, path)` does the
+same (accept with `update=True` or `LANGGOAP_UPDATE_SNAPSHOTS=1`):
+
+```python
+from langgoap import plan
+from langgoap.testing import assert_plan_snapshot
+
+def test_checkout_plan():
+    assert_plan_snapshot(plan(START, CHECKOUT, ACTIONS), "tests/plans/checkout.json")
+```
+
 ## Deep Agents and tool interop
 
 LangGOAP graphs compose with the LangChain ecosystem in both directions.
