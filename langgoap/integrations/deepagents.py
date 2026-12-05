@@ -63,6 +63,29 @@ def _entry_field(entry: Any, name: str, default: Any = None) -> Any:
     return getattr(entry, name, default)
 
 
+_ROLE_ORDER = ("decision", "perception", "language")
+
+
+def _format_calls_by_role(by_role: dict[str, Any]) -> list[str]:
+    """Model calls per role, decision first and always shown (issue #167)."""
+    roles = [*_ROLE_ORDER, *sorted(r for r in by_role if r not in _ROLE_ORDER)]
+    lines = ["Model calls by role:"]
+    for role in roles:
+        entry = by_role.get(role)
+        if entry is None and role != "decision":
+            continue
+        entry = entry if isinstance(entry, dict) else {}
+        line = f"  {role}: {int(entry.get('calls', 0))} call(s)"
+        tokens = int(entry.get("tokens", 0))
+        if tokens:
+            line += f", {tokens} tokens"
+        cost = float(entry.get("cost_usd", 0.0))
+        if cost:
+            line += f", ${cost:.4f}"
+        lines.append(line)
+    return lines
+
+
 def format_goap_result(result: dict[str, Any]) -> str:
     """Format a ``GoapState`` result dict as a compact human-readable report.
 
@@ -99,6 +122,11 @@ def format_goap_result(result: dict[str, Any]) -> str:
             lines.append(line)
 
     world_state = result.get("world_state")
+    by_role = (world_state or {}).get("llm_calls_by_role")
+    if isinstance(by_role, dict) and by_role:
+        lines.append("")
+        lines.extend(_format_calls_by_role(by_role))
+
     if world_state:
         lines.append("")
         lines.append("Final world state:")

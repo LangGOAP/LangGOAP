@@ -26,7 +26,12 @@ def set_log_level(level: str | int) -> None:
 
 
 from langgoap.actions import ActionSpec, EffectFunction, GoapAction, goap_action
-from langgoap.callbacks import DEFAULT_COST_PER_1K_TOKENS, CostAccumulator
+from langgoap.callbacks import (
+    DEFAULT_COST_PER_1K_TOKENS,
+    CostAccumulator,
+    current_llm_role,
+    llm_role,
+)
 from langgoap.conditions import (
     AsyncConditionResolver,
     ConditionResolver,
@@ -199,6 +204,7 @@ from langgoap.termination import (
     TerminationPolicy,
 )
 from langgoap.tracing import (
+    DecisionLogTracer,
     LangSmithTracer,
     LoggingTracer,
     MultiTracer,
@@ -340,6 +346,8 @@ __all__ = [
     "run_guards_sync",
     # LLM cost / token accounting
     "CostAccumulator",
+    "llm_role",
+    "current_llm_role",
     "DEFAULT_COST_PER_1K_TOKENS",
     # Action QoS / retry policy
     "ActionQos",
@@ -401,6 +409,7 @@ __all__ = [
     "LoggingTracer",
     "MultiTracer",
     "LangSmithTracer",
+    "DecisionLogTracer",
     "current_thread_id",
     # Execution history
     "ExecutionRecord",

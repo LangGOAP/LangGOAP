@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Model calls by role (#167): `CostAccumulator` totals calls, tokens and
+  cost per role under `world_state["llm_calls_by_role"]`. The role comes
+  from the call's `metadata["llm_role"]`, else the running action's
+  `metadata["llm_role"]` (the executor enters `llm_role(...)` around it),
+  else `CostAccumulator(default_role=...)`, else `"unattributed"`.
+  `GoalInterpreter` calls count as `decision`. `GoapResult.summary()`
+  lists the split, always showing `decision`.
+- `DecisionLogTracer` (#167): one JSON-native record per plan, re-plan and
+  failed planning round, keyed per thread, to a JSONL file, a `BaseStore`
+  namespace and an in-memory `records` list.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as

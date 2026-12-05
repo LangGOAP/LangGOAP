@@ -12,6 +12,7 @@ from langgraph.errors import GraphBubbleUp
 
 from langgoap._worker import run_in_worker
 from langgoap.actions import ActionSpec, ensure_unique_action_names
+from langgoap.callbacks import LLM_ROLE_METADATA_KEY, llm_role
 from langgoap.graph.nodes._execution import (
     HistoryState,
     Observation,
@@ -408,7 +409,8 @@ def _execute_with_retries_sync(
     for attempt in range(1, max_attempts + 1):
         try:
             if action.execute is not None:
-                return action.execute(world_state)
+                with llm_role(action_llm_role(action)):
+                    return action.execute(world_state)
             return None
         except (
             GraphBubbleUp
@@ -440,7 +442,8 @@ async def _execute_with_retries_async(
     last_exc: BaseException | None = None
     for attempt in range(1, max_attempts + 1):
         try:
-            return await async_execute_action(action, world_state)
+            with llm_role(action_llm_role(action)):
+                return await async_execute_action(action, world_state)
         except (
             GraphBubbleUp
         ):  # interrupt() inside an action: let LangGraph pause the graph
@@ -454,6 +457,12 @@ async def _execute_with_retries_async(
             await asyncio.sleep(backoff_ms / 1000.0)
     assert last_exc is not None  # pragma: no cover - guarded by ActionQos validator
     raise last_exc
+
+
+def action_llm_role(action: ActionSpec) -> str | None:
+    """The role an action declares for its model calls (``metadata["llm_role"]``)."""
+    role = (action.metadata or {}).get(LLM_ROLE_METADATA_KEY)
+    return None if role is None else str(role)
 
 
 async def async_execute_action(action: ActionSpec, world_state: dict[str, Any]) -> Any:
