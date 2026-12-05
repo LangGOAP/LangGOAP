@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Trace-to-GOAP distillation (#162), in `langgoap.distill`: `record_trace` /
+  `arecord_trace` keep each node run of a compiled `StateGraph` (state seen,
+  update written); `distill_actions` induces one `ActionCandidate` per node
+  (preconditions: facts that held every time; effects: facts always
+  written the same; differing writes become observed outcomes, one action
+  each via `determinized()`), keeping free text, lists and inputs out of
+  the model; `replay_fidelity` checks the model against traces, held-out
+  ones included; `render_catalog` writes the candidates as Python for
+  review. Nothing is applied automatically.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
