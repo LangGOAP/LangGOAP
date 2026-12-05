@@ -571,6 +571,15 @@ renders a plan, and `langgoap deploy-init` writes a LangGraph deployment.
 `langgraph dev` serves the graph with an `/mcp` endpoint and `langgraph
 deploy` ships it to LangGraph Platform.
 
+**Distilling a catalog from an existing graph.** `langgoap.distill`
+records runs of a compiled `StateGraph`, induces candidate actions
+(preconditions that held every time a node ran, effects it wrote, one
+action per observed outcome), checks them with `replay_fidelity` on
+held-out runs and renders them as code to review. The LLM calls stay in the
+nodes; only the orchestration is modeled. Equality conditions cannot express
+"after A *or* B", so review the preconditions of nodes reached by several
+paths.
+
 ## Deep Agents and tool interop
 
 LangGOAP graphs compose with the LangChain ecosystem in both directions.
