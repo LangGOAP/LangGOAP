@@ -318,8 +318,13 @@ class GoapPlanner:
         record_expansions: bool = False,
         stuck_handlers: "list[StuckHandler] | None" = None,
         max_stuck_iterations: int = 3,
+        default_goal: GoalSpec | MultiGoal | None = None,
     ) -> None:
         from langgoap.stuck import MulticastStuckHandler
+
+        # The graph's ``goal=`` (#148): used when the input carries none, so a
+        # compiled agent built with a goal runs from ``{"world_state": ...}``.
+        self._default_goal = default_goal
 
         ensure_unique_action_names(actions)
         self.actions = actions
@@ -1063,6 +1068,10 @@ class GoapPlanner:
         # the node and serialise the update on the way out.
         raw_keys = set(state)
         state = rehydrate_state(state, self._actions_by_name)
+        injected_goal = None
+        if state.get("goal") is None and self._default_goal is not None:
+            injected_goal = self._default_goal
+            state = {**state, "goal": injected_goal}
         # Anchor the wall-clock budget on the first planner invocation
         # so MaxWallClockPolicy has a stable start time.  Epoch seconds, not
         # ``time.monotonic()``: the anchor is checkpointed and may be read
@@ -1118,6 +1127,8 @@ class GoapPlanner:
             updates["world_state"] = observed_ws
         if new_wall_clock_anchor is not None:
             updates.setdefault("wall_clock_started_at", new_wall_clock_anchor)
+        if injected_goal is not None:
+            updates.setdefault("goal", injected_goal)
         _fill_missing_defaults(raw_keys, updates)
         return serialize_updates(updates)
 
@@ -1125,6 +1136,10 @@ class GoapPlanner:
         """Async entry point \u2014 fires async tracer hooks."""
         raw_keys = set(state)
         state = rehydrate_state(state, self._actions_by_name)
+        injected_goal = None
+        if state.get("goal") is None and self._default_goal is not None:
+            injected_goal = self._default_goal
+            state = {**state, "goal": injected_goal}
         new_wall_clock_anchor: float | None = None
         if state.get("wall_clock_started_at") is None:
             new_wall_clock_anchor = time.time()
@@ -1172,6 +1187,8 @@ class GoapPlanner:
             updates["world_state"] = observed_ws
         if new_wall_clock_anchor is not None:
             updates.setdefault("wall_clock_started_at", new_wall_clock_anchor)
+        if injected_goal is not None:
+            updates.setdefault("goal", injected_goal)
         _fill_missing_defaults(raw_keys, updates)
         return serialize_updates(updates)
 

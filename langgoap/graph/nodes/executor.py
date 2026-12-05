@@ -83,7 +83,7 @@ class GoapExecutor:
             growth with rich world states (issue #74); the realised cost is
             recorded separately, so accounting is unaffected.
         sensors: The graph's sensors, asked after an action when
-            ``effects="observed"`` and by every wait (issue #96).
+            ``effect_mode="observed"`` and by every wait (issue #96).
         effects: ``"declared"`` (default) believes a returned dict, else the
             declared effects.  ``"merged"`` applies the declared effects and
             merges a returned dict on top.  ``"observed"`` does the same, then

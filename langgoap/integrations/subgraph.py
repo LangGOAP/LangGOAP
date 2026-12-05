@@ -18,28 +18,17 @@ worker nodes — see the ``flexible_job_shop`` tutorial for an example.
 
 from __future__ import annotations
 
-import random
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import Any, cast
 
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from langgraph.graph import StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from langgoap.actions import ActionSpec
-from langgoap.conditions import AsyncConditionResolver, ConditionResolver
 from langgoap.goals import GoalSpec
 from langgoap.graph.builder import GoapGraph
-from langgoap.guards import ActionGuard, AsyncActionGuard
-from langgoap.history import StoreExecutionHistory
+from langgoap.graph.options import GoapOptions, split_options
 from langgoap.integrations._compile_options import _check_compile_kwargs
-from langgoap.planner.transitions import TransitionModel
-from langgoap.sensors import AsyncSensor, Sensor
-from langgoap.tracing import PlanningTracer
-
-if TYPE_CHECKING:
-    from langgoap.planner.strategy import PlanningStrategy
-    from langgoap.stuck import StuckHandler
-    from langgoap.termination import TerminationPolicy
 
 
 class GoapSubgraph:
@@ -74,40 +63,35 @@ class GoapSubgraph:
         actions: list[ActionSpec],
         goal: GoalSpec,
         *,
-        strategy: PlanningStrategy | None = None,
-        tracer: PlanningTracer | None = None,
-        history: StoreExecutionHistory | None = None,
-        sensors: list[Sensor | AsyncSensor] | None = None,
-        guards: list[ActionGuard | AsyncActionGuard] | None = None,
-        resolvers: list[ConditionResolver | AsyncConditionResolver] | None = None,
-        record_expansions: bool = False,
-        transition_model: TransitionModel | None = None,
-        rng: random.Random | None = None,
-        stuck_handlers: list[StuckHandler] | None = None,
-        max_stuck_iterations: int = 3,
-        termination_policies: list[TerminationPolicy] | None = None,
-        executor: Literal["sequential", "parallel"] = "sequential",
-        history_state: Literal["full", "delta", "planning"] = "full",
+        options: GoapOptions | None = None,
+        **kwargs: Any,
     ) -> None:
+        """Build the sub-graph.
+
+        Args:
+            actions: The sub-graph's actions.
+            goal: Its goal, also the graph's default goal, so the compiled
+                sub-graph runs from ``{"world_state": ...}``.
+            options: A :class:`~langgoap.graph.options.GoapOptions` with any
+                :class:`GoapGraph` option.
+            **kwargs: Any :class:`GoapOptions` field (``tracer=``,
+                ``strategy=``, ...), overriding ``options``.
+
+        Raises:
+            TypeError: For an unknown option, or a ``checkpointer`` (a
+                sub-graph uses its parent's; see :meth:`compile`).
+        """
+        resolved, _ = split_options("GoapSubgraph", options, kwargs)
+        if resolved.checkpointer is not None:
+            raise TypeError(
+                "GoapSubgraph does not take a checkpointer: a sub-graph uses its "
+                "parent graph's.  To run it standalone with one, pass "
+                "GoapSubgraph(...).compile(checkpointer=...)."
+            )
         self.actions = actions
         self.goal = goal
-        self.graph = GoapGraph(
-            actions=actions,
-            strategy=strategy,
-            tracer=tracer,
-            history=history,
-            sensors=sensors,
-            guards=guards,
-            resolvers=resolvers,
-            record_expansions=record_expansions,
-            transition_model=transition_model,
-            rng=rng,
-            stuck_handlers=stuck_handlers,
-            max_stuck_iterations=max_stuck_iterations,
-            termination_policies=termination_policies,
-            executor=executor,
-            history_state=history_state,
-        )
+        self.options = resolved.replace(goal=goal)
+        self.graph = GoapGraph(actions, options=self.options)
 
     def compile(self, **compile_kwargs: Any) -> CompiledStateGraph:
         """Compile the sub-graph.
@@ -136,20 +120,8 @@ def add_goap_subgraph(
     input_key: str = "world_state",
     output_key: str = "plan_result",
     compile_kwargs: dict[str, Any] | None = None,
-    strategy: PlanningStrategy | None = None,
-    tracer: PlanningTracer | None = None,
-    history: StoreExecutionHistory | None = None,
-    sensors: list[Sensor | AsyncSensor] | None = None,
-    guards: list[ActionGuard | AsyncActionGuard] | None = None,
-    resolvers: list[ConditionResolver | AsyncConditionResolver] | None = None,
-    record_expansions: bool = False,
-    transition_model: TransitionModel | None = None,
-    rng: random.Random | None = None,
-    stuck_handlers: list[StuckHandler] | None = None,
-    max_stuck_iterations: int = 3,
-    termination_policies: list[TerminationPolicy] | None = None,
-    executor: Literal["sequential", "parallel"] = "sequential",
-    history_state: Literal["full", "delta", "planning"] = "full",
+    options: GoapOptions | None = None,
+    **kwargs: Any,
 ) -> None:
     """Attach a GOAP sub-graph as a node inside a parent ``StateGraph``.
 
@@ -187,29 +159,11 @@ def add_goap_subgraph(
         compile_kwargs: Optional :meth:`GoapGraph.compile` options for the
             child (``interrupt_before`` / ``interrupt_after``; a
             checkpointer is normally inherited from the parent).
-        strategy, tracer, history, sensors, guards, resolvers,
-        record_expansions, transition_model, rng, stuck_handlers,
-        max_stuck_iterations, termination_policies, executor, history_state: Forwarded verbatim to
-            :class:`~langgoap.graph.builder.GoapGraph`; see its docstring.
+        options: A :class:`~langgoap.graph.options.GoapOptions` with any
+            :class:`GoapGraph` option.
+        **kwargs: Any :class:`GoapOptions` field, overriding ``options``.
     """
-    sub = GoapSubgraph(
-        actions=actions,
-        goal=goal,
-        strategy=strategy,
-        tracer=tracer,
-        history=history,
-        sensors=sensors,
-        guards=guards,
-        resolvers=resolvers,
-        record_expansions=record_expansions,
-        transition_model=transition_model,
-        rng=rng,
-        stuck_handlers=stuck_handlers,
-        max_stuck_iterations=max_stuck_iterations,
-        termination_policies=termination_policies,
-        executor=executor,
-        history_state=history_state,
-    )
+    sub = GoapSubgraph(actions, goal, options=options, **kwargs)
     _check_compile_kwargs("add_goap_subgraph", dict(compile_kwargs or {}))
     compiled_sub = sub.compile(**(compile_kwargs or {}))
 

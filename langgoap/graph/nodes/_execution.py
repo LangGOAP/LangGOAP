@@ -80,7 +80,7 @@ PRESENSED = "__langgoap_presensed__"
 
 def _validate_effects_mode(value: str) -> EffectsMode:
     if value not in EFFECTS_MODES:
-        raise ValueError(f"effects must be one of {EFFECTS_MODES}, got {value!r}")
+        raise ValueError(f"effect_mode must be one of {EFFECTS_MODES}, got {value!r}")
     return value  # type: ignore[return-value]
 
 
@@ -130,13 +130,13 @@ def _settle_wait(action: ActionSpec, result: dict[str, Any]) -> dict[str, Any]:
 class Observation:
     """What the executors do with an action's outcome (issue #96).
 
-    * ``effects="declared"`` (default): the pre-0.3.1 behaviour of
+    * ``effect_mode="declared"`` (default): the pre-0.3.1 behaviour of
       :func:`_apply_result`: a returned dict is the truth, otherwise the
       declared effects are.
-    * ``effects="merged"`` (issue #97): the declared effects are applied and
+    * ``effect_mode="merged"`` (issue #97): the declared effects are applied and
       a returned dict is merged on top, so an action returns only what it
       adds or what differs.
-    * ``effects="observed"``: as ``"merged"``, then the sensors are asked and
+    * ``effect_mode="observed"``: as ``"merged"``, then the sensors are asked and
       what they report for the action's keys wins.
     * a wait (``ActionSpec.wait``) pauses until a sensed value of one of its
       keys changes, whatever the mode.  Each resume runs ``on_resume`` and
@@ -265,7 +265,7 @@ class Observation:
         """Bring ``world_state`` to the action's outcome, in place.
 
         Returns ``True`` only when a returned dict was applied as the truth
-        (``effects="declared"``), the one case the default effect check covers.
+        (``effect_mode="declared"``), the one case the default effect check covers.
         """
         if action.is_wait:
             if isinstance(raw, dict):

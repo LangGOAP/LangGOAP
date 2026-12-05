@@ -148,7 +148,7 @@ class TestThreadIdInHooks:
             [ActionSpec("flip", {"sensed": True}, {"done": True})],
             goal=GOAL,
             sensors=[sense],
-            effects="observed",
+            effect_mode="observed",
             tracer=tracer,
         )
         graph.start(world_state={"sensed": True}, thread_id="sensor-1")

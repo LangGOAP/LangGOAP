@@ -7,6 +7,7 @@ together against a realistic multi-step tool pipeline.  This is the
 
 from __future__ import annotations
 
+import pytest
 from langchain_core.tools import tool
 
 from langgoap.actions import ActionSpec
@@ -74,34 +75,36 @@ def _wired_actions() -> list[ActionSpec]:
 
 class TestLayerA_PrebuiltAgent:
     def test_prebuilt_agent_runs_full_pipeline(self, driver: Driver) -> None:
-        agent = create_goap_agent(
-            tools=[
-                fetch_user_profile,
-                fetch_billing_info,
-                generate_report,
-                send_email,
-            ],
-            goal=GoalSpec(conditions={"email_sent": True}),
-            effects={
-                "fetch_user_profile": {"has_profile": True},
-                "fetch_billing_info": {"has_billing": True},
-                "generate_report": {"report_ready": True},
-                "send_email": {"email_sent": True},
-            },
-            preconditions={
-                "generate_report": {
-                    "has_profile": True,
-                    "has_billing": True,
+        # The deprecated per-tool maps keep working for one release (#148).
+        with pytest.warns(DeprecationWarning, match="ActionOverrides"):
+            agent = create_goap_agent(
+                tools=[
+                    fetch_user_profile,
+                    fetch_billing_info,
+                    generate_report,
+                    send_email,
+                ],
+                goal=GoalSpec(conditions={"email_sent": True}),
+                effects={
+                    "fetch_user_profile": {"has_profile": True},
+                    "fetch_billing_info": {"has_billing": True},
+                    "generate_report": {"report_ready": True},
+                    "send_email": {"email_sent": True},
                 },
-                "send_email": {"report_ready": True},
-            },
-            resources={
-                "fetch_user_profile": {"cost_usd": 0.01},
-                "fetch_billing_info": {"cost_usd": 0.01},
-                "generate_report": {"cost_usd": 0.05},
-                "send_email": {"cost_usd": 0.02},
-            },
-        )
+                preconditions={
+                    "generate_report": {
+                        "has_profile": True,
+                        "has_billing": True,
+                    },
+                    "send_email": {"report_ready": True},
+                },
+                resources={
+                    "fetch_user_profile": {"cost_usd": 0.01},
+                    "fetch_billing_info": {"cost_usd": 0.01},
+                    "generate_report": {"cost_usd": 0.05},
+                    "send_email": {"cost_usd": 0.02},
+                },
+            )
         result = driver.invoke_compiled(
             agent,
             {

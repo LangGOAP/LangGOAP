@@ -19,34 +19,22 @@ construction time, before the graph is compiled.
 from __future__ import annotations
 
 import logging
-import random
+import warnings
+from collections.abc import Mapping
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 
 from langgoap.actions import ActionSpec
-from langgoap.conditions import AsyncConditionResolver, ConditionResolver
 from langgoap.goals import GoalSpec
 from langgoap.graph.builder import GoapGraph
-from langgoap.guards import ActionGuard, AsyncActionGuard
-from langgoap.history import StoreExecutionHistory
-from langgoap.integrations._compile_options import (
-    _check_compile_kwargs,
-)
-from langgoap.integrations.tools import EffectValidator, goapify_tool
-from langgoap.planner.transitions import TransitionModel
+from langgoap.graph.options import GoapOptions, split_options
+from langgoap.integrations.tools import ActionOverrides, EffectValidator, goapify_tool
 from langgoap.qos import ActionQos
-from langgoap.sensors import AsyncSensor, Sensor
-from langgoap.tracing import PlanningTracer
 from langgoap.types import CostFunction
-
-if TYPE_CHECKING:
-    from langgoap.planner.strategy import PlanningStrategy
-    from langgoap.stuck import StuckHandler
-    from langgoap.termination import TerminationPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -54,11 +42,33 @@ logger = logging.getLogger(__name__)
 # re-exported here for callers that imported them from this module.
 
 
+#: The deprecated per-tool maps and the ``ActionOverrides`` field each fills.
+_LEGACY_MAPS: dict[str, str] = {
+    "preconditions": "preconditions",
+    "effects": "effects",
+    "resources": "resources",
+    "costs": "cost",
+    "result_keys": "result_key",
+    "max_retries": "max_retries",
+    "durations": "duration",
+    "effect_validators": "effect_validator",
+    "qos": "qos",
+    "require_human_approval": "require_human_approval",
+    "human_input_key": "human_input_key",
+    "can_rerun": "can_rerun",
+    "read_only": "read_only",
+    "utility": "utility",
+    "metadata": "metadata",
+}
+
+
 def create_goap_agent(
     tools: list[BaseTool],
     goal: str | GoalSpec,
     *,
     llm: BaseChatModel | None = None,
+    actions: Mapping[str, ActionOverrides] | None = None,
+    options: GoapOptions | None = None,
     preconditions: dict[str, dict[str, Any]] | None = None,
     effects: dict[str, dict[str, Any]] | None = None,
     resources: dict[str, dict[str, float]] | None = None,
@@ -74,40 +84,21 @@ def create_goap_agent(
     read_only: dict[str, bool] | None = None,
     utility: dict[str, float | CostFunction] | None = None,
     metadata: dict[str, dict[str, Any]] | None = None,
-    strategy: PlanningStrategy | None = None,
-    tracer: PlanningTracer | None = None,
-    history: StoreExecutionHistory | None = None,
-    sensors: list[Sensor | AsyncSensor] | None = None,
-    guards: list[ActionGuard | AsyncActionGuard] | None = None,
-    resolvers: list[ConditionResolver | AsyncConditionResolver] | None = None,
-    record_expansions: bool = False,
-    transition_model: TransitionModel | None = None,
-    rng: random.Random | None = None,
-    stuck_handlers: list[StuckHandler] | None = None,
-    max_stuck_iterations: int = 3,
-    termination_policies: list[TerminationPolicy] | None = None,
-    executor: Literal["sequential", "parallel"] = "sequential",
-    history_state: Literal["full", "delta", "planning"] = "full",
-    **compile_kwargs: Any,
+    **kwargs: Any,
 ) -> CompiledStateGraph:
     """Create a compiled GOAP agent from a list of LangChain tools and a goal.
 
     The returned graph exposes LangGraph's ``invoke`` / ``ainvoke`` and
     returns the JSON-native :class:`~langgoap.graph.state.GoapStateChannels`
     form (``plan`` and ``execution_history`` entries are dicts); use
-    :func:`langgoap.rehydrate_state` to get typed objects.  Pass the goal
-    as ``agent.goap_goal`` (or ``goal.to_dict()`` when a checkpointer is
-    attached, because LangGraph persists the raw input).
+    :func:`langgoap.rehydrate_state` to get typed objects.  The goal is the
+    graph's default, so ``agent.invoke({"world_state": {...}})`` works; an
+    input ``"goal"`` overrides it.
 
     **NL-at-invocation-time limitation**: the returned ``CompiledStateGraph``
-    only exposes LangGraph's ``invoke({"goal": GoalSpec, "world_state":
-    dict})`` and ``ainvoke`` interfaces.  It does **not** have
-    :meth:`~langgoap.graph.builder.GoapGraph.invoke_nl`, because that
-    method lives on the ``GoapGraph`` builder, not on the compiled
-    graph.  For single-shot NL execution pass ``goal=request_string``
-    directly (NL interpretation happens once at construction).  For
-    repeated NL-driven invocations against the same tool set,
-    construct a :class:`GoapGraph` directly and use ``invoke_nl()``.
+    has no :meth:`~langgoap.graph.builder.GoapGraph.invoke_nl`.  For
+    single-shot NL execution pass ``goal=request_string`` (interpreted once,
+    at construction); for repeated NL requests build a :class:`GoapGraph`.
 
     Args:
         tools: The LangChain tools the agent may call.
@@ -115,176 +106,146 @@ def create_goap_agent(
             string, ``llm`` must be provided.
         llm: Chat model used to interpret a string goal.  Ignored when
             ``goal`` is already a :class:`GoalSpec`.
-        preconditions: Optional mapping of tool name → preconditions
-            dict.  Missing tools get empty preconditions.
-        effects: Optional mapping of tool name → effects dict.
-            Missing tools get empty effects.
-        resources: Optional mapping of tool name → resources dict.
-        costs: Optional mapping of tool name → action cost override.
-        result_keys: Optional mapping of tool name → world-state key
-            that should receive the tool's raw return value at
-            execution time.  Use this to wire one tool's output into
-            the next tool's input — e.g. ``{"research_topic":
-            "brief"}`` makes the return value of ``research_topic``
-            available to a downstream ``write_article(brief)`` tool
-            via ``world_state["brief"]``.  Planning is unaffected;
-            A* still reasons over the boolean flags in ``effects``.
-            A key here must not collide with any key declared for the
-            same tool in ``effects`` (see :func:`goapify_tool`).
-        max_retries: Optional mapping of tool name → planner-level
-            retry budget.  ``0`` (default) blacklists the action on
-            its first failure; ``N`` allows ``N`` extra planner-level
-            replans before blacklisting (i.e. ``N + 1`` total
-            failures).  This is the knob that lets a transient
-            failure trigger replanning without giving up entirely.
-        durations: Optional mapping of tool name → :class:`datetime.timedelta`.
-            Used by the CSP scheduler when computing parallel
-            execution windows.  Tools with no entry default to
-            instantaneous actions.
-        effect_validators: Optional mapping of tool name → callable
-            ``(pre_state, post_state) -> bool`` invoked after
-            execution.  Returning ``False`` signals the action did
-            not produce its declared effects (soft failure → replan).
-        qos: Optional mapping of tool name →
-            :class:`~langgoap.qos.ActionQos` retry / idempotency policy.
-        require_human_approval: Optional mapping of tool name → ``True``
-            (approve/deny gate) or a Pydantic ``BaseModel`` subclass
-            (typed form) that pauses the run with ``interrupt()`` before
-            the tool executes.
-        human_input_key: Optional mapping of tool name → world-state key
-            receiving the approved form.
-        can_rerun: Optional mapping of tool name → ``False`` for tools
-            that must not run twice in one run.
-        read_only: Optional mapping of tool name → ``True`` for tools
-            that do not mutate the world.
-        utility: Optional mapping of tool name → utility score for
-            :class:`~langgoap.planner.utility.UtilityStrategy`.
-        metadata: Optional mapping of tool name → free-form metadata dict.
-        strategy, tracer, history, sensors, guards, resolvers,
-        record_expansions, transition_model, rng, stuck_handlers,
-        max_stuck_iterations, termination_policies, executor, history_state: Forwarded verbatim to
-            :class:`~langgoap.graph.builder.GoapGraph`; see its docstring.
-        **compile_kwargs: Forwarded to :meth:`GoapGraph.compile`
-            (``checkpointer``, ``store``, ``interrupt_before``,
-            ``interrupt_after``).  Any other name raises ``TypeError``.
+        actions: Tool name -> :class:`~langgoap.integrations.tools.ActionOverrides`:
+            what each tool needs (``preconditions``), does (``effects``),
+            costs, where its result goes (``result_key``), and the rest of
+            :func:`goapify_tool`'s options.  A name that is not one of
+            ``tools`` raises ``ValueError``.  Tools without an entry get
+            empty preconditions and effects.
+        options: A :class:`~langgoap.graph.options.GoapOptions` with any
+            :class:`GoapGraph` option.  Its ``checkpointer`` compiles the
+            agent when no ``checkpointer=`` keyword is given.
+        preconditions, effects, resources, costs, result_keys, max_retries,
+        durations, effect_validators, qos, require_human_approval,
+        human_input_key, can_rerun, read_only, utility, metadata: Deprecated
+            per-tool maps (tool name -> value), kept for one minor release:
+            use ``actions=`` instead.  A tool name that is not one of
+            ``tools`` raises ``ValueError``; mixing them with ``actions=``
+            raises ``TypeError``.
+        **kwargs: Any :class:`GoapOptions` field (``tracer=``,
+            ``max_actions=``, ``effect_mode=``, ...), overriding ``options``,
+            and :meth:`GoapGraph.compile` options (``checkpointer``,
+            ``store``, ``interrupt_before``, ``interrupt_after``).  Any other
+            name raises ``TypeError``.
 
     Returns:
         A compiled :class:`CompiledStateGraph` ready for ``.invoke()``
-        or ``.ainvoke()``.  It carries two attributes for convenience:
-        ``goap_goal`` (the resolved :class:`GoalSpec`) and ``goap_actions``
-        (the wrapped :class:`ActionSpec` list, e.g. for
-        :func:`langgoap.rehydrate_state`).
+        or ``.ainvoke()``.  It carries ``goap_goal`` (the resolved
+        :class:`GoalSpec`) and ``goap_actions`` (the wrapped
+        :class:`ActionSpec` list, e.g. for :func:`langgoap.rehydrate_state`).
 
     Raises:
-        ValueError: If ``goal`` is a string but ``llm`` is ``None``.
-        TypeError: If ``**compile_kwargs`` contains a name that
-            :meth:`GoapGraph.compile` does not accept.
+        ValueError: ``goal`` is a string but ``llm`` is ``None``, or an
+            override names an unknown tool.
+        TypeError: An unknown keyword, or ``actions=`` mixed with the
+            deprecated maps.
     """
-    _check_compile_kwargs("create_goap_agent", compile_kwargs)
-    actions = _wrap_tools_as_actions(
-        tools,
-        preconditions=preconditions or {},
-        effects=effects or {},
-        resources=resources or {},
-        costs=costs or {},
-        result_keys=result_keys or {},
-        max_retries=max_retries or {},
-        durations=durations or {},
-        effect_validators=effect_validators or {},
-        qos=qos or {},
-        require_human_approval=require_human_approval or {},
-        human_input_key=human_input_key or {},
-        can_rerun=can_rerun or {},
-        read_only=read_only or {},
-        utility=utility or {},
-        metadata=metadata or {},
+    graph_options, compile_kwargs = split_options(
+        "create_goap_agent", options, kwargs, compile_ok=True
     )
-    resolved_goal = _resolve_goal(goal, llm=llm, actions=actions)
+    legacy = {
+        name: value
+        for name, value in (
+            ("preconditions", preconditions),
+            ("effects", effects),
+            ("resources", resources),
+            ("costs", costs),
+            ("result_keys", result_keys),
+            ("max_retries", max_retries),
+            ("durations", durations),
+            ("effect_validators", effect_validators),
+            ("qos", qos),
+            ("require_human_approval", require_human_approval),
+            ("human_input_key", human_input_key),
+            ("can_rerun", can_rerun),
+            ("read_only", read_only),
+            ("utility", utility),
+            ("metadata", metadata),
+        )
+        if value
+    }
+    overrides = _overrides(tools, actions, legacy)
+    wrapped = _wrap_tools_as_actions(tools, overrides)
+    resolved_goal = _resolve_goal(goal, llm=llm, actions=wrapped)
 
-    graph = GoapGraph(
-        actions=actions,
-        strategy=strategy,
-        tracer=tracer,
-        history=history,
-        sensors=sensors,
-        guards=guards,
-        resolvers=resolvers,
-        record_expansions=record_expansions,
-        transition_model=transition_model,
-        rng=rng,
-        stuck_handlers=stuck_handlers,
-        max_stuck_iterations=max_stuck_iterations,
-        termination_policies=termination_policies,
-        executor=executor,
-        history_state=history_state,
-    )
+    graph_options = graph_options.replace(goal=resolved_goal)
+    graph = GoapGraph(wrapped, options=graph_options)
+    if "checkpointer" not in compile_kwargs and graph_options.checkpointer is not None:
+        compile_kwargs["checkpointer"] = graph_options.checkpointer
     compiled = graph.compile(**compile_kwargs)
-    # Attach the resolved goal and the wrapped actions as public attributes
-    # so callers can pass the goal back to ``invoke({"goal":
-    # agent.goap_goal, ...})`` (the resolved goal is otherwise opaque when
-    # the input was a natural-language string) and rehydrate the JSON
-    # result with ``rehydrate_state(result, agent.goap_actions)``.
+    # The resolved goal (opaque when the input was a natural-language
+    # string) and the wrapped actions, for ``rehydrate_state``.
     setattr(compiled, "goap_goal", resolved_goal)
-    setattr(compiled, "goap_actions", actions)
+    setattr(compiled, "goap_actions", wrapped)
     return compiled
 
 
-def _wrap_tools_as_actions(
+def _overrides(
     tools: list[BaseTool],
-    *,
-    preconditions: dict[str, dict[str, Any]],
-    effects: dict[str, dict[str, Any]],
-    resources: dict[str, dict[str, float]],
-    costs: dict[str, float],
-    result_keys: dict[str, str],
-    max_retries: dict[str, int],
-    durations: dict[str, timedelta],
-    effect_validators: dict[str, EffectValidator],
-    qos: dict[str, ActionQos],
-    require_human_approval: dict[str, bool | type],
-    human_input_key: dict[str, str],
-    can_rerun: dict[str, bool],
-    read_only: dict[str, bool],
-    utility: dict[str, float | CostFunction],
-    metadata: dict[str, dict[str, Any]],
+    actions: Mapping[str, ActionOverrides] | None,
+    legacy: dict[str, dict[str, Any]],
+) -> dict[str, ActionOverrides]:
+    """Per-tool overrides from ``actions=`` or the deprecated maps; names checked."""
+    known = {t.name for t in tools}
+    if actions is not None and legacy:
+        raise TypeError(
+            "create_goap_agent got actions= and the deprecated per-tool maps "
+            f"{sorted(legacy)}; move those into ActionOverrides in actions=."
+        )
+    if legacy:
+        warnings.warn(
+            f"create_goap_agent's per-tool maps ({', '.join(sorted(legacy))}) are "
+            "deprecated: pass actions={tool_name: ActionOverrides(...)} instead. "
+            "They go away in the next minor release.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        fields_by_tool: dict[str, dict[str, Any]] = {}
+        for map_name, per_tool in legacy.items():
+            for tool_name, value in per_tool.items():
+                fields_by_tool.setdefault(tool_name, {})[_LEGACY_MAPS[map_name]] = value
+        _check_tool_names(known, fields_by_tool, "a per-tool map")
+        return {name: ActionOverrides(**kw) for name, kw in fields_by_tool.items()}
+    chosen = dict(actions or {})
+    _check_tool_names(known, chosen, "actions=")
+    for name, value in chosen.items():
+        if not isinstance(value, ActionOverrides):
+            raise TypeError(
+                f"create_goap_agent(actions=...)[{name!r}] must be an "
+                f"ActionOverrides, got {type(value).__name__}"
+            )
+    return chosen
+
+
+def _check_tool_names(known: set[str], given: Mapping[str, Any], where: str) -> None:
+    unknown = sorted(set(given) - known)
+    if unknown:
+        raise ValueError(
+            f"create_goap_agent: {where} names unknown tool(s) {unknown}; the "
+            f"tools are {sorted(known)}."
+        )
+
+
+def _wrap_tools_as_actions(
+    tools: list[BaseTool], overrides: Mapping[str, ActionOverrides]
 ) -> list[ActionSpec]:
     """Wrap every tool with ``goapify_tool`` and warn on empty-effect tools."""
-    actions: list[ActionSpec] = []
+    wrapped: list[ActionSpec] = []
     tools_without_eff: list[str] = []
     for tool in tools:
-        tool_eff = effects.get(tool.name)
-        tool_res = resources.get(tool.name)
-        if not tool_eff and not tool_res:
+        override = overrides.get(tool.name) or ActionOverrides()
+        if not override.effects and not override.resources:
             tools_without_eff.append(tool.name)
-        actions.append(
-            goapify_tool(
-                tool,
-                preconditions=preconditions.get(tool.name),
-                effects=tool_eff,
-                cost=costs.get(tool.name, 1.0),
-                resources=tool_res,
-                result_key=result_keys.get(tool.name),
-                max_retries=max_retries.get(tool.name, 0),
-                duration=durations.get(tool.name),
-                effect_validator=effect_validators.get(tool.name),
-                qos=qos.get(tool.name),
-                require_human_approval=require_human_approval.get(tool.name, False),
-                human_input_key=human_input_key.get(tool.name),
-                can_rerun=can_rerun.get(tool.name, True),
-                read_only=read_only.get(tool.name, False),
-                utility=utility.get(tool.name),
-                metadata=metadata.get(tool.name),
-            )
-        )
+        wrapped.append(goapify_tool(tool, **override.as_kwargs()))
     if tools_without_eff:
         logger.warning(
             "create_goap_agent: the following tools have no effects or "
             "resources declared and will be treated as no-op actions by "
-            "the planner: %s. Pass effects={<tool>: {...}} to make them "
-            "plan-visible.",
+            "the planner: %s. Pass actions={<tool>: ActionOverrides(effects="
+            "{...})} to make them plan-visible.",
             tools_without_eff,
         )
-    return actions
+    return wrapped
 
 
 def _resolve_goal(

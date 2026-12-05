@@ -10,6 +10,7 @@ import inspect
 import logging
 import random
 import threading
+import warnings
 from collections import OrderedDict, deque
 from typing import (
     TYPE_CHECKING,
@@ -23,6 +24,7 @@ from typing import (
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig, RunnableLambda
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -44,6 +46,7 @@ from langgoap.graph.nodes._execution import (
     _validate_effects_mode,
     _validate_history_state,
 )
+from langgoap.graph.options import GoapOptions
 from langgoap.graph.state import (
     _HISTORY_RESET_SENTINEL,
     GoapResult,
@@ -162,7 +165,8 @@ class GoapGraph:
             :class:`~langgoap.goals.GoalSpec`, a
             :class:`~langgoap.goals.MultiGoal`, or a plain mapping of
             conditions.
-        effects: Who says what an action did.  ``"declared"`` (default)
+        effect_mode: Who says what an action did (``effects=`` is its
+            deprecated alias).  ``"declared"`` (default)
             believes a returned dict, which must then set every declared
             effect key, else the declared effects.  ``"merged"`` applies the
             declared effects and merges a returned dict on top, so an action
@@ -178,6 +182,9 @@ class GoapGraph:
         checkpointer: Checkpointer for the thread API (:meth:`start`,
             :meth:`notify`, :meth:`resume`, :meth:`waiting`).  Defaults to an
             in-memory saver.  :meth:`compile` keeps taking its own.
+        options: A :class:`~langgoap.graph.options.GoapOptions` carrying any
+            of these options; keywords that differ from their default
+            override it (#148).
         on_stop: ``(thread_id, state) -> None`` called whenever a run made
             through the thread API stops: at the goal, at a wait, at a
             question for a person, or on failure.
@@ -218,21 +225,90 @@ class GoapGraph:
         executor: Literal["sequential", "parallel"] = "sequential",
         history_state: Literal["full", "delta", "planning"] = "full",
         goal: GoalSpec | MultiGoal | Mapping[str, Any] | None = None,
-        effects: Literal["declared", "merged", "observed"] = "declared",
+        effects: Literal["declared", "merged", "observed"] | None = None,
         always_observe: Iterable[str] = (),
         max_actions: int | None = None,
         checkpointer: Checkpointer | None = None,
         on_stop: Callable[[str, GoapResult], Any] | None = None,
+        effect_mode: Literal["declared", "merged", "observed"] | None = None,
+        options: GoapOptions | None = None,
     ) -> None:
+        for action in actions:
+            if isinstance(action, BaseTool):
+                raise TypeError(
+                    f"GoapGraph got the LangChain tool {action.name!r}; wrap it "
+                    "with goapify_tool(tool, preconditions=..., effects=...) to "
+                    "give the planner its preconditions and effects, or build "
+                    "the graph with create_goap_agent(tools, goal, actions=...)."
+                )
+        if effects is not None:
+            if effect_mode is not None:
+                raise TypeError(
+                    "GoapGraph got both effect_mode= and effects=; pass "
+                    "effect_mode= only (effects= is its deprecated alias)."
+                )
+            warnings.warn(
+                "GoapGraph(effects=...) is deprecated: use effect_mode=... (same "
+                "values). The alias goes away in the next minor release.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            effect_mode = effects
+        # One path for every option (#148): keywords that differ from their
+        # default override ``options``.
+        resolved = (options or GoapOptions()).merged(
+            {
+                "strategy": strategy,
+                "tracer": tracer,
+                "history": history,
+                "sensors": sensors,
+                "guards": guards,
+                "resolvers": resolvers,
+                "record_expansions": record_expansions,
+                "transition_model": transition_model,
+                "rng": rng,
+                "stuck_handlers": stuck_handlers,
+                "max_stuck_iterations": max_stuck_iterations,
+                "termination_policies": termination_policies,
+                "executor": executor,
+                "history_state": history_state,
+                "goal": goal,
+                "always_observe": always_observe,
+                "max_actions": max_actions,
+                "checkpointer": checkpointer,
+                "on_stop": on_stop,
+                "effect_mode": effect_mode or "declared",
+            }
+        )
+        strategy = resolved.strategy
+        tracer = resolved.tracer
+        history = resolved.history
+        sensors = resolved.sensors
+        guards = resolved.guards
+        resolvers = resolved.resolvers
+        record_expansions = resolved.record_expansions
+        transition_model = resolved.transition_model
+        rng = resolved.rng
+        stuck_handlers = resolved.stuck_handlers
+        max_stuck_iterations = resolved.max_stuck_iterations
+        termination_policies = resolved.termination_policies
+        executor = resolved.executor
+        history_state = resolved.history_state
+        goal = resolved.goal
+        always_observe = resolved.always_observe
+        max_actions = resolved.max_actions
+        checkpointer = resolved.checkpointer
+        on_stop = resolved.on_stop
+        mode = resolved.effect_mode
         ensure_unique_action_names(actions)
         self._history_state = _validate_history_state(history_state)
-        self._effects = _validate_effects_mode(effects)
+        self._effects = _validate_effects_mode(mode)
         if isinstance(always_observe, str):
             raise TypeError("always_observe must be an iterable of state keys")
         self._always_observe = tuple(always_observe)
         if self._effects == "observed" and not sensors:
             raise ValueError(
-                'effects="observed" needs sensors: they are what reports an '
+                'effect_mode="observed" needs sensors: they are what reports an '
                 "action's outcome."
             )
         waits = [a.name for a in actions if a.is_wait]
@@ -342,6 +418,7 @@ class GoapGraph:
             record_expansions=self._record_expansions,
             stuck_handlers=self._stuck_handlers,
             max_stuck_iterations=self._max_stuck_iterations,
+            default_goal=(self._resolve_goal(None) if self._goal is not None else None),
         )
         executor_cls = (
             ParallelGoapExecutor if self._executor_kind == "parallel" else GoapExecutor

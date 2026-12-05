@@ -206,7 +206,7 @@ class TestIssue127ScheduledReplans:
         g = GoapGraph(
             [poke],
             sensors=[lambda ws: dict(world)],
-            effects="observed",
+            effect_mode="observed",
             tracer=tracer,
         )
         r = _run(g, goal, world, driver, config={"recursion_limit": 120})
@@ -285,7 +285,7 @@ class TestIssue128FavourableDeviations:
         g = GoapGraph(
             acts,
             sensors=sensors,
-            effects="observed",
+            effect_mode="observed",
             tracer=MultiTracer([tracer, legacy]),
         )
         r = _run(
@@ -348,7 +348,7 @@ class TestIssue128FavourableDeviations:
             ActionSpec("shelter", {"weather": "storm"}, {"sheltered": True})
         ]
 
-        g = GoapGraph(acts, sensors=[lambda ws: dict(world)], effects="observed")
+        g = GoapGraph(acts, sensors=[lambda ws: dict(world)], effect_mode="observed")
         r = _run(
             g,
             GoalSpec(
@@ -384,7 +384,7 @@ class TestIssue128FavourableDeviations:
         g = GoapGraph(
             acts,
             sensors=[lambda ws: dict(world)],
-            effects="observed",
+            effect_mode="observed",
             tracer=tracer,
         )
         r = _run(
@@ -409,7 +409,7 @@ class TestIssue128FavourableDeviations:
         self, driver: str
     ) -> None:
         acts, ws, sensors = _skip_ahead_setup(26)
-        g = GoapGraph(acts, sensors=sensors, effects="observed")
+        g = GoapGraph(acts, sensors=sensors, effect_mode="observed")
         r = _run(
             g,
             GoalSpec(

@@ -49,6 +49,7 @@ from tutorial_examples.deep_research_agent import (
 )
 
 from langgoap import (
+    ActionOverrides,
     ActionSpec,
     ExecutionRecord,
     GoapGraph,
@@ -139,6 +140,23 @@ class TestResearchWorkspaceUnit:
 # ---------------------------------------------------------------------------
 
 
+def _overrides() -> dict[str, ActionOverrides]:
+    """The tutorial's preconditions, effects and costs as per-tool overrides."""
+    pre, eff, costs = (
+        deep_research_preconditions(),
+        deep_research_effects(),
+        deep_research_costs(),
+    )
+    return {
+        name: ActionOverrides(
+            preconditions=pre.get(name),
+            effects=eff.get(name),
+            cost=costs.get(name, 1.0),
+        )
+        for name in {*pre, *eff, *costs}
+    }
+
+
 class TestDeepResearchLayerA:
     """End-to-end Layer A wiring via ``create_goap_agent``."""
 
@@ -148,9 +166,7 @@ class TestDeepResearchLayerA:
         agent = create_goap_agent(
             tools=deep_research_tools(workspace),
             goal=deep_research_goal(),
-            preconditions=deep_research_preconditions(),
-            effects=deep_research_effects(),
-            costs=deep_research_costs(),
+            actions=_overrides(),
         )
         result = agent.invoke(
             {
@@ -176,9 +192,7 @@ class TestDeepResearchLayerA:
         agent = create_goap_agent(
             tools=deep_research_tools(workspace),
             goal=deep_research_goal(),
-            preconditions=deep_research_preconditions(),
-            effects=deep_research_effects(),
-            costs=deep_research_costs(),
+            actions=_overrides(),
         )
         result = agent.invoke(
             {
@@ -221,9 +235,7 @@ class TestDeepResearchLayerA:
         agent = create_goap_agent(
             tools=deep_research_tools(workspace),
             goal=deep_research_goal(),
-            preconditions=deep_research_preconditions(),
-            effects=deep_research_effects(),
-            costs=deep_research_costs(),
+            actions=_overrides(),
         )
         result = await agent.ainvoke(
             {
