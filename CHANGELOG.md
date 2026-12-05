@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Shadow mode (#165): `langgoap.shadow.shadow_run` / `ashadow_run` run an
+  existing LangGraph agent unchanged and plan alongside it at every step,
+  executing nothing; `compare_trajectory` does the same for a recorded run.
+  The `ShadowReport` names divergences (a different next action, steps
+  after the goal, unknown or inapplicable actions, no plan), the agreement
+  rate, and agent vs plan path cost. `tool_calls` maps a ReAct agent's tool
+  messages to actions.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
