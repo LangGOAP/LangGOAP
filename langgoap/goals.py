@@ -172,6 +172,19 @@ class GoalPolicy:
             permanently failing, human-denied, or guard-blocked action
             is never re-run; use ``ActionSpec.max_retries`` or an
             :class:`~langgoap.qos.ActionQos` for transient failures.
+        safe_goal: Where to go when the goal is lost (issue #143).  When
+            the run would end ``failed`` (an action failed with no
+            alternative, ``max_replans`` was exhausted) or ``no_plan``, the
+            planner re-plans from the current world to this goal and the
+            run ends ``compensated`` once it holds.  ``None`` (default)
+            ends the run as before.  A stop by a termination policy is not
+            compensated: compensating would act past the budget.
+            Applies to a :class:`GoalSpec` run; the sub-goals of a
+            :class:`MultiGoal` are not compensated.
+        compensate_with: Which actions may reach ``safe_goal``:
+            ``"compensating"`` (default) allows only the actions whose
+            ``compensates`` names an action that already ran; ``"any"``
+            allows the whole catalog.
     """
 
     replan_strategy: ReplanStrategy = ReplanStrategy.ON_DEVIATION
@@ -180,8 +193,21 @@ class GoalPolicy:
     max_favourable_replans: int = 0
     on_infeasible: Literal["fail", "execute"] = "fail"
     blacklist_fallback: bool = False
+    safe_goal: GoalSpec | None = None
+    compensate_with: Literal["compensating", "any"] = "compensating"
 
     def __post_init__(self) -> None:
+        if self.safe_goal is not None and not isinstance(self.safe_goal, GoalSpec):
+            raise TypeError(
+                "GoalPolicy.safe_goal must be a GoalSpec, got "
+                f"{type(self.safe_goal).__name__}; wrap the conditions: "
+                "safe_goal=GoalSpec({...})."
+            )
+        if self.compensate_with not in ("compensating", "any"):
+            raise ValueError(
+                "GoalPolicy.compensate_with must be 'compensating' or 'any', "
+                f"got {self.compensate_with!r}."
+            )
         if self.max_replans < 0:
             raise ValueError("max_replans must be >= 0 (0 disables the limit)")
         if self.max_favourable_replans < 0:
@@ -203,6 +229,10 @@ class GoalPolicy:
             "max_favourable_replans": self.max_favourable_replans,
             "on_infeasible": self.on_infeasible,
             "blacklist_fallback": self.blacklist_fallback,
+            "safe_goal": (
+                self.safe_goal.to_dict() if self.safe_goal is not None else None
+            ),
+            "compensate_with": self.compensate_with,
         }
 
     @classmethod
@@ -217,6 +247,12 @@ class GoalPolicy:
             max_favourable_replans=int(data.get("max_favourable_replans", 0)),
             on_infeasible=data.get("on_infeasible", "fail"),
             blacklist_fallback=bool(data.get("blacklist_fallback", False)),
+            safe_goal=(
+                GoalSpec.from_dict(data["safe_goal"])
+                if data.get("safe_goal") is not None
+                else None
+            ),
+            compensate_with=data.get("compensate_with", "compensating"),
         )
 
 

@@ -109,6 +109,11 @@ class ActionSpec:
         on_resume: For a wait, a callable ``(world_state) -> None`` (sync or
             async) run after every resume, before the sensors are asked.
         wait_payload: For a wait, extra entries for its interrupt payload.
+        compensates: Names of the actions this one undoes (a refund
+            compensates a charge).  A string is one name.  When a run fails
+            irrecoverably and its goal's policy has a ``safe_goal``, the
+            planner reaches the safe goal using only the actions that
+            compensate one that already ran (issue #143).
     """
 
     name: str = ""
@@ -142,8 +147,14 @@ class ActionSpec:
     is_wait: bool = False
     on_resume: Callable[..., Any] | None = None
     wait_payload: Mapping[str, Any] | None = None
+    # Compensation (issue #143)
+    compensates: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if isinstance(self.compensates, str):
+            object.__setattr__(self, "compensates", (self.compensates,))
+        else:
+            object.__setattr__(self, "compensates", tuple(self.compensates))
         if not self.name:
             function = self.execute if self.execute is not None else self.aexecute
             derived = getattr(function, "__name__", None)
@@ -291,6 +302,7 @@ class ActionSpec:
             "wait_payload": (
                 dict(self.wait_payload) if self.wait_payload is not None else None
             ),
+            "compensates": list(self.compensates),
         }
 
     @classmethod
@@ -323,6 +335,7 @@ class ActionSpec:
             qos=ActionQos.from_dict(qos) if qos is not None else None,
             can_rerun=bool(data.get("can_rerun", True)),
             read_only=bool(data.get("read_only", False)),
+            compensates=tuple(data.get("compensates") or ()),
             utility=data.get("utility"),
             require_human_approval=bool(data.get("require_human_approval", False)),
             human_input_key=data.get("human_input_key"),
@@ -526,6 +539,7 @@ def goap_action(
     qos: ActionQos | None = None,
     can_rerun: bool = True,
     read_only: bool = False,
+    compensates: str | Iterable[str] = (),
     utility: float | CostFunction | None = None,
     require_human_approval: bool | type = False,
     human_input_key: str | None = None,
@@ -597,6 +611,9 @@ def goap_action(
             qos=qos,
             can_rerun=can_rerun,
             read_only=read_only,
+            compensates=(
+                (compensates,) if isinstance(compensates, str) else tuple(compensates)
+            ),
             utility=utility,
             require_human_approval=require_human_approval,
             human_input_key=human_input_key,
@@ -647,6 +664,7 @@ class GoapAction:
     qos: ActionQos | None = None
     can_rerun: bool = True
     read_only: bool = False
+    compensates: tuple[str, ...] = ()
     utility: float | CostFunction | None = None
     require_human_approval: bool | type = False
     human_input_key: str | None = None
@@ -763,6 +781,7 @@ class GoapAction:
             qos=self.qos,
             can_rerun=self.can_rerun,
             read_only=self.read_only,
+            compensates=self.compensates,
             utility=self.utility,
             require_human_approval=self.require_human_approval,
             human_input_key=self.human_input_key,

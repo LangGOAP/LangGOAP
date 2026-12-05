@@ -256,6 +256,35 @@ def _resolve_replan_kind(state: GoapState) -> ReplanKind:
     return ReplanKind.FAILURE
 
 
+def _explain_compensation(
+    no_plan_dict: dict[str, Any], blacklisted: list[str], excluded: list[str]
+) -> None:
+    """Rewrite a compensation round's ``no_plan`` explanation truthfully.
+
+    The actions excluded because they compensate nothing that ran were not
+    blacklisted; report them apart and say what would let the safe goal be
+    reached.
+    """
+    real = [a for a in blacklisted if a not in excluded]
+    if real:
+        no_plan_dict["blacklisted_actions"] = real
+    else:
+        no_plan_dict.pop("blacklisted_actions", None)
+    for key in ("denied_actions", "spent_actions"):
+        names = [a for a in no_plan_dict.get(key) or () if a not in excluded]
+        if names:
+            no_plan_dict[key] = names
+        else:
+            no_plan_dict.pop(key, None)
+    no_plan_dict["excluded_actions"] = list(excluded)
+    no_plan_dict["suggestion"] = (
+        "No plan reaches the safe goal using only the actions that compensate "
+        "one that ran.  Declare ActionSpec(compensates=...) on the actions "
+        "that undo the executed steps, or set "
+        "GoalPolicy(compensate_with='any') to allow the whole catalog."
+    )
+
+
 def _is_strict_suffix(new_actions: list[str], remaining: list[str]) -> bool:
     """True when ``new_actions`` skips at least one step of ``remaining`` and keeps the tail."""
     if len(new_actions) >= len(remaining):
@@ -765,7 +794,11 @@ class GoapPlanner:
         # Only count a replan when a prior plan already existed.
         # The initial planning call is not a replan.
         existing_plan = state.get("plan")
-        was_replan = existing_plan is not None
+        # A compensation round re-plans even after ``no_plan`` left no plan.
+        was_replan = (
+            existing_plan is not None
+            or state.get("replan_kind") == ReplanKind.COMPENSATION.value
+        )
         replan_count = state.get("replan_count", 0)
         failure_replan_count = state.get("failure_replan_count", 0)
         replan_counts_by_kind: dict[str, int] = dict(
@@ -804,6 +837,19 @@ class GoapPlanner:
         for name in executed_once:
             if name not in blacklisted:
                 blacklisted.append(name)
+
+        # Compensating (#143): only the allowed actions may reach the safe
+        # goal.  They are excluded for this search only, never persisted.
+        compensation = state.get("compensation") or {}
+        allowed = compensation.get("allowed")
+        excluded: list[str] = []
+        if compensation and allowed is not None:
+            excluded = [
+                a.name
+                for a in self.actions
+                if a.name not in allowed and a.name not in blacklisted
+            ]
+            blacklisted.extend(excluded)
 
         # Resolve ``MultiGoal`` to an effective ``GoalSpec``.  The A*
         # planner and CSP pipeline never see ``MultiGoal`` directly \u2014
@@ -970,6 +1016,8 @@ class GoapPlanner:
                         no_plan_dict["suggestion"] = _blacklist_suggestion(
                             failed, spent, denied
                         )
+                if excluded:
+                    _explain_compensation(no_plan_dict, blacklisted, excluded)
                 logger.warning(
                     "No plan for goal %s: %s",
                     dict(effective_goal.conditions),

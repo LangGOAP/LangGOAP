@@ -29,6 +29,9 @@ class ReplanKind(str, enum.Enum):
     PLAN_EXHAUSTED = "plan_exhausted"
     FAVOURABLE_DEVIATION = "favourable_deviation"
     SCHEDULED = "scheduled"
+    #: A re-plan to the goal policy's ``safe_goal`` after an irrecoverable
+    #: failure (issue #143).
+    COMPENSATION = "compensation"
 
     @property
     def is_failure_driven(self) -> bool:
@@ -36,6 +39,7 @@ class ReplanKind(str, enum.Enum):
         return self not in (
             ReplanKind.FAVOURABLE_DEVIATION,
             ReplanKind.SCHEDULED,
+            ReplanKind.COMPENSATION,
         )
 
 
