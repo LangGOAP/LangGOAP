@@ -42,6 +42,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   what the service said mid-search. The concepts guide documents the
   pattern: a sensor reads the world, the cost reads the state.
 
+- `ActionSpec.wait(..., wakes_on=...)` (#122): the event kinds that can end
+  a wait, or a predicate on the event. A notify whose event the wait does
+  not listen to runs no `on_resume`, no sensor and no graph, and leaves the
+  thread as it is; the executor applies the same filter to a
+  `Command(resume=event)` sent to the compiled graph. An event without a
+  kind, a notify without an event, and a wait without `wakes_on` are looked
+  at as before. Also accepted by `goap_action` and `GoapAction`.
+
 ### Fixed
 
 - `GoapResult` is the one way to read a result from any entry point (#135).

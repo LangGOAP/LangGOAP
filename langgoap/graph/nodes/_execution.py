@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from langgraph.types import interrupt
 
-from langgoap.actions import ActionContractError, ActionSpec
+from langgoap.actions import ActionContractError, ActionSpec, wait_wakes_on
 from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.graph.nodes._helpers import logger
 from langgoap.graph.state import (
@@ -284,6 +284,8 @@ class Observation:
                     world_state.pop(key, None)
                 world_state.update(pre["updates"])
                 sensed = pre["sensed"]
+            elif not wait_wakes_on(action, resumed):  # not an event it hears (#122)
+                raise StillWaiting(action.name, world_state)
             else:
                 sensed = self.look_sync(action, world_state)
             fresh = self.changed(action, world_state, sensed)
@@ -331,6 +333,8 @@ class Observation:
                     world_state.pop(key, None)
                 world_state.update(pre["updates"])
                 sensed = pre["sensed"]
+            elif not wait_wakes_on(action, resumed):  # not an event it hears (#122)
+                raise StillWaiting(action.name, world_state)
             else:
                 sensed = await self.look_async(action, world_state)
             fresh = self.changed(action, world_state, sensed)
