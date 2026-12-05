@@ -53,12 +53,12 @@ You hand LangGOAP a goal in plain English and a bag of tools, and an LLM reads t
 
 ## Quickstart
 
-The snippet below wraps four LangChain tools and asks LangGOAP to publish an article. The LLM parses the natural-language goal exactly once into a symbolic target like `{"published": True}`, and from there A* takes over. The `preconditions` and `effects` dictionaries describe how each tool changes the world: a writer can only run once `have_brief` is true, and `research_topic` is what makes `have_brief` true in the first place. Two writers compete to satisfy the `have_draft` precondition — `write_article_fast` at `cost=1.0` and `write_article_premium` at `cost=5.0` — and A* picks the cheaper one. If the cheap writer fails at execution time, the executor blacklists it and the planner re-derives a fresh plan through the premium writer without any routing code on the caller's side. The `costs={...}` mapping is what makes that trade-off explicit; omitted tools default to `cost=1.0`, and the same numbers feed directly into the CSP layer when you want hard resource budgets like `cost_usd` or `tokens` — see [`examples/screencast/research_agent/`](examples/screencast/research_agent/) for that. Finally, `result_keys` plumbs each tool's return value into `world_state` under a chosen key, so `research_topic`'s output lands at `world_state["brief"]` where the next tool's `brief` argument can pick it up — the initial `world_state` only needs to seed the first tool's argument (`topic`).
+The snippet below wraps four LangChain tools and asks LangGOAP to publish an article. The LLM parses the natural-language goal exactly once into a symbolic target like `{"published": True}`, and from there A* takes over. Each tool's `ActionOverrides` in `actions=` says how it changes the world: its `preconditions` and `effects`: a writer can only run once `have_brief` is true, and `research_topic` is what makes `have_brief` true in the first place. Two writers compete to satisfy the `have_draft` precondition — `write_article_fast` at `cost=1.0` and `write_article_premium` at `cost=5.0` — and A* picks the cheaper one. If the cheap writer fails at execution time, the executor blacklists it and the planner re-derives a fresh plan through the premium writer without any routing code on the caller's side. The `cost=` on each `ActionOverrides` is what makes that trade-off explicit; omitted tools default to `cost=1.0`, and the same numbers feed directly into the CSP layer when you want hard resource budgets like `cost_usd` or `tokens` — see [`examples/screencast/research_agent/`](examples/screencast/research_agent/) for that. Finally, `result_key` plumbs a tool's return value into `world_state` under a chosen key, so `research_topic`'s output lands at `world_state["brief"]` where the next tool's `brief` argument can pick it up — the initial `world_state` only needs to seed the first tool's argument (`topic`).
 
 ```python
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
-from langgoap import GoapResult, create_goap_agent
+from langgoap import ActionOverrides, GoapResult, create_goap_agent
 
 # A small counter so the demo can simulate the cheap writer flaking out
 # on its first N invocations.  Flip `fail_fast_n_times` to 1 to see the
@@ -97,30 +97,28 @@ agent = create_goap_agent(
     tools=[research_topic, write_article_fast, write_article_premium, publish_article],
     goal="Publish an article about GOAP for LangGraph",
     llm=ChatOpenAI(model="gpt-4o-mini", temperature=0),
-    # Preconditions/effects keep the planner honest — never LLM-inferred.
-    preconditions={
-        "write_article_fast":    {"have_brief": True},
-        "write_article_premium": {"have_brief": True},
-        "publish_article":       {"have_draft": True},
-    },
-    effects={
-        "research_topic":        {"have_brief": True},
-        "write_article_fast":    {"have_draft": True},
-        "write_article_premium": {"have_draft": True},
-        "publish_article":       {"published":  True},
-    },
-    # A* minimizes total cost. Omitted tools default to cost=1.0.
-    costs={
-        "research_topic":        1.0,
-        "write_article_fast":    1.0,
-        "write_article_premium": 5.0,
-        "publish_article":       1.0,
-    },
-    # Wire each tool's return value into the next tool's input.
-    result_keys={
-        "research_topic":        "brief",
-        "write_article_fast":    "draft",
-        "write_article_premium": "draft",
+    # What each tool needs and does keeps the planner honest — never LLM-inferred.
+    # A* minimizes total cost (tools default to cost=1.0); result_key wires a
+    # tool's return value into the next tool's input.
+    actions={
+        "research_topic": ActionOverrides(
+            effects={"have_brief": True}, result_key="brief"
+        ),
+        "write_article_fast": ActionOverrides(
+            preconditions={"have_brief": True},
+            effects={"have_draft": True},
+            cost=1.0,
+            result_key="draft",
+        ),
+        "write_article_premium": ActionOverrides(
+            preconditions={"have_brief": True},
+            effects={"have_draft": True},
+            cost=5.0,
+            result_key="draft",
+        ),
+        "publish_article": ActionOverrides(
+            preconditions={"have_draft": True}, effects={"published": True}
+        ),
     },
 )
 

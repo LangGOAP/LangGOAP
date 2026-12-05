@@ -149,7 +149,7 @@ class ActionSpec:
         metadata: Arbitrary key-value metadata (description, tags, etc.).
         observe: Extra state keys to read from the sensors after this action
             runs, besides its effect keys.  Used with
-            ``GoapGraph(effects="observed")`` and by waits (issue #96).
+            ``GoapGraph(effect_mode="observed")`` and by waits (issue #96).
         is_wait: ``True`` for an action built with :meth:`wait`: the executor
             pauses the graph until a sensed value of one of the action's keys
             changes.
@@ -664,6 +664,30 @@ def ensure_unique_action_names(actions: Iterable[ActionSpec]) -> None:
         )
 
 
+def _require_world_state_parameter(func: Callable[..., Any]) -> None:
+    """Reject, at definition time, a function that cannot take the world state.
+
+    The executor calls ``execute(world_state)``; a function with no
+    positional parameter would only fail when the plan reaches it.  Extra
+    parameters (``runtime``, ``config``) are fine.
+    """
+    try:
+        params = inspect.signature(func).parameters.values()
+    except (TypeError, ValueError):  # no introspectable signature
+        return
+    positional = (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.VAR_POSITIONAL,
+    )
+    if not any(p.kind in positional for p in params):
+        raise TypeError(
+            f"@goap_action {getattr(func, '__name__', func)!r} takes no "
+            "positional parameter, but it is called with the world state: "
+            "define it as def name(state): ..."
+        )
+
+
 def goap_action(
     *,
     preconditions: dict[str, Any] | None = None,
@@ -733,6 +757,7 @@ def goap_action(
     """
 
     def wrapper(func: Callable[..., Any]) -> ActionSpec:
+        _require_world_state_parameter(func)
         is_async = inspect.iscoroutinefunction(func)
         return ActionSpec(
             name=name or func.__name__,

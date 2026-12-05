@@ -118,7 +118,7 @@ def _blacklist_suggestion(
             "action or its declaration, not a failure of the world, so retries "
             "do not apply: make execute() return the declared effects (or None "
             "to apply them), fix the declaration, or use "
-            'GoapGraph(effects="merged"). Run with strict_contracts=True to '
+            'GoapGraph(effect_mode="merged"). Run with strict_contracts=True to '
             "stop at the first broken contract."
         )
     if denied:
@@ -352,16 +352,24 @@ class GoapPlanner:
         max_stuck_iterations: int = 3,
         goals: Sequence[GoalSpec | MultiGoal] = (),
         strict_costs: bool = False,
+        default_goal: GoalSpec | MultiGoal | None = None,
     ) -> None:
         from langgoap.stuck import MulticastStuckHandler
 
         self._strict_costs = strict_costs
+        # The graph's ``goal=`` (#148): used when the input carries none, so a
+        # compiled agent built with a goal runs from ``{"world_state": ...}``.
+        self._default_goal = default_goal
 
         ensure_unique_action_names(actions)
         self.actions = actions
         # The graph's own goals, rebound by declarative form when a goal's
         # callables are no longer cached (#131).
         self._goals = tuple(goals)
+        if default_goal is not None and not any(g is default_goal for g in goals):
+            # An injected default is checkpointed like any input goal, so it
+            # must be rebindable the same way.
+            self._goals += (default_goal,)
 
         self._actions_by_name = {a.name: a for a in self.actions}
         # Resolvers answer questions the actions cannot: precondition keys
@@ -1155,6 +1163,10 @@ class GoapPlanner:
         state = rehydrate_state(
             state, self._actions_by_name, goals=self._goals, strict=True
         )
+        injected_goal = None
+        if state.get("goal") is None and self._default_goal is not None:
+            injected_goal = self._default_goal
+            state = {**state, "goal": injected_goal}
         # Anchor the wall-clock budget on the first planner invocation
         # so MaxWallClockPolicy has a stable start time.  Epoch seconds, not
         # ``time.monotonic()``: the anchor is checkpointed and may be read
@@ -1210,6 +1222,8 @@ class GoapPlanner:
             updates["world_state"] = observed_ws
         if new_wall_clock_anchor is not None:
             updates.setdefault("wall_clock_started_at", new_wall_clock_anchor)
+        if injected_goal is not None:
+            updates.setdefault("goal", injected_goal)
         _fill_missing_defaults(raw_keys, updates)
         return serialize_updates(updates)
 
@@ -1218,6 +1232,10 @@ class GoapPlanner:
         state = rehydrate_state(
             state, self._actions_by_name, goals=self._goals, strict=True
         )
+        injected_goal = None
+        if state.get("goal") is None and self._default_goal is not None:
+            injected_goal = self._default_goal
+            state = {**state, "goal": injected_goal}
         new_wall_clock_anchor: float | None = None
         if state.get("wall_clock_started_at") is None:
             new_wall_clock_anchor = time.time()
@@ -1265,6 +1283,8 @@ class GoapPlanner:
             updates["world_state"] = observed_ws
         if new_wall_clock_anchor is not None:
             updates.setdefault("wall_clock_started_at", new_wall_clock_anchor)
+        if injected_goal is not None:
+            updates.setdefault("goal", injected_goal)
         _fill_missing_defaults(raw_keys, updates)
         return serialize_updates(updates)
 

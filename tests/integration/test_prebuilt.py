@@ -18,6 +18,14 @@ from langgoap.goals import GoalSpec
 from langgoap.graph.state import plan_from_state, rehydrate_state
 from langgoap.integrations import create_goap_agent
 
+# This module pins create_goap_agent's per-tool maps (effects=, costs=, ...),
+# deprecated by #148 in favour of actions={name: ActionOverrides(...)} and
+# kept working for one minor release; tests/integration/test_goap_options.py
+# covers the new path and the warning itself.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:create_goap_agent's per-tool maps:DeprecationWarning"
+)
+
 # Repo-relative path where the README-companion artifacts (PNGs and
 # transcripts) live. The api-marked README test re-generates these so
 # the README stays in sync with the live behaviour of create_goap_agent.

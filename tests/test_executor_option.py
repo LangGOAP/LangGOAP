@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 from langchain_core.tools import tool
 
-from langgoap import ActionSpec, GoalSpec, GoapGraph
+from langgoap import ActionOverrides, ActionSpec, GoalSpec, GoapGraph
 from langgoap.integrations import GoapSubgraph, create_goap_agent
 
 
@@ -96,7 +96,7 @@ class TestExecutorOption:
         agent = create_goap_agent(
             tools=[gather],
             goal=GoalSpec(conditions={"has_data": True}),
-            effects={"gather": {"has_data": True}},
+            actions={"gather": ActionOverrides(effects={"has_data": True})},
             executor="parallel",
         )
         assert (

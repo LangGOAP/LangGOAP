@@ -117,7 +117,7 @@ def build(platform: Platform, tracer: Decisions) -> GoapGraph:
             platform.sense,
             lambda ws: {"settled": ws["courier"] or ws["refunded"]},
         ],
-        effects="observed",
+        effect_mode="observed",
         tracer=tracer,
         max_actions=20,
     )
@@ -319,7 +319,7 @@ def build_incident(world: Incident) -> GoapGraph:
         actions,
         goal={"delivered": True},
         sensors=[world.sense],
-        effects="observed",
+        effect_mode="observed",
         # Road reports matter to every step: a closure is seen after any action.
         always_observe=("route",),
         checkpointer=InMemorySaver(),

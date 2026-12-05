@@ -1,7 +1,7 @@
 """Drift detection: where actions' observed effects deviate from their declared ones.
 
 A catalog declares what each action does; the world sometimes disagrees.
-Under ``effects="observed"`` the sensors report what really happened, and in
+Under ``effect_mode="observed"`` the sensors report what really happened, and in
 every mode a returned dict can set a declared key to another value.  The
 observer re-plans on each deviation, but nothing says that ``assign_driver``
 leaves ``driver_assigned=False`` in 60 % of executions when
@@ -228,7 +228,7 @@ class DriftTracer(NullTracer):
     Example::
 
         drift = DriftTracer(by=("weather",))
-        graph = GoapGraph(actions, sensors=[...], effects="observed", tracer=drift)
+        graph = GoapGraph(actions, sensors=[...], effect_mode="observed", tracer=drift)
         ...  # many runs
         print(drift.report(actions).to_markdown())
     """

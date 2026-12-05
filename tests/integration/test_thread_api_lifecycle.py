@@ -311,14 +311,14 @@ class TestSharedCheckpointerCacheCoherence:
             actions,
             goal={"delivered": True},
             sensors=[lambda ws: {"ready": kitchen["ready"]}],
-            effects="observed",
+            effect_mode="observed",
             checkpointer=saver,
         )
         g2 = GoapGraph(
             actions,
             goal={"delivered": True},
             sensors=[lambda ws: {"ready": kitchen["ready"]}],
-            effects="observed",
+            effect_mode="observed",
             checkpointer=saver,
         )
 
@@ -351,14 +351,14 @@ class TestSharedCheckpointerCacheCoherence:
             actions,
             goal={"done": True},
             sensors=[lambda ws: {"done": flag["done"]}],
-            effects="observed",
+            effect_mode="observed",
             checkpointer=saver,
         )
         g2 = GoapGraph(
             actions,
             goal={"done": True},
             sensors=[lambda ws: {"done": flag["done"]}],
-            effects="observed",
+            effect_mode="observed",
             checkpointer=saver,
         )
 

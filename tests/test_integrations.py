@@ -25,6 +25,14 @@ from langgoap.integrations.tools import goapify_tool
 from langgoap.interpreter import InterpretedGoal
 from langgoap.testing import FakeStructuredModel
 
+# This module pins create_goap_agent's per-tool maps (effects=, costs=, ...),
+# deprecated by #148 in favour of actions={name: ActionOverrides(...)} and
+# kept working for one minor release; tests/integration/test_goap_options.py
+# covers the new path and the warning itself.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:create_goap_agent's per-tool maps:DeprecationWarning"
+)
+
 # ---------------------------------------------------------------------------
 # Inline mock tools (simple @tool functions for test isolation)
 # ---------------------------------------------------------------------------

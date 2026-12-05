@@ -576,7 +576,7 @@ When actions change a real system, what an action declares and what
 happened can differ, most steps wait for an outside event, and many runs are
 in flight at once. Three additions keep that out of application code.
 
-**Observed effects.** With `GoapGraph(..., sensors=[...], effects="observed")`
+**Observed effects.** With `GoapGraph(..., sensors=[...], effect_mode="observed")`
 the executor assumes an action's declared effects (and any dict it returns),
 then asks the sensors and lets what they report for the action's keys win.
 The action's keys are its effect keys, `ActionSpec(observe=...)` and the
@@ -584,15 +584,15 @@ graph's `always_observe`. An action no longer re-reads and returns its own
 facts, `execute` may return nothing, and a decision-only action needs no
 `execute` at all. Planning still searches over declared effects; a sensed
 value that contradicts the plan is the observer's deviation and leads to a
-re-plan. `effects="merged"` is the same without sensors: the declared
+re-plan. `effect_mode="merged"` is the same without sensors: the declared
 effects are applied and a returned dict is merged on top, so an action
-returns only what it adds. The default, `effects="declared"`, is the earlier
+returns only what it adds. The default, `effect_mode="declared"`, is the earlier
 behaviour: a returned dict is the truth and must set every declared effect
 key. As at
 planning time, a sensor that raises is logged and skipped, so its keys keep
 their assumed values.
 
-**The declared-effects contract.** Under `effects="declared"`, `execute`
+**The declared-effects contract.** Under `effect_mode="declared"`, `execute`
 answers in one of three ways:
 
 | `execute` returns | Meaning |
@@ -603,7 +603,7 @@ answers in one of three ways:
 
 A partial dict is not merged with the declaration by default: a forgotten
 key is more often a bug than an intent, and filling it in would hide it. Ask
-for the merge with `effects="merged"`.
+for the merge with `effect_mode="merged"`.
 
 **Why an action failed.** Every failed `ActionResult` has a `failure_kind`
 (`FailureKind`), and the runtime acts on it rather than on the error text:
@@ -717,7 +717,7 @@ large store notify the thread ids the application already knows instead.
 
 ```python
 graph = GoapGraph(actions, goal={"delivered": True}, sensors=[read_platform],
-                  effects="observed", max_actions=60, on_stop=after)
+                  effect_mode="observed", max_actions=60, on_stop=after)
 graph.start({"order_id": "o-1"}, thread_id="o-1")
 graph.notify("o-1", event)            # wakes a wait; never answers a question
 graph.resume(True, thread_id="o-1")   # answers an approval or a form; never ends a wait
@@ -827,7 +827,7 @@ module:START -i module:INVARIANTS` prints it and exits 1 on a violation
 (`--fail-on-spof` also on a single point of failure), so it can gate CI.
 Verification is relative to the declared model: sensors, guards, human
 denials and LLM-backed actions can take a run elsewhere, so pair it with
-`effects="observed"` and fail-closed guards. A search that hits
+`effect_mode="observed"` and fail-closed guards. A search that hits
 `max_states` reports `unknown`, never `holds`.
 
 **Shadow mode.** To evaluate a migration without risk, run the existing
@@ -914,6 +914,15 @@ time and counts only as a source of tool arguments.
 `langgoap mcp`, run from the project directory; it resolves
 `module:variable` references there and re-imports the module on every call.
 Importing a module runs it, so serve only code you would run yourself.
+
+**One options object.** `GoapOptions` holds every `GoapGraph` option
+(strategy, tracer, sensors, `effect_mode`, `max_actions`, `goal`,
+`checkpointer`, ...). `GoapGraph(actions, options=...)`, `create_goap_agent`,
+`GoapSubgraph`, `add_goap_subgraph` and the DeepAgents bridges all take it,
+and the same names as keywords, which override it. `create_goap_agent`
+describes each tool with `actions={"name": ActionOverrides(...)}`, whose
+fields are `goapify_tool`'s keyword arguments; a name that is not one of
+the tools is an error.
 
 ## Deep Agents and tool interop
 

@@ -328,7 +328,7 @@ def fuzz_domain(
 
     Each action's ``execute`` becomes a stub that applies its declared
     effects to a simulated world, which a sensor reports under
-    ``effects="observed"``.  Hypothesis draws, per run, a schedule saying
+    ``effect_mode="observed"``.  Hypothesis draws, per run, a schedule saying
     what happens to each successive call: nothing, a raised error, a
     timeout, a *partial* effect (the last declared key does not change), or
     *drift* (the effects happen, the next sensor reading is stale).  Waits
@@ -383,7 +383,7 @@ def fuzz_domain(
         graph = GoapGraph(
             [_stubbed(a, world) for a in catalog],
             sensors=[FunctionalSensor("fuzzed_world", world.sense)],
-            effects="observed",
+            effect_mode="observed",
             max_actions=max_actions,
             tracer=_EventLog(world.events),
             **dict(graph_kwargs or {}),
