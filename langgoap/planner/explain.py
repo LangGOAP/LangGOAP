@@ -21,6 +21,7 @@ from langgoap.planner.csp import (
     CSPMetadata,
     compute_resource_totals,
 )
+from langgoap.predicates import Predicate, condition_met, describe_condition
 
 if TYPE_CHECKING:
     from langgoap.actions import ActionSpec
@@ -379,13 +380,26 @@ def explain_no_plan(
             )
         required.extend((str(k), v) for k, v in a.preconditions.items())
     producible_keys = {k for k, _ in producible} | dynamic_keys
-    start_dict = start.to_dict()
+    # Typed, for predicates: a set of (key, value) folds False into 0.
+    typed_producible = {
+        (str(k), type(v), v)
+        for a in actions
+        if not a.has_dynamic_effects
+        for k, v in a.effects.items()  # type: ignore[union-attr]
+    }
+    start_dict = start.as_context()
 
     def unavailable(key: str, value: Any) -> bool:
         """``key=value`` is neither held at the start nor producible by any action."""
+        if isinstance(value, Predicate):
+            if condition_met(start_dict, key, value) or key in dynamic_keys:
+                return False
+            return not any(
+                k == key and value.holds(True, v) for k, _, v in typed_producible
+            )
         if callable(value):
-            # Predicate conditions cannot be matched statically: fall back
-            # to key presence.
+            # Opaque callables cannot be matched statically: fall back to
+            # key presence.
             return key not in start_dict and key not in producible_keys
         if key in start_dict and start_dict[key] == value:
             return False
@@ -405,10 +419,19 @@ def explain_no_plan(
         {key for key, value in required if unavailable(key, value)}
     )
 
+    # Name predicates by what they ask ("wait_minutes >= 20"), not by key.
+    predicates = [
+        describe_condition(str(k), v)
+        for k, v in goal.conditions.items()
+        if str(k) in unreachable and isinstance(v, Predicate)
+    ]
+    suggestion = _build_no_plan_suggestion(unreachable, missing)
+    if predicates:
+        suggestion += f" Unmet predicate(s): {'; '.join(predicates)}."
     return NoPlanExplanation(
         unreachable_conditions=tuple(unreachable),
         missing_preconditions=tuple(missing),
-        suggestion=_build_no_plan_suggestion(unreachable, missing),
+        suggestion=suggestion,
     )
 
 

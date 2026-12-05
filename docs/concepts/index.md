@@ -439,6 +439,37 @@ an `EarlyTermination` record naming the policy that fired. The wall-clock
 anchor is an epoch timestamp stored in the state, so budgets survive a
 resume in another process.
 
+## Predicates in conditions
+
+A precondition or goal condition maps a key to a value and holds when the
+key is set to that value. For thresholds, membership and "anything but",
+put a predicate from `langgoap.predicates` in place of the value:
+
+```python
+from langgoap.predicates import Absent, AnyOf, Ge, In, Not
+
+ActionSpec(
+    "escalate",
+    preconditions={
+        "wait_minutes": Ge(20),
+        "kitchen": In("late", "failed"),
+        "credited": Not(True),   # unset counts as "not True"
+    },
+    effects={"escalated": True},
+)
+GoalSpec({"approved": AnyOf(True, Absent())})
+```
+
+The algebra is closed (`Eq`, `Gt` / `Ge` / `Lt` / `Le`, `In`, `Not`,
+`Absent`, `AnyOf`, each over one key), so the planner can still prune by
+key, estimate distances and explain a missing plan in terms of the
+predicate (`wait_minutes >= 20`). Inside a predicate equality is strict:
+`Eq(True)` does not match `1`. Effects still set values. Conditions over
+several keys, or anything an equality-and-comparison algebra cannot say,
+still belong in a sensor or a condition resolver. See
+`docs/design/condition-predicates.md` for the later phases (closed-world
+goals, numeric effects, strict plain equality).
+
 ## Sensors, guards and condition resolvers
 
 Three hooks let a graph check the world instead of trusting its state.

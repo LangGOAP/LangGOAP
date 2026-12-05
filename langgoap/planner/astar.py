@@ -17,7 +17,7 @@ import heapq
 import logging
 import math
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
@@ -25,6 +25,7 @@ from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.costs import CostMemo
 from langgoap.planner.types import Plan, PlanMetadata
+from langgoap.predicates import Predicate, condition_met, satisfied_by
 from langgoap.score import SimpleScore
 from langgoap.state import PlanningState
 
@@ -94,8 +95,10 @@ def _heuristic_scale(
       and forces ``0.0`` (the search then degrades gracefully to
       uniform-cost search, which is still optimal).
     """
-    goal_items = set(goal_conditions.items())
     goal_keys = set(goal_conditions)
+    goal_items = (
+        None if _has_predicate(goal_conditions) else set(goal_conditions.items())
+    )
     per_action = 1
     floor: float | None = None
     unbounded = False
@@ -106,7 +109,14 @@ def _heuristic_scale(
             n = len((a.effect_keys or frozenset()) & goal_keys)
         else:
             static_effects = cast(Mapping[str, Any], a.effects)
-            n = len([kv for kv in static_effects.items() if kv in goal_items])
+            if goal_items is not None:
+                n = len([kv for kv in static_effects.items() if kv in goal_items])
+            else:
+                n = sum(
+                    1
+                    for k, v in static_effects.items()
+                    if k in goal_conditions and satisfied_by(goal_conditions[k], v)
+                )
         if n > per_action:
             per_action = n
         if unbounded:
@@ -131,6 +141,19 @@ def _heuristic_scale(
     return per_action, floor
 
 
+def _has_predicate(conditions: Mapping[str, Any]) -> bool:
+    return any(isinstance(v, Predicate) for v in conditions.values())
+
+
+def _same_state(state: PlanningState) -> PlanningState:
+    return state
+
+
+def _typed_key(state: PlanningState) -> frozenset[tuple[str, type, Any]]:
+    """``state`` with each value's type: k=0 and k=False differ here."""
+    return frozenset((k, type(v), v) for k, v in state.conditions)
+
+
 def _heuristic(
     state: PlanningState,
     goal_conditions: Mapping[str, Any],
@@ -153,7 +176,14 @@ def _heuristic(
     # (key, value) membership on the frozenset: no dict allocation per
     # heuristic evaluation (#63).
     conditions = state.conditions
-    unsatisfied = sum(1 for kv in goal_conditions.items() if kv not in conditions)
+    unsatisfied = 0
+    for kv in goal_conditions.items():
+        if kv not in conditions and not (
+            # A predicate is never a stored value: ask it (#157).
+            isinstance(kv[1], Predicate)
+            and kv[1].holds(*state._lookup(kv[0]))
+        ):
+            unsatisfied += 1
     if unsatisfied == 0 or min_cost <= 0.0:
         return 0.0
     return math.ceil(unsatisfied / per_action) * min_cost
@@ -179,6 +209,8 @@ def _is_reachable(
     any value, and the check short-circuits conservatively to ``True``
     for those keys.
     """
+    if _has_predicate(goal_conditions):
+        return _is_reachable_with_predicates(start, goal_conditions, actions)
     producible: set[tuple[str, Any]] = set()
     dynamic_keys: set[str] = set()
     for action in actions:
@@ -195,6 +227,32 @@ def _is_reachable(
         if k in dynamic_keys:
             continue
         if (k, v) not in producible:
+            return False
+    return True
+
+
+def _is_reachable_with_predicates(
+    start: PlanningState,
+    goal_conditions: Mapping[str, Any],
+    actions: list[ActionSpec],
+) -> bool:
+    """:func:`_is_reachable` for a goal with predicates (#157)."""
+    # Values per key, typed: a plain set would fold False into 0 and True
+    # into 1, which strict predicates tell apart.
+    producible: dict[str, set[tuple[type, Any]]] = {}
+    dynamic_keys: set[str] = set()
+    for action in actions:
+        if action.has_dynamic_effects:
+            dynamic_keys.update(action.effect_keys or ())
+        else:
+            for k, v in action.effects.items():  # type: ignore[union-attr]
+                producible.setdefault(k, set()).add((type(v), v))
+
+    state_dict = start.as_context()
+    for k, v in goal_conditions.items():
+        if condition_met(state_dict, k, v) or k in dynamic_keys:
+            continue
+        if not any(satisfied_by(v, value) for _, value in producible.get(k, ())):
             return False
     return True
 
@@ -299,11 +357,18 @@ def _backward_optimization(
 
     for index in range(len(actions) - 1, -1, -1):
         action = actions[index]
-        effect_items = set(action.effects.items())  # type: ignore[union-attr]
-        if effect_items & needed:
+        effects = cast(Mapping[str, Any], action.effects)
+        # An effect feeds a need when its value meets the needed condition
+        # (equality, or a predicate it satisfies).
+        fed = {
+            (k, cond)
+            for k, cond in needed
+            if k in effects and satisfied_by(cond, effects[k])
+        }
+        if fed:
             kept.append(action)
             # Remove satisfied conditions, add preconditions as new needs
-            needed -= effect_items
+            needed -= fed
             needed |= set(action.preconditions.items())
             if pre_states and action.cost_keys:
                 pre = pre_states[index]
@@ -327,6 +392,11 @@ def _forward_optimization(
     """
     kept: list[ActionSpec] = []
     current = start
+    # With predicates, k=0 -> k=False is a change (Eq(False) sees it), and
+    # a dropped action can break a later predicate precondition: compare
+    # typed values and replay the preconditions (#157).
+    strict = _has_predicate(goal_conditions) or any(a._has_predicates for a in actions)
+    changes = _changes_strictly if strict else _changes
 
     for action in actions:
         # Check if this action actually changes state toward the goal.
@@ -335,8 +405,9 @@ def _forward_optimization(
         # evaluate without running the callable.
         current_dict = current.as_context()
         resolved = action.get_effects(current_dict)
-        produces_new = any(current_dict.get(k) != v for k, v in resolved.items())
-        if action.has_dynamic_effects or produces_new:
+        if action.has_dynamic_effects or changes(current_dict, resolved):
+            if strict and not current.satisfies(action.preconditions):
+                return actions  # dropping an earlier action broke this one
             kept.append(action)
             current = current.apply(resolved)
 
@@ -344,6 +415,17 @@ def _forward_optimization(
     if current.satisfies(goal_conditions):
         return tuple(kept)
     return actions  # Fall back to unoptimized
+
+
+def _changes(state: Mapping[str, Any], effects: Mapping[str, Any]) -> bool:
+    return any(state.get(k) != v for k, v in effects.items())
+
+
+def _changes_strictly(state: Mapping[str, Any], effects: Mapping[str, Any]) -> bool:
+    return any(
+        k not in state or type(state[k]) is not type(v) or state[k] != v
+        for k, v in effects.items()
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -440,8 +522,17 @@ def _search(
         f_score=weight * h0, g_score=0.0, counter=counter[0], state=start
     )
     open_list: list[_SearchNode] = [root]
+    # With predicates in play, states are told apart by typed values: a
+    # frozenset state cannot distinguish k=0 from k=False, which Eq(False)
+    # does (#157).  Plain catalogs keep the state itself as the key.
+    state_key = (
+        _typed_key
+        if _has_predicate(goal_conditions)
+        or any(a._has_predicates for a in sorted_actions)
+        else _same_state
+    )
     # Map from state → best g_score seen
-    best_g: dict[PlanningState, float] = {start: 0.0}
+    best_g: dict[Any, float] = {state_key(start): 0.0}
     nodes_explored = 0
 
     while open_list:
@@ -475,7 +566,7 @@ def _search(
             return built, nodes_explored
 
         # Skip if we've found a better path to this state
-        if current.g_score > best_g.get(current.state, float("inf")):
+        if current.g_score > best_g.get(state_key(current.state), float("inf")):
             continue
 
         _expand_neighbors(
@@ -489,6 +580,7 @@ def _search(
             per_action=per_action,
             min_cost=min_cost,
             weight=weight,
+            state_key=state_key,
             memo=memo,
         )
 
@@ -559,7 +651,7 @@ def _expand_neighbors(
     current: _SearchNode,
     sorted_actions: list[ActionSpec],
     goal_conditions: Mapping[str, Any],
-    best_g: dict[PlanningState, float],
+    best_g: dict[Any, float],
     open_list: list[_SearchNode],
     counter: list[int],
     *,
@@ -568,6 +660,7 @@ def _expand_neighbors(
     min_cost: float = 1.0,
     weight: float = 1.0,
     memo: CostMemo | None = None,
+    state_key: Callable[[PlanningState], Any] | None = None,
 ) -> None:
     """Push every improving neighbour of ``current`` onto the open list.
 
@@ -579,7 +672,12 @@ def _expand_neighbors(
     skips any successor whose action has ``can_rerun=False``.  The flag
     is hoisted to the caller so the common case (every action is
     rerunnable) pays no per-expansion cost.
+
+    ``state_key`` is how ``best_g`` tells states apart (see :func:`_typed_key`);
+    the default is the state itself.
     """
+    typed = state_key is _typed_key
+    current_key = _typed_key(current.state) if typed else None
     current_dict = current.state.as_context()
     used_names: frozenset[str] = (
         frozenset(a.name for a in current.actions)
@@ -592,10 +690,15 @@ def _expand_neighbors(
         if not current.state.satisfies(action.preconditions):
             continue
         effects = action.get_effects(current_dict)
-        if current.state.satisfies(effects):
+        if not typed and current.state.satisfies(effects):
             continue  # no-op transition: every effect already holds, nothing to copy
         new_state = current.state.apply(effects)
-        if new_state == current.state:
+        new_key: Any = new_state
+        if typed:
+            new_key = _typed_key(new_state)
+            if new_key == current_key:
+                continue  # no-op transition
+        elif new_state == current.state:
             continue  # no-op transition
         cost = action.cost
         if callable(cost):
@@ -606,9 +709,9 @@ def _expand_neighbors(
             else:
                 cost = memo.cost(action, current.state, current_dict)
         tentative_g = current.g_score + cost
-        if tentative_g >= best_g.get(new_state, float("inf")):
+        if tentative_g >= best_g.get(new_key, float("inf")):
             continue
-        best_g[new_state] = tentative_g
+        best_g[new_key] = tentative_g
         h = _heuristic(
             new_state, goal_conditions, per_action=per_action, min_cost=min_cost
         )
