@@ -166,7 +166,7 @@ def _render_env_example() -> str:
         "# Optional: enable LangSmith tracing for the deployed agent.\n"
         "LANGSMITH_API_KEY=\n"
         "LANGSMITH_TRACING=true\n"
-        "LANGSMITH_PROJECT=langgoap-deployment\n"
+        "LANGSMITH_PROJECT=langgoap-deployment\n"  # pragma: allowlist secret
     )
 
 
