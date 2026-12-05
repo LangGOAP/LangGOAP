@@ -48,16 +48,10 @@ from tutorial_examples.deep_research_agent import (
     deep_research_tools,
 )
 
-from langgoap import (
-    ActionSpec,
-    ExecutionRecord,
-    GoapGraph,
-    InterpretedGoal,
-    StoreExecutionHistory,
-    compute_goal_hash,
-    create_goap_agent,
-)
+from langgoap import ActionSpec, GoapGraph, StoreExecutionHistory, create_goap_agent
+from langgoap.history import ExecutionRecord, compute_goal_hash
 from langgoap.integrations import goapify_tool
+from langgoap.interpreter import InterpretedGoal
 from langgoap.testing import FakeStructuredModel
 
 # ---------------------------------------------------------------------------

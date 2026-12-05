@@ -147,7 +147,7 @@ requires human approval always runs in a wave of its own so the
 
 When a goal carries `constraints`, `objectives`, `soft_goals` or
 `metrics` (`pipeline.needs_csp`), `GoapPlanner` routes through a
-two-phase pipeline (`langgoap.pipeline_plan`):
+two-phase pipeline (`langgoap.planner.pipeline.plan`):
 
 1. A\* produces a candidate plan ignoring constraints — the
    *construction heuristic*.

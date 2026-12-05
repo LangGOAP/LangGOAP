@@ -38,7 +38,8 @@ from tutorial_examples.temporal_match_cellar import (
     match_cellar_start,
 )
 
-from langgoap import CSPStatus, GoapGraph
+from langgoap import GoapGraph
+from langgoap.planner.csp import CSPStatus
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.score import HardSoftScore
 from langgoap.state import PlanningState

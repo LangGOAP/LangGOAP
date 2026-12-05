@@ -21,7 +21,8 @@ from typing import Any
 
 import pytest
 
-from langgoap import ActionSpec, GoalPolicy, GoalSpec, GoapGraph, ReplanStrategy
+from langgoap import ActionSpec, GoalPolicy, GoalSpec, GoapGraph
+from langgoap.types import ReplanStrategy
 
 # ---------------------------------------------------------------------------
 # Deterministic stubs for GOAP mechanics tests.

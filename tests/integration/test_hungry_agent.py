@@ -17,7 +17,8 @@ from tutorial_examples.hungry_agent import (
     hungry_agent_start,
 )
 
-from langgoap import GoalInterpreter, GoapGraph, InterpretedGoal
+from langgoap import GoapGraph
+from langgoap.interpreter import GoalInterpreter, InterpretedGoal
 from tests.conftest import FakeStructuredModel
 from tests.parity import Driver
 

@@ -5,7 +5,7 @@ to baseline.  Multiple actions satisfy "not hungry" with different costs,
 and the starting state determines which one A* picks.
 
 The notebook feeds a natural-language request ("I'm tired and hungry,
-figure it out") to :class:`langgoap.GoalInterpreter`, which emits a
+figure it out") to :class:`langgoap.interpreter.GoalInterpreter`, which emits a
 :class:`GoalSpec` with the two boolean conditions.  A* then selects the
 cheapest combination of actions that satisfies both.
 

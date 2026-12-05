@@ -32,7 +32,8 @@ from tutorial_examples.project_job_scheduling import (
     project_job_scheduling_start,
 )
 
-from langgoap import CSPStatus, GoapGraph
+from langgoap import GoapGraph
+from langgoap.planner.csp import CSPStatus
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.score import HardSoftScore
 from langgoap.state import PlanningState

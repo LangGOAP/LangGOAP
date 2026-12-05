@@ -58,15 +58,15 @@ from tutorial_examples.flexible_job_shop import (
     flexible_job_shop_start,
 )
 
-from langgoap import (
-    CSPStatus,
-    GoapGraph,
+from langgoap import GoapGraph
+from langgoap.history import StoreExecutionHistory
+from langgoap.interpreter import (
     InterpretedConstraint,
     InterpretedGoal,
     InterpretedObjective,
-    pipeline_plan,
 )
-from langgoap.history import StoreExecutionHistory
+from langgoap.planner.csp import CSPStatus
+from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.score import HardSoftScore
 from langgoap.state import PlanningState
 from langgoap.testing import FakeStructuredModel
@@ -835,7 +835,7 @@ class TestNaturalLanguageIntake:
         )
 
     def test_nl_goal_matches_hand_rolled_capped_goal(self) -> None:
-        from langgoap import GoalInterpreter
+        from langgoap.interpreter import GoalInterpreter
 
         llm = FakeStructuredModel(response=self._capped_interpreted_goal())
         interpreter = GoalInterpreter(llm=llm, actions=flexible_job_shop_actions())

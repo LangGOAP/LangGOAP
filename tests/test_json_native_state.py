@@ -646,14 +646,18 @@ class TestDeprecatedSerdeShims:
         assert LANGGOAP_ALLOWED_MSGPACK_TYPES == ()
 
     def test_allowed_types_constant_is_a_silent_empty_tuple(self) -> None:
-        """A module constant cannot warn on access; the CHANGELOG says so too."""
+        """A module constant cannot warn on access; the CHANGELOG says so too.
+
+        Since #159 it lives in ``langgoap.serde`` (the top-level name warns
+        about the move, not about the constant).
+        """
         import warnings
 
-        import langgoap
+        import langgoap.serde as serde_module
 
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            assert langgoap.LANGGOAP_ALLOWED_MSGPACK_TYPES == ()
+            assert serde_module.LANGGOAP_ALLOWED_MSGPACK_TYPES == ()
         changelog = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(
             encoding="utf-8"
         )

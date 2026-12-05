@@ -18,13 +18,8 @@ from typing import Any
 
 import pytest
 
-from langgoap import (
-    ActionSpec,
-    ConditionStatus,
-    FunctionalConditionResolver,
-    GoalSpec,
-    GoapGraph,
-)
+from langgoap import ActionSpec, GoalSpec, GoapGraph
+from langgoap.conditions import ConditionStatus, FunctionalConditionResolver
 
 GOAL = GoalSpec(conditions={"sent": True})
 START: dict[str, Any] = {"sent": False}

@@ -26,9 +26,10 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Union
 
-from langgoap import ActionSpec, GoapGraph, NullTracer
+from langgoap import ActionSpec, GoapGraph
 from langgoap.graph.state import ActionResult
 from langgoap.planner.types import Plan
+from langgoap.tracing import NullTracer
 
 # --------------------------------------------------------------------------- steps
 
