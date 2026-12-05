@@ -172,6 +172,11 @@ class CSPMetadata:
             across the full action catalog — only over the ``plans_evaluated``
             candidates examined.
         scale_factor: Integer scaling factor used for CP-SAT (float → int).
+        proven: ``True`` when the status holds over the whole catalog,
+            relative to the model, because the resource-constrained search
+            (:mod:`langgoap.planner.rcsp`) decided it: the plan is the
+            cheapest within the hard limits, or no plan fits them.
+            ``False`` when it holds only over the candidates evaluated.
         explanation: Explanation of why the plan is infeasible, or ``None``
             when the plan is feasible or when no explanation has been
             computed.
@@ -188,6 +193,7 @@ class CSPMetadata:
     plans_evaluated: int = 0
     candidates_truncated: bool = False
     scale_factor: int = 1000
+    proven: bool = False
     explanation: Any = None
 
     def __post_init__(self) -> None:
@@ -219,6 +225,7 @@ class CSPMetadata:
             "plans_evaluated": self.plans_evaluated,
             "candidates_truncated": self.candidates_truncated,
             "scale_factor": self.scale_factor,
+            "proven": self.proven,
             "explanation": explanation,
         }
 
@@ -250,6 +257,7 @@ class CSPMetadata:
             plans_evaluated=int(data.get("plans_evaluated", 0)),
             candidates_truncated=bool(data.get("candidates_truncated", False)),
             scale_factor=int(data.get("scale_factor", 1000)),
+            proven=bool(data.get("proven", False)),
             explanation=explanation,
         )
 
@@ -269,12 +277,30 @@ class CSPMetadata:
             parts.append(f"plans_evaluated={self.plans_evaluated}")
         if self.candidates_truncated:
             parts.append("candidates_truncated=True")
+        if self.proven:
+            parts.append("proven=True")
         return f"CSPMetadata({', '.join(parts)})"
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def exceeds_max(total: float, bound: float) -> bool:
+    """Whether a resource *total* breaks an upper *bound*.
+
+    The one definition of "over a hard ``max``" shared by plan validation
+    here and the resource-constrained search (:mod:`langgoap.planner.rcsp`),
+    so the search never returns a plan validation rejects.  The comparison
+    is exact: ``0.1 + 0.2`` (``0.30000000000000004``) exceeds ``0.3``.
+    """
+    return total > bound
+
+
+def below_min(total: float, bound: float) -> bool:
+    """Whether a resource *total* falls short of a lower *bound* (exact)."""
+    return total < bound
 
 
 def compute_resource_totals(
@@ -474,8 +500,8 @@ def _compute_resource_usage(
     for key, constraint in constraint_map.items():
         total = totals.get(key, 0.0)
         satisfied = not (
-            (constraint.max is not None and total > constraint.max)
-            or (constraint.min is not None and total < constraint.min)
+            (constraint.max is not None and exceeds_max(total, constraint.max))
+            or (constraint.min is not None and below_min(total, constraint.min))
         )
         if not satisfied and constraint.level == "hard":
             all_hard_satisfied = False
@@ -771,9 +797,9 @@ def _hard_feasible(
         if c.level != "hard":
             continue
         total = totals.get(c.key, 0.0)
-        if c.max is not None and total > c.max:
+        if c.max is not None and exceeds_max(total, c.max):
             return False
-        if c.min is not None and total < c.min:
+        if c.min is not None and below_min(total, c.min):
             return False
     return True
 
@@ -953,9 +979,9 @@ def _build_usage_list(
         total = chosen_resources.get(key, 0.0)
         satisfied = True
         if cspec is not None:
-            if cspec.max is not None and total > cspec.max:
+            if cspec.max is not None and exceeds_max(total, cspec.max):
                 satisfied = False
-            if cspec.min is not None and total < cspec.min:
+            if cspec.min is not None and below_min(total, cspec.min):
                 satisfied = False
         usage_list.append(
             ResourceUsage(

@@ -198,6 +198,19 @@ def _infeasible_no_plan_dict(plan: Plan, goal: GoalSpec) -> dict[str, Any]:
         ]
         if explanation.suggestion:
             suggestion = explanation.suggestion
+    proven = csp is not None and csp.proven
+    if proven:
+        limits = ", ".join(
+            f"{c.key} <= {c.max:g}"
+            for c in goal.constraints
+            if c.level == "hard" and c.max is not None
+        )
+        suggestion = (
+            f"No plan within the goal's hard limits ({limits}) exists: the "
+            "resource-constrained search covered every plan the catalog allows. "
+            "Relax a limit, add actions that use less, or set "
+            "GoalPolicy(on_infeasible='execute') to run the cheapest plan anyway."
+        )
     payload: dict[str, Any] = {
         "unreachable_conditions": [],
         "missing_preconditions": [],
@@ -209,6 +222,7 @@ def _infeasible_no_plan_dict(plan: Plan, goal: GoalSpec) -> dict[str, Any]:
         payload["csp_status"] = csp.status.value
         payload["plans_evaluated"] = csp.plans_evaluated
         payload["candidates_truncated"] = csp.candidates_truncated
+        payload["proven"] = csp.proven
     return payload
 
 

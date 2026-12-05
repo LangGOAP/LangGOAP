@@ -243,11 +243,11 @@ class TestTaskAssigningHardWorkloadCap:
         )
         assert plan_obj is not None
         assert plan_obj.metadata.csp is not None
-        # Default max_alternatives=8 stops after 9 candidates, so the pipeline
-        # reports NO_FEASIBLE_CANDIDATE rather than proven infeasibility (#126).
-        assert plan_obj.metadata.csp.status == CSPStatus.NO_FEASIBLE_CANDIDATE
-        assert plan_obj.metadata.csp.plans_evaluated == 9
-        assert plan_obj.metadata.csp.candidates_truncated is True
+        # The resource-constrained search (#152) covers every plan the
+        # catalog allows, so an impossible cap is proven infeasible.
+        assert plan_obj.metadata.csp.status == CSPStatus.INFEASIBLE
+        assert plan_obj.metadata.csp.proven is True
+        assert plan_obj.metadata.csp.candidates_truncated is False
 
         # hard records the total overflow (bob: 13 - 8 = 5).
         assert isinstance(plan_obj.score, HardSoftScore)

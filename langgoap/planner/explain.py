@@ -19,7 +19,9 @@ from typing import TYPE_CHECKING, Any, Mapping
 from langgoap.goals import ConstraintSpec, GoalSpec
 from langgoap.planner.csp import (
     CSPMetadata,
+    below_min,
     compute_resource_totals,
+    exceeds_max,
 )
 from langgoap.predicates import (
     Predicate,
@@ -128,9 +130,9 @@ def _check_feasibility(
         if c.level != "hard":
             continue
         total = totals.get(c.key, 0.0)
-        if c.max is not None and total > c.max:
+        if c.max is not None and exceeds_max(total, c.max):
             return False
-        if c.min is not None and total < c.min:
+        if c.min is not None and below_min(total, c.min):
             return False
     return True
 
@@ -143,7 +145,7 @@ def _build_shortfalls(
     shortfalls: list[ResourceShortfall] = []
     for c in constraints:
         total = totals.get(c.key, 0.0)
-        if c.max is not None and total > c.max:
+        if c.max is not None and exceeds_max(total, c.max):
             shortfalls.append(
                 ResourceShortfall(
                     key=c.key,
@@ -152,7 +154,7 @@ def _build_shortfalls(
                     overrun=total - c.max,
                 )
             )
-        elif c.min is not None and total < c.min:
+        elif c.min is not None and below_min(total, c.min):
             shortfalls.append(
                 ResourceShortfall(
                     key=c.key,
@@ -201,9 +203,9 @@ def _build_suggestion(
 def _is_violated(c: ConstraintSpec, totals: dict[str, float]) -> bool:
     """Return True when *c* is violated by the observed resource totals."""
     total = totals.get(c.key, 0.0)
-    if c.max is not None and total > c.max:
+    if c.max is not None and exceeds_max(total, c.max):
         return True
-    if c.min is not None and total < c.min:
+    if c.min is not None and below_min(total, c.min):
         return True
     return False
 
