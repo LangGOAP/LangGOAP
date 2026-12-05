@@ -668,11 +668,30 @@ mermaid.ink instead.
 The `langgoap` CLI loads actions from a Python module. `langgoap plan`
 plans only (add `--run` to execute), `langgoap actions` lists the catalog,
 `langgoap explain` diagnoses an unreachable goal, `langgoap visualize`
-renders a plan, and `langgoap deploy-init` writes a LangGraph deployment.
+renders a plan, `langgoap verify` checks a catalog (below), and
+`langgoap deploy-init` writes a LangGraph deployment.
 `scaffold_deployment` is the function behind the last one: it emits
 `langgraph.json`, a `graph.py` entrypoint, `.env.example` and a README so
 `langgraph dev` serves the graph with an `/mcp` endpoint and `langgraph
 deploy` ships it to LangGraph Platform.
+
+**Verifying a catalog.** Plans are generated at run time, but from a
+finite, declared catalog, so `langgoap.verify.verify_catalog(actions, goal,
+start, invariants=[...])` checks properties over every action sequence the
+catalog admits from the start state. `Never("refund", unless={"approved":
+True})`, `NeverAfter("wire_money", after="cancel")` and
+`NeverState({"charged": True, "approved": False})` are searched breadth
+first over the planning keys, with the planner's own step semantics, and a
+violation comes with the shortest counterexample. The report also gives
+N-1 resilience: for each step of the nominal plan, the re-plan if that
+action fails there (a contingency plan), and the actions with none (single
+points of failure). `langgoap verify module:ACTIONS module:GOAL -w
+module:START -i module:INVARIANTS` prints it and exits 1 on a violation
+(`--fail-on-spof` also on a single point of failure), so it can gate CI.
+Verification is relative to the declared model: sensors, guards, human
+denials and LLM-backed actions can take a run elsewhere, so pair it with
+`effects="observed"` and fail-closed guards. A search that hits
+`max_states` reports `unknown`, never `holds`.
 
 ## Deep Agents and tool interop
 
