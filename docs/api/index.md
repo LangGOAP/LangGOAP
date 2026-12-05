@@ -338,6 +338,7 @@ Constants:
 
    langgoap.InfeasibilityExplanation
    langgoap.NoPlanExplanation
+   langgoap.NondeterministicCostError
    langgoap.ResourceShortfall
    langgoap.explain_infeasibility
    langgoap.explain_no_plan
