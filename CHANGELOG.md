@@ -57,6 +57,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kind, a notify without an event, and a wait without `wakes_on` are looked
   at as before. Also accepted by `goap_action` and `GoapAction`.
 
+- Actions reach LangGraph's runtime (#144): `execute` / `aexecute` may take
+  a `runtime` (`Runtime`: store, context, stream writer) or `config`
+  (`RunnableConfig`) parameter, by name or annotation; one-argument actions
+  are unchanged.
+- Progress stream events (#144): the loop writes `plan_created`, `replan`,
+  `step_started`, `step_finished`, `wait`, `goal_achieved` and `failed`
+  dicts (`GoapStreamEvent`, `STREAM_EVENTS`) to the custom stream, read with
+  `stream(..., stream_mode="custom")`, from both executors, sync and async.
+
 ### Fixed
 
 - `GoapResult` is the one way to read a result from any entry point (#135).
