@@ -78,7 +78,7 @@ class TestNoOpReturnsAreFailures:
                 name="finish", effects={"done": True}, execute=lambda ws: {"log": "ran"}
             )
         ]
-        executor = GoapExecutor()
+        executor = GoapExecutor(history_state="full")
         result = executor(
             {"world_state": {"prior": 1}, "plan": _plan(*actions), "current_step": 0}
         )

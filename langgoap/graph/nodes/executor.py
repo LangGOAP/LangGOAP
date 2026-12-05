@@ -108,8 +108,8 @@ class GoapExecutor:
             jitter uses a separate, unseeded stream, so retries never
             perturb the sampled effects.
         history_state: What each ``ActionResult`` keeps of the world state:
-            ``"full"`` (default) both complete snapshots, ``"delta"`` only
-            the keys the action changed with their prior values, or
+            ``"delta"`` (default) only the keys the action changed with
+            their prior values, ``"full"`` both complete snapshots, or
             ``"planning"`` only planning-relevant keys.  Bounds checkpoint
             growth with rich world states (issue #74); the realised cost is
             recorded separately, so accounting is unaffected.
@@ -131,7 +131,7 @@ class GoapExecutor:
         transition_model: TransitionModel | None = None,
         rng: random.Random | None = None,
         actions: list[ActionSpec] | None = None,
-        history_state: HistoryState = "full",
+        history_state: HistoryState = "delta",
         sensors: list[Sensor | AsyncSensor] | None = None,
         effects: str = "declared",
         always_observe: Iterable[str] = (),

@@ -32,6 +32,8 @@ class Platform:
 
 
 def _graph(platform: Platform, actions: list[ActionSpec], **options: Any) -> GoapGraph:
+    # The assertions read keys an action did not change: keep full snapshots.
+    options.setdefault("history_state", "full")
     return GoapGraph(
         actions, sensors=[platform.sense], effect_mode="observed", **options
     )

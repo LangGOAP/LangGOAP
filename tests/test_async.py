@@ -367,7 +367,7 @@ class TestAsyncGoapExecutor:
             effect_validator=always_fail,
         )
         plan_obj = _make_plan(action)
-        executor = GoapExecutor()
+        executor = GoapExecutor(history_state="full")
 
         state: GoapState = {
             "world_state": {"prior": "value"},

@@ -55,6 +55,9 @@ def _assign(dispatch: _Dispatch) -> ActionSpec:
 
 
 def _graph(dispatch: _Dispatch, **kwargs: Any) -> GoapGraph:
+    # detect_drift reads the context keys from the recorded snapshots, which
+    # the default history_state="delta" drops when an action leaves them be.
+    kwargs.setdefault("history_state", "full")
     return GoapGraph(
         [_assign(dispatch)],
         sensors=[FunctionalSensor("dispatch", dispatch.sense)],

@@ -9,7 +9,7 @@ must not change.
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated, Any
+from typing import Any
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
@@ -52,6 +52,15 @@ def test_the_channel_is_a_delta_channel() -> None:
     from langgraph.channels.delta import DeltaChannel
 
     assert isinstance(state_module._HISTORY_CHANNEL, DeltaChannel)
+
+
+def test_only_latest_only_savers_get_the_append_reducer() -> None:
+    # No checkpointer (a subgraph, or the platform's saver) and savers that
+    # keep the ancestors get the delta channel.
+    for saver in (None, False, InMemorySaver(), object()):
+        assert not state_module.keeps_latest_checkpoint_only(saver)
+        assert state_module.channels_for(saver) is state_module.GoapStateChannels
+    # The shallow savers themselves: tests/integration/test_history_channel_backends.py
 
 
 def test_history_past_the_snapshot_interval_is_rebuilt_whole() -> None:
@@ -119,18 +128,9 @@ def test_a_fresh_start_on_an_old_thread_still_resets_the_history() -> None:
 def test_a_thread_checkpointed_before_the_change_keeps_its_history(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Write a paused thread with the old append reducer...
-    legacy = type(
-        "LegacyChannels",
-        (state_module.GoapStateChannels,),
-        {
-            "__annotations__": {
-                "execution_history": Annotated[
-                    list[dict[str, Any]], state_module._history_channel
-                ]
-            }
-        },
-    )
+    # Write a paused thread with the old append reducer (the schema shallow
+    # savers still get)...
+    legacy = state_module._LatestOnlyChannels
     saver = InMemorySaver()
     gate = _Gate()
     actions = [
@@ -140,7 +140,7 @@ def test_a_thread_checkpointed_before_the_change_keeps_its_history(
     ]
     goal = GoalSpec({"done": True})
     with monkeypatch.context() as patch:
-        patch.setattr(builder_module, "GoapStateChannels", legacy)
+        patch.setattr(builder_module, "channels_for", lambda saver: legacy)
         old = GoapGraph(actions, goal=goal, sensors=[gate], checkpointer=saver)
         old.start({"a": False, "go": False, "done": False}, thread_id="old")
     stored = saver.get_tuple({"configurable": {"thread_id": "old"}})

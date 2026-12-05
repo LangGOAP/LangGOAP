@@ -82,7 +82,7 @@ class GoapOptions:
     max_stuck_iterations: int = 3
     termination_policies: list[TerminationPolicy] | None = None
     executor: Literal["sequential", "parallel"] = "sequential"
-    history_state: Literal["full", "delta", "planning"] = "full"
+    history_state: Literal["full", "delta", "planning"] = "delta"
     goal: GoalSpec | MultiGoal | Mapping[str, Any] | None = None
     effect_mode: Literal["declared", "merged", "observed"] = "declared"
     always_observe: Iterable[str] = field(default=())

@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import sys
 import threading
 import uuid
 from collections import Counter, OrderedDict, deque
@@ -64,8 +65,10 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, cast, get_type_hints
 
+from langgraph.channels.delta import DeltaChannel
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from typing_extensions import TypedDict
 
 from langgoap.actions import ActionSpec
@@ -653,17 +656,13 @@ def _history_batch(existing: Any, writes: Sequence[Any]) -> list[dict[str, Any]]
     return value
 
 
-try:  # LangGraph >= 1.2
-    from langgraph.channels.delta import DeltaChannel as _DeltaChannel
-except ImportError:  # pragma: no cover - LangGraph 1.0 / 1.1
-    _HISTORY_CHANNEL: Any = _history_channel
-else:
-    # Checkpoints store only the entries each step appended, plus a full
-    # snapshot every ``snapshot_frequency`` updates, instead of the whole
-    # history at every step: storage grows linearly with the run, not
-    # quadratically (issue #142).  Threads checkpointed before keep
-    # working: a plain stored list is read as the starting value.
-    _HISTORY_CHANNEL = _DeltaChannel(_history_batch, list, snapshot_frequency=50)
+# Checkpoints store only the entries each step appended, plus a full snapshot
+# every ``snapshot_frequency`` updates, instead of the whole history at every
+# step: storage grows linearly with the run, not quadratically (issue #142).
+# Threads checkpointed before keep working: a plain stored list is read as
+# the starting value.  Savers that keep only the latest checkpoint get the
+# plain reducer instead (:func:`channels_for`).
+_HISTORY_CHANNEL = DeltaChannel(_history_batch, list, snapshot_frequency=50)
 
 
 class GoapState(TypedDict, total=False):
@@ -1033,6 +1032,67 @@ class GoapStateChannels(TypedDict, total=False):
     prepared_wait: str | None
     compensation: dict[str, Any] | None
     plan_log: list[dict[str, Any]]
+
+
+#: Savers that keep only a thread's latest checkpoint, by defining module.
+#: A ``DeltaChannel`` rebuilds its value from the checkpoint's ancestors, so
+#: under these it would lose every entry written before a resume.
+_LATEST_ONLY_SAVERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "langgraph.checkpoint.postgres.shallow",
+        ("ShallowPostgresSaver", "AsyncShallowPostgresSaver"),
+    ),
+    ("langgraph.checkpoint.redis.shallow", ("ShallowRedisSaver",)),
+    ("langgraph.checkpoint.redis.ashallow", ("AsyncShallowRedisSaver",)),
+)
+
+
+def keeps_latest_checkpoint_only(checkpointer: Any) -> bool:
+    """``True`` for a saver that keeps only the latest checkpoint of a thread.
+
+    These are the shallow savers of ``langgraph-checkpoint-postgres`` and
+    ``langgraph-checkpoint-redis``.  The class of an instance is imported
+    already, so only loaded modules are looked at and nothing is imported.
+    """
+    if not isinstance(checkpointer, BaseCheckpointSaver):
+        return False
+    for module_name, names in _LATEST_ONLY_SAVERS:
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
+        classes = tuple(c for c in (getattr(module, n, None) for n in names) if c)
+        if classes and isinstance(checkpointer, classes):
+            return True
+    return False
+
+
+# :class:`GoapStateChannels` with the plain append reducer on
+# ``execution_history``, for a saver that keeps only the latest checkpoint: a
+# ``DeltaChannel`` would have no ancestors to rebuild from.  Such a saver
+# holds one checkpoint per thread, so storing the whole history in it is
+# still linear storage.  Built from the schema's runtime hints, which a type
+# checker cannot follow, hence the cast.
+_LatestOnlyChannels: Any = cast(Any, TypedDict)(
+    "_LatestOnlyChannels",
+    {
+        **get_type_hints(GoapStateChannels, include_extras=True),
+        "execution_history": Annotated[list[dict[str, Any]], _history_channel],
+    },
+    total=False,
+)
+
+
+def channels_for(checkpointer: Any) -> Any:
+    """The LangGraph state schema ``GoapGraph.compile`` builds for *checkpointer*.
+
+    :class:`GoapStateChannels` (``execution_history`` on a ``DeltaChannel``),
+    except for a saver that keeps only the latest checkpoint
+    (:func:`keeps_latest_checkpoint_only`), which gets the plain append
+    reducer.
+    """
+    if keeps_latest_checkpoint_only(checkpointer):
+        return _LatestOnlyChannels
+    return GoapStateChannels
 
 
 __all__ = [

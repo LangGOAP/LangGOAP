@@ -235,6 +235,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** LangGOAP requires `langgraph>=1.2.18,<2` and
+  `langgraph-checkpoint>=4.3,<5` (what LangGraph 1.2.18 requires), for
+  `DeltaChannel` (#142). 1.2.18 rather than 1.2.0: on 1.2.0–1.2.17 a node
+  run that fails is not recorded in a way trace distillation can read
+  (`test_trace_distillation.py::TestReviewFollowUps::test_a_failed_node_run_is_recorded_not_lost`).
+- **Breaking:** `history_state` defaults to `"delta"` instead of `"full"`
+  (`GoapGraph`, `GoapOptions`, `GoapExecutor`, `ParallelGoapExecutor`)
+  (#142): each `ActionResult` keeps only the keys its action changed, with
+  their prior values, instead of two copies of the whole world state. A
+  40-step run carrying a 10 kB document under `InMemorySaver` stores
+  1.06 MB by default, against 1.87 MB with `"full"` on the `DeltaChannel`
+  and 18.45 MB with the append reducer of 0.4.0
+  (`tests/benchmarks/test_checkpoint_size_bench.py`). Loop time is
+  unchanged: the fastest of three alternating runs is within ±1.3% of the
+  previous default on every case of `tests/benchmarks/test_loop_bench.py`.
+  Pass `history_state="full"` when you read unchanged keys from the
+  history afterwards, as `detect_drift(..., by=...)` does; tracers
+  (`DriftTracer`, `CalibrationTracer`) see full snapshots in every mode.
+- LangGraph's node-level `RetryPolicy`, `CachePolicy`, `TimeoutPolicy` and
+  `error_handler` are not adopted for action retries, `read_only` actions,
+  timeouts or compensation (#142, #143), because their semantics differ:
+  they act on a whole node attempt, while the executor records an action's
+  exception as a `failure_kind` result inside the node, so a node policy
+  never sees it. Raising instead would make a node retry re-run the
+  guards, `on_action_start` and the approval gate (and every member of a
+  parallel wave that already succeeded); a cache hit replays a stored
+  update without running the action, its tracer hooks or the sensors, and
+  `read_only` does not mean deterministic; a `TimeoutPolicy` makes the sync
+  `invoke` raise `ValueError` (LangGraph cancels async nodes only) and ends
+  the run with `NodeTimeoutError` instead of a failed step (`ActionQos` has
+  no timeout to replace); an `error_handler` replaces the failed node's
+  update and ends the run unless it routes, while compensation already
+  starts from the observer on every lost goal. See *Retries and
+  `ActionQos`* in the concepts guide.
 - Thread API: one mailbox per `thread_id` instead of one per graph (#145).
   Independent threads run concurrently, so `asyncio.gather` over `astart`
   calls on different threads returns every result instead of `None` for
@@ -287,15 +321,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dicts (`GoapStreamEvent`, `STREAM_EVENTS`) to the custom stream, read with
   `stream(..., stream_mode="custom")`, from both executors, sync and async.
 
-- `execution_history` is a LangGraph `DeltaChannel` on LangGraph >= 1.2
-  (#142): a checkpoint stores only the entries its step appended, plus a
-  snapshot every 50 updates, so checkpoint storage grows linearly with the
-  run instead of quadratically. A 40-step run carrying a 10 kB document
-  under `InMemorySaver` stores 1.86 MB instead of 18.42 MB with
+- `execution_history` is a LangGraph `DeltaChannel` (#142): a checkpoint
+  stores only the entries its step appended, plus a snapshot every 50
+  updates, so checkpoint storage grows linearly with the run instead of
+  quadratically. A 40-step run carrying a 10 kB document under
+  `InMemorySaver` stores 1.86 MB instead of 18.42 MB with
   `history_state="full"` (1.05 MB instead of 1.11 MB with `"delta"`);
   run time is unchanged (`tests/benchmarks/test_checkpoint_size_bench.py`,
   `tests/benchmarks/test_thread_bench.py`). Threads checkpointed before
-  keep working. On LangGraph 1.0 / 1.1 the plain append reducer is used.
+  keep working. Verified against the in-memory, SQLite, Postgres and Redis
+  savers, sync and async (`tests/integration/test_history_channel_backends.py`).
+  The shallow savers (`ShallowPostgresSaver`, `ShallowRedisSaver` and their
+  async forms) keep only the latest checkpoint, so a `DeltaChannel` has no
+  ancestors to rebuild from and a resumed thread read back an empty history:
+  `GoapGraph.compile` gives them the plain append reducer instead.
 
 - Catalog-level verification (#153): `langgoap.verify.verify_catalog` and
   `langgoap verify` check safety invariants (`Never`, `NeverAfter`,

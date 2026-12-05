@@ -570,6 +570,24 @@ every exception when `idempotent=True`). `DEFAULT_RETRY_POLICY` and
 `rng` you pass for stochastic sampling, so retries keep seeded runs
 reproducible.
 
+LangGraph's node-level `RetryPolicy`, `CachePolicy`, `TimeoutPolicy` and
+`error_handler` are deliberately not used for these semantics. They act on
+a whole node attempt, and the executor turns an action's exception into a
+`failure_kind` record inside the node (so the observer can count, blacklist,
+re-plan and compensate), so a node policy would never see it. Making it
+raise instead would re-run the guards, `on_action_start` and approval of a
+step on every retry, and every member of a parallel wave that already
+succeeded. A cache hit would replay a stored update without running the
+action, its tracer hooks or the sensors, and `read_only` means "changes
+nothing", not "returns the same thing": a read reads a world that changes.
+A `TimeoutPolicy` makes the synchronous `invoke` raise `ValueError` (LangGraph
+cancels only async nodes) and a timed-out node ends the run with
+`NodeTimeoutError` instead of a failed step. An `error_handler` replaces the
+failed node's update and ends the run unless it routes with a `Command`;
+compensation (`GoalPolicy.safe_goal`) already starts from the observer,
+which sees every lost goal, while exceptions that escape a node
+(`strict_contracts` violations) stop the run on purpose.
+
 ### Human-in-the-loop and typed forms
 
 `ActionSpec(require_human_approval=True)` makes the executor call
@@ -863,13 +881,27 @@ human-in-the-loop pause, resumes from the last checkpoint with its plan,
 history and failure counts intact; `rehydrate_state` turns a checkpointed
 state back into typed objects.
 
-Every `ActionResult` in `execution_history` stores the world state before
-and after its action, so with large non-planning values a checkpoint grows
-with every step. `GoapGraph(history_state="delta")` keeps only the keys an
-action changed (with their prior values) and `"planning"` keeps only the
-keys preconditions, effects and the goal read; `"full"` is the default. The
-realised cost of a run does not depend on these snapshots, because each
-result records its cost at execution time.
+`execution_history` is a LangGraph `DeltaChannel`: a checkpoint stores only
+the entries its step appended (plus a full snapshot every 50 updates), and
+LangGraph rebuilds the history by replaying the checkpoint's ancestors, so
+storage grows linearly with the run rather than quadratically. That needs a
+saver that keeps the ancestors; the shallow savers (`ShallowPostgresSaver`,
+`ShallowRedisSaver` and their async forms) keep only the latest checkpoint,
+so `compile` gives them the plain append reducer instead (one checkpoint per
+thread is linear storage too). In-memory, SQLite, Postgres and Redis savers
+are covered by `tests/integration/test_history_channel_backends.py`. A
+`GoapSubgraph` uses its parent's saver, which `compile` cannot see: do not
+put one under a shallow saver.
+
+What each `ActionResult` keeps of the world state is `history_state`. The
+default, `"delta"`, keeps only the keys an action changed (with their prior
+values); `"planning"` keeps only the keys preconditions, effects and the
+goal read; `"full"` keeps complete before/after snapshots, so every entry
+carries large non-planning values (documents, LLM output) twice. Pass
+`"full"` when something reads unchanged keys from the history afterwards,
+such as `detect_drift` with a `by=` context; tracers see full snapshots in
+every mode. The realised cost of a run does not depend on these snapshots,
+because each result records its cost at execution time.
 
 Each result also records `duration_ms`, how long the action's `execute`
 ran, timed by the executor itself: every QoS try of the record summed,

@@ -54,7 +54,7 @@ from langgoap.graph.options import GoapOptions
 from langgoap.graph.state import (
     _HISTORY_RESET_SENTINEL,
     GoapResult,
-    GoapStateChannels,
+    channels_for,
     defer_release_goal_tokens,
     goal_to_state,
     interrupt_payload,
@@ -219,16 +219,21 @@ class GoapGraph:
             fail, each is recorded and counted against its own
             ``max_retries``; the first in plan order is the one reported.
         history_state: What each ``ActionResult`` in ``execution_history``
-            keeps of the world state.  ``"full"`` (default) stores complete
-            before/after snapshots; ``"delta"`` stores only the keys an action
-            changed, with their prior values; ``"planning"`` stores only the
-            keys preconditions, effects and the goal read.  Use a compact mode
-            when the world state carries large non-planning data (documents,
-            LLM output), so each entry stays small (issue #74).  Either way
-            a checkpoint stores only the entries its step appended
-            (``execution_history`` is a LangGraph ``DeltaChannel``, issue
-            #142), so storage grows linearly with the run.  Realised costs
-            are recorded per action and do not depend on the snapshots.
+            keeps of the world state.  ``"delta"`` (default) stores only the
+            keys an action changed, with their prior values; ``"full"``
+            stores complete before/after snapshots, so every entry carries
+            the whole world state twice (documents, LLM output); ``"planning"``
+            stores only the keys preconditions, effects and the goal read
+            (issues #74, #142).  Tracers, including
+            :class:`~langgoap.drift.DriftTracer`, see full snapshots in
+            every mode.  In every mode a checkpoint stores only the entries
+            its step appended (``execution_history`` is a LangGraph
+            ``DeltaChannel``), so storage grows linearly with the run; a
+            saver that keeps only the latest checkpoint (the shallow
+            Postgres and Redis savers) gets the plain append reducer, since
+            a ``DeltaChannel`` rebuilds from the checkpoint's ancestors.
+            Realised costs are recorded per action and do not depend on the
+            snapshots.
         goal: Default goal for :meth:`start`, :meth:`invoke` and
             :meth:`ainvoke`: a
             :class:`~langgoap.goals.GoalSpec`, a
@@ -309,7 +314,7 @@ class GoapGraph:
         max_stuck_iterations: int = 3,
         termination_policies: "list[TerminationPolicy] | None" = None,
         executor: Literal["sequential", "parallel"] = "sequential",
-        history_state: Literal["full", "delta", "planning"] = "full",
+        history_state: Literal["full", "delta", "planning"] = "delta",
         goal: GoalSpec | MultiGoal | Mapping[str, Any] | None = None,
         always_observe: Iterable[str] = (),
         max_actions: int | None = None,
@@ -484,7 +489,7 @@ class GoapGraph:
         Returns:
             A compiled StateGraph ready for invocation.
         """
-        builder = StateGraph(GoapStateChannels)
+        builder = StateGraph(channels_for(checkpointer))
 
         # All three nodes are wrapped with RunnableLambda so LangGraph
         # dispatches to the async variant under ``ainvoke`` and the sync
