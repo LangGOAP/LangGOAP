@@ -156,6 +156,9 @@ when the two drift apart.
    langgoap.MinimizeTrajectorySum
    langgoap.MinimizeTrajectoryMax
    langgoap.plan
+   langgoap.DomainHeuristic
+   langgoap.HeuristicReport
+   langgoap.evaluate_heuristic
    langgoap.pipeline_plan
    langgoap.Plan
    langgoap.PlanMetadata
