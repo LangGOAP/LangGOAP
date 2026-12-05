@@ -203,6 +203,7 @@ from langgoap.tracing import (
     LoggingTracer,
     MultiTracer,
     NullTracer,
+    OpenTelemetryTracer,
     PlanningTracer,
     SafeTracerProxy,
     current_thread_id,
@@ -401,6 +402,7 @@ __all__ = [
     "LoggingTracer",
     "MultiTracer",
     "LangSmithTracer",
+    "OpenTelemetryTracer",
     "current_thread_id",
     # Execution history
     "ExecutionRecord",

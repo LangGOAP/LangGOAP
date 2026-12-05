@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `OpenTelemetryTracer` (#147), in the new `otel` extra
+  (`opentelemetry-api` only): `invoke_workflow` / `plan` / `execute_tool`
+  spans following the GenAI agent semantic conventions, keyed per graph
+  thread, with re-plans, retries, waits and approvals as span events.
+  Attribute names live in `langgoap.tracing._otel_semconv`, pinned to the
+  spec revision they follow.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
