@@ -28,7 +28,7 @@ from langgraph.graph import START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Checkpointer, Command
 
-from langgoap.actions import ActionSpec, ensure_unique_action_names
+from langgoap.actions import ActionSpec, ensure_unique_action_names, wait_wakes_on
 from langgoap.conditions import AsyncConditionResolver, ConditionResolver
 from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.graph.nodes import (
@@ -653,7 +653,9 @@ class GoapGraph:
         The wait asks the sensors and ends only if one of its keys changed, so
         notifying too often is harmless.  A thread that is unknown, finished,
         or paused on a question is left alone and ``None`` is returned.
-        ``event`` is the resume value; waits ignore it.
+        ``event`` is the resume value.  A wait declared with ``wakes_on``
+        ignores an event it does not listen to without asking the sensors
+        (#122); other waits ignore the event.
         """
         return self._post(thread_id, "notify", event)
 
@@ -737,18 +739,21 @@ class GoapGraph:
         )
 
     def _look_sync(
-        self, thread_id: str, pending: dict[str, Any] | None
+        self, thread_id: str, pending: dict[str, Any] | None, event: Any = None
     ) -> tuple[bool, Any, GoapResult | None]:
         """Look before waking: ``(looked, value, cached_state)``.
 
         ``looked`` is False when the thread is not a known wait (the caller falls
         back to a plain resume).  Otherwise ``value`` is ``None`` when nothing
         changed, so the graph need not run, or the resume value to run it with.
+        An event the wait does not listen to changes nothing without a look (#122).
         """
         found = self._wait_to_look_at(thread_id, pending)
         if found is None:
             return False, None, None
         action, state = found
+        if not wait_wakes_on(action, event):
+            return True, None, state
         base = state["world_state"]
         world_state = dict(base)
         sensed = self._observation.look_sync(action, world_state)
@@ -756,13 +761,15 @@ class GoapGraph:
         return True, self._looked(base, world_state, sensed, fresh), state
 
     async def _look_async(
-        self, thread_id: str, pending: dict[str, Any] | None
+        self, thread_id: str, pending: dict[str, Any] | None, event: Any = None
     ) -> tuple[bool, Any, GoapResult | None]:
         """Async :meth:`_look_sync`."""
         found = self._wait_to_look_at(thread_id, pending)
         if found is None:
             return False, None, None
         action, state = found
+        if not wait_wakes_on(action, event):
+            return True, None, state
         base = state["world_state"]
         world_state = dict(base)
         sensed = await self._observation.look_async(action, world_state)
@@ -802,7 +809,7 @@ class GoapGraph:
                 else:
                     pending = self.waiting(thread)
                 looked, value, cached_state = (
-                    self._look_sync(thread, pending)
+                    self._look_sync(thread, pending, call_payload)
                     if call_kind == "notify"
                     else (False, None, None)
                 )
@@ -898,7 +905,7 @@ class GoapGraph:
                 else:
                     pending = await self.awaiting(thread)
                 looked, value, cached_state = (
-                    await self._look_async(thread, pending)
+                    await self._look_async(thread, pending, call_payload)
                     if call_kind == "notify"
                     else (False, None, None)
                 )

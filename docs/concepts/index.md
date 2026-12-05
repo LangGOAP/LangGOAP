@@ -487,6 +487,26 @@ An `execute` given to a wait prepares it; it runs before the first pause and
 once more on the resume that runs the graph again (LangGraph replays a paused
 task), so it must be idempotent.
 
+A wait can say which events can end it with `wakes_on`: event kinds, or a
+predicate on the event. A notify whose event it does not listen to runs no
+`on_resume`, no sensor and no graph, so a thread waiting for the payment
+gateway is not sensed each time the customer taps pay during the outage:
+
+```python
+ActionSpec.wait(
+    "await_gateway",
+    {"gateway_up": False},
+    {"gateway_up": True},
+    wakes_on=("gateway.restored",),   # or: lambda event: event["status"] == "up"
+)
+```
+
+An event's kind is the event itself when it is a string, else its `"kind"`
+key or `kind` attribute. An event with no kind, and a notify with no event,
+are always looked at, as is every event for a wait without `wakes_on`. The
+executor applies the same filter to `Command(resume=event)` sent to the
+compiled graph.
+
 **Threads.** Given a `goal`, the graph object runs threads itself:
 
 ```python

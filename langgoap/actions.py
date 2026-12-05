@@ -39,6 +39,33 @@ def _unresolved_dynamic_effect(world_state: Mapping[str, Any]) -> Mapping[str, A
     )
 
 
+def event_kind(event: Any) -> str | None:
+    """The kind of a notify event (#122): the string itself, or its ``kind``."""
+    if isinstance(event, str):
+        return event
+    kind = (
+        event.get("kind")
+        if isinstance(event, Mapping)
+        else getattr(event, "kind", None)
+    )
+    return kind if isinstance(kind, str) else None
+
+
+def wait_wakes_on(action: ActionSpec, event: Any) -> bool:
+    """``False`` only when *action*'s ``wakes_on`` rules out *event* (#122).
+
+    A wait without ``wakes_on``, a notify without an event and an event without
+    a kind are always looked at.  A predicate sees every event but ``None``.
+    """
+    wakes_on = action.wakes_on
+    if wakes_on is None or event is None:
+        return True
+    if callable(wakes_on):
+        return bool(wakes_on(event))
+    kind = event_kind(event)
+    return kind is None or kind in wakes_on
+
+
 @dataclass(frozen=True, slots=True)
 class ActionSpec:
     """Specification of a GOAP action for planning.
@@ -109,6 +136,10 @@ class ActionSpec:
         on_resume: For a wait, a callable ``(world_state) -> None`` (sync or
             async) run after every resume, before the sensors are asked.
         wait_payload: For a wait, extra entries for its interrupt payload.
+        wakes_on: For a wait, the events that can end it (#122): an iterable
+            of event kinds, or a predicate ``(event) -> bool``.  A notify
+            whose event it does not listen to runs no sensor and no graph.
+            ``None`` (the default) looks at every event.  See :meth:`wait`.
     """
 
     name: str = ""
@@ -142,6 +173,7 @@ class ActionSpec:
     is_wait: bool = False
     on_resume: Callable[..., Any] | None = None
     wait_payload: Mapping[str, Any] | None = None
+    wakes_on: tuple[str, ...] | Callable[[Any], bool] | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -176,12 +208,21 @@ class ActionSpec:
             if not isinstance(self.cost_keys, frozenset):
                 object.__setattr__(self, "cost_keys", frozenset(self.cost_keys))
         if not self.is_wait and (
-            self.on_resume is not None or self.wait_payload is not None
+            self.on_resume is not None
+            or self.wait_payload is not None
+            or self.wakes_on is not None
         ):
             raise ValueError(
-                f"ActionSpec({self.name!r}): on_resume and wait_payload only "
-                "apply to a wait; build the action with ActionSpec.wait(...)."
+                f"ActionSpec({self.name!r}): on_resume, wait_payload and wakes_on "
+                "only apply to a wait; build the action with ActionSpec.wait(...)."
             )
+        if isinstance(self.wakes_on, str):
+            raise TypeError(
+                "ActionSpec.wakes_on must be an iterable of event kinds or a "
+                f"predicate, not a string; did you mean wakes_on=({self.wakes_on!r},)?"
+            )
+        if self.wakes_on is not None and not callable(self.wakes_on):
+            object.__setattr__(self, "wakes_on", tuple(self.wakes_on))
         # preconditions is always a Mapping; wrap for immutability.
         if not isinstance(self.preconditions, MappingProxyType):
             object.__setattr__(
@@ -291,6 +332,12 @@ class ActionSpec:
             "wait_payload": (
                 dict(self.wait_payload) if self.wait_payload is not None else None
             ),
+            # A predicate is not portable; the kinds form is.
+            "wakes_on": (
+                list(self.wakes_on)
+                if self.wakes_on is not None and not callable(self.wakes_on)
+                else None
+            ),
         }
 
     @classmethod
@@ -332,6 +379,9 @@ class ActionSpec:
             observe=tuple(data.get("observe") or ()),
             is_wait=bool(data.get("is_wait", False)),
             wait_payload=data.get("wait_payload"),
+            wakes_on=(
+                tuple(data["wakes_on"]) if data.get("wakes_on") is not None else None
+            ),
         )
 
     @classmethod
@@ -344,6 +394,7 @@ class ActionSpec:
         observe: Iterable[str] = (),
         on_resume: Callable[..., Any] | None = None,
         payload: Mapping[str, Any] | None = None,
+        wakes_on: Iterable[str] | Callable[[Any], bool] | None = None,
         **options: Any,
     ) -> ActionSpec:
         """An action that pauses the graph until the world changes (issue #96).
@@ -364,6 +415,16 @@ class ActionSpec:
         more on the first resume; it must be idempotent.  A dict it returns
         is part of the state the wait completes with.
 
+        ``wakes_on`` says which events can end the wait (#122), so a notify
+        that cannot is free: no ``on_resume``, no sensor, no graph run.  Give
+        the event kinds (an event's kind is the event itself when it is a
+        string, else its ``"kind"`` key or ``kind`` attribute), or a
+        predicate ``(event) -> bool`` for a decision on the payload.  An
+        event with no kind, and a notify with no event, are always looked at,
+        as is every event when ``wakes_on`` is ``None``.  The executor applies
+        the same filter to a ``Command(resume=event)`` sent to the compiled
+        graph.
+
         A graph with a wait needs sensors and, at run time, a checkpointer.
 
         Example::
@@ -374,6 +435,7 @@ class ActionSpec:
                 {"paid": True},
                 observe=("payment_failed",),
                 on_resume=confirm_if_paid,
+                wakes_on=("payment.succeeded", "payment.failed"),
             )
         """
         return cls(
@@ -384,6 +446,9 @@ class ActionSpec:
             is_wait=True,
             on_resume=on_resume,
             wait_payload=payload,
+            # normalised to a tuple (or kept as a predicate) and validated
+            # in __post_init__
+            wakes_on=cast(Any, wakes_on),
             **options,
         )
 
@@ -536,6 +601,7 @@ def goap_action(
     is_wait: bool = False,
     on_resume: Callable[..., Any] | None = None,
     wait_payload: Mapping[str, Any] | None = None,
+    wakes_on: Iterable[str] | Callable[[Any], bool] | None = None,
 ) -> Callable[[Callable[..., Any]], ActionSpec]:
     """Decorator that converts a function into an ActionSpec.
 
@@ -607,6 +673,7 @@ def goap_action(
             is_wait=is_wait,
             on_resume=on_resume,
             wait_payload=wait_payload,
+            wakes_on=cast(Any, wakes_on),
         )
 
     return wrapper
@@ -663,6 +730,8 @@ class GoapAction:
     is_wait: bool = False
     #: Extra entries for a wait's interrupt payload.
     wait_payload: dict[str, Any] | None = None
+    #: For a wait, the event kinds that can end it (see :meth:`ActionSpec.wait`).
+    wakes_on: tuple[str, ...] | None = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -773,4 +842,5 @@ class GoapAction:
             is_wait=self.is_wait,
             on_resume=custom_on_resume,
             wait_payload=self.wait_payload,
+            wakes_on=self.wakes_on,
         )
