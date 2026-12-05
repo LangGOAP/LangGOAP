@@ -16,6 +16,7 @@ from langgoap._sansio import Steps, drive_async, drive_sync
 from langgoap._worker import run_in_worker
 from langgoap.actions import ActionSpec, ensure_unique_action_names
 from langgoap.graph.nodes._execution import (
+    SETTLE_REQUESTS,
     HistoryState,
     Observation,
     StillWaiting,
@@ -295,7 +296,13 @@ def act_steps(
         if not _is_prepared(state, action):
             ok((yield _Runnable(action)))
             raw = yield from _retry_steps(action, world_state, runner._backoff_rng)
-        returned_dict = ok((yield _Settle(raw, action, world_state)))
+        returned_dict = yield from runner._observation.settle_steps(
+            raw,
+            action,
+            world_state,
+            transition_model=runner._transition_model,
+            rng=runner._rng,
+        )
         result = _build_success(
             action,
             current_step,
@@ -319,14 +326,8 @@ def answer_sync(runner: StepRunner, request: Any) -> Any:
         return fire_hook_sync(runner._tracer, request)
     if isinstance(request, _RunGuards):
         return run_guards_sync(runner._guards, request.action, request.world_state)
-    if isinstance(request, _Settle):
-        return runner._observation.settle_sync(
-            request.raw,
-            request.action,
-            request.world_state,
-            transition_model=runner._transition_model,
-            rng=runner._rng,
-        )
+    if isinstance(request, SETTLE_REQUESTS):
+        return runner._observation.answer_sync(request)
     return _answer_retry_sync(request, runner._tracer)
 
 
@@ -338,14 +339,8 @@ async def answer_async(runner: StepRunner, request: Any) -> Any:
         return await run_guards_async(
             runner._guards, request.action, request.world_state
         )
-    if isinstance(request, _Settle):
-        return await runner._observation.settle_async(
-            request.raw,
-            request.action,
-            request.world_state,
-            transition_model=runner._transition_model,
-            rng=runner._rng,
-        )
+    if isinstance(request, SETTLE_REQUESTS):
+        return await runner._observation.answer_async(request)
     return await _answer_retry_async(request, runner._tracer)
 
 
@@ -377,13 +372,6 @@ class _Attempt:
 @dataclass(frozen=True)
 class _Sleep:
     seconds: float
-
-
-@dataclass(frozen=True)
-class _Settle:
-    raw: Any
-    action: ActionSpec
-    world_state: dict[str, Any]
 
 
 def _retry_steps(
