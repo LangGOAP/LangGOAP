@@ -31,7 +31,13 @@ from langgoap.planner.transitions import (
     TransitionModel,
 )
 from langgoap.planner.types import Plan
-from langgoap.predicates import Predicate, condition_met, strict_key
+from langgoap.predicates import (
+    NumericEffect,
+    Predicate,
+    condition_met,
+    effect_may_satisfy,
+    strict_key,
+)
 from langgoap.state import PlanningState
 
 RiskProfile = Literal["strict", "risk-averse", "learned", "hierarchical", "other"]
@@ -75,7 +81,15 @@ def relaxed_plan_depth(
     wild_keys: set[str] = set()
     start_dict = start.as_context()
 
+    # Keys an Inc / Dec reached so far, with the effects: relaxed, they may
+    # meet any condition some number meets.
+    counted: dict[str, list[NumericEffect]] = {}
+
     def _met(key: str, condition: Any) -> bool:
+        if key in counted and any(
+            effect_may_satisfy(condition, e) for e in counted[key]
+        ):
+            return True
         if not isinstance(condition, Predicate):
             return (key, condition) in known or key in wild_keys
         # Relaxed: held at the start, or some value reached so far meets it.
@@ -101,9 +115,12 @@ def relaxed_plan_depth(
             if action.has_dynamic_effects:
                 wild_keys.update(action.effect_key_set())
             else:
-                items = cast(Mapping[str, Any], action.effects).items()
-                known.update(items)
-                typed.update(((k, strict_key(v)), v) for k, v in items)
+                for k, v in cast(Mapping[str, Any], action.effects).items():
+                    if isinstance(v, NumericEffect):
+                        counted.setdefault(k, []).append(v)
+                    else:
+                        known.add((k, v))
+                        typed[(k, strict_key(v))] = v
         remaining = [a for a in remaining if a not in layer]
         if _holds(goal.conditions):
             return depth

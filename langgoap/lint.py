@@ -27,13 +27,16 @@ from typing import Any
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.predicates import (
+    NumericEffect,
     Predicate,
+    can_reach,
     condition_implies,
     condition_met,
     describe_condition,
+    describe_effect,
+    is_number,
     is_satisfiable,
     is_satisfiable_when_present,
-    satisfied_by,
     strict_key,
 )
 
@@ -108,12 +111,12 @@ def validate_domain(
             that names no action is an error.
 
     Finding codes: ``duplicate-action``, ``unknown-tool-key``,
-    ``unsatisfiable-predicate`` (errors);
+    ``unsatisfiable-predicate``, ``numeric-effect-on-non-number`` (errors);
     ``unreachable-goal`` (an error with a start state, else a warning);
-    ``unproducible-precondition``, ``unprovided-tool-argument`` (warnings
-    with a start state, else info); ``dominated-action``,
-    ``undeclared-cost-keys`` (warnings); ``unused-effect``,
-    ``dynamic-effects`` (info).
+    ``unproducible-precondition``, ``unprovided-tool-argument``,
+    ``unset-numeric-key`` (warnings with a start state, else info);
+    ``dominated-action``, ``undeclared-cost-keys`` (warnings);
+    ``unused-effect``, ``dynamic-effects`` (info).
     """
     catalog = list(actions)
     known = world_state is not None
@@ -143,7 +146,8 @@ def validate_domain(
             # Holds when the key is unset (e.g. Absent(), Not(True),
             # closed-world None); no action can produce absence.
             return True
-        return _can_produce(produced, key, cond)
+        held = ((key in start), start.get(key)) if known else None
+        return _can_produce(produced, key, cond, start=held)
 
     for action in catalog:
         unsat = [k for k, v in action.preconditions.items() if not is_satisfiable(v)]
@@ -246,6 +250,7 @@ def validate_domain(
             )
 
     findings.extend(_dominated(catalog))
+    findings.extend(_numeric_effect_findings(catalog, produced, start, known))
 
     for action in catalog:
         if callable(action.cost) and action.cost_keys is None:
@@ -338,17 +343,74 @@ def _result_keys(catalog: list[ActionSpec]) -> set[str]:
     return {k for k in keys if isinstance(k, str)}
 
 
-def _can_produce(produced: Mapping[str, list[Any]], key: str, cond: Any) -> bool:
-    can_present: bool | None = None
-    for v in produced.get(key, ()):
-        if v is _ANY:
-            if can_present is None:
-                can_present = is_satisfiable_when_present(cond)
-            if can_present:
-                return True
-        elif satisfied_by(cond, v):
-            return True
-    return False
+def _can_produce(
+    produced: Mapping[str, list[Any]],
+    key: str,
+    cond: Any,
+    *,
+    start: tuple[bool, Any] | None = None,
+) -> bool:
+    """Whether the effects on ``key`` may meet ``cond``, as the planner's
+    reachability pre-check decides (numeric effects by direction from
+    ``start`` when it is known)."""
+    values = produced.get(key, ())
+    if any(v is _ANY for v in values) and is_satisfiable_when_present(cond):
+        return True
+    return can_reach(cond, [v for v in values if v is not _ANY], start=start)
+
+
+def _numeric_effect_findings(
+    catalog: list[ActionSpec],
+    produced: Mapping[str, list[Any]],
+    start: Mapping[str, Any],
+    known: bool,
+) -> list[LintFinding]:
+    """``Inc`` / ``Dec`` on a key nothing sets, or on one holding a non-number."""
+    findings: list[LintFinding] = []
+    counted: dict[str, list[tuple[str, NumericEffect]]] = {}
+    for action in catalog:
+        if action.has_dynamic_effects:
+            continue
+        for key, value in action.effects.items():  # type: ignore[union-attr]
+            if isinstance(value, NumericEffect):
+                counted.setdefault(key, []).append((action.name, value))
+    for key, users in counted.items():
+        names = tuple(name for name, _ in users)
+        effect = describe_effect(key, users[0][1])
+        assigned = [
+            v for v in produced.get(key, ()) if not isinstance(v, NumericEffect)
+        ]
+        if known and key in start and not is_number(start[key]):
+            if any(v is _ANY or is_number(v) for v in assigned):
+                continue  # an action may set a number first
+            findings.append(
+                LintFinding(
+                    "numeric-effect-on-non-number",
+                    LintSeverity.ERROR,
+                    f"{effect} needs a number, but the start state holds "
+                    f"{start[key]!r} and no action sets a number: planning "
+                    "raises TypeError when it tries the action.",
+                    names,
+                    (key,),
+                )
+            )
+        elif not assigned and not (known and key in start):
+            findings.append(
+                LintFinding(
+                    "unset-numeric-key",
+                    LintSeverity.WARNING if known else LintSeverity.INFO,
+                    f"{effect} counts from 0: "
+                    + (
+                        "the start state does not hold the key"
+                        if known
+                        else "no action sets the key, only the start state can"
+                    )
+                    + ". Seed it in the start state if 0 is not the right origin.",
+                    names,
+                    (key,),
+                )
+            )
+    return findings
 
 
 def _sub_goals(goal: GoalSpec | MultiGoal | None) -> list[GoalSpec]:

@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import ConstraintSpec, GoalSpec
-from langgoap.predicates import satisfied_by
+from langgoap.predicates import effect_may_break, effect_may_satisfy
 from langgoap.types import ObjectiveDirection
 
 logger = logging.getLogger(__name__)
@@ -372,7 +372,7 @@ def build_dependency_graph(
                     key in (prev.effect_keys or frozenset())
                     if prev.has_dynamic_effects
                     else key in prev.effects  # type: ignore[operator]
-                    and satisfied_by(value, prev.effects[key])  # type: ignore[index]
+                    and effect_may_satisfy(value, prev.effects[key])  # type: ignore[index]
                 )
                 if produces:
                     after(j, i)
@@ -393,12 +393,12 @@ def _writes_breaking(action: ActionSpec, required: Mapping[str, Any]) -> bool:
 
     A dynamic effect's value is unknown, so writing the key at all counts.  A
     predicate precondition (#157) is broken only by a value it does not hold
-    for.
+    for; an ``Inc`` / ``Dec`` breaks it when some number it may produce does.
     """
     if action.has_dynamic_effects:
         return any(k in required for k in action.effect_keys or ())
     return any(
-        k in required and not satisfied_by(required[k], v)
+        k in required and effect_may_break(required[k], v)
         for k, v in action.effects.items()  # type: ignore[union-attr]
     )
 

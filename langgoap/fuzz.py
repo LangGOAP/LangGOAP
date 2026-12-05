@@ -25,6 +25,7 @@ from langgoap.goals import GoalSpec
 from langgoap.graph.builder import GoapGraph
 from langgoap.graph.nodes._helpers import _action_keys
 from langgoap.graph.nodes.observer import _is_goal_satisfied
+from langgoap.predicates import effect_may_satisfy
 from langgoap.sensors import FunctionalSensor
 from langgoap.tracing.null import NullTracer
 
@@ -103,7 +104,7 @@ def _produces(action: ActionSpec, key: str, value: Any) -> bool:
     if callable(value):
         # As in ``explain_no_plan``: a predicate is matched by key presence.
         return key in action.effects
-    return key in action.effects and action.effects[key] == value
+    return key in action.effects and effect_may_satisfy(value, action.effects[key])
 
 
 def check_truthful_run(

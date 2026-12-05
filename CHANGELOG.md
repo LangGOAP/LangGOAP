@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Numeric effects `Inc(n)` and `Dec(n)` in `langgoap.predicates` (#157,
+  phase 4): an effect value still assigns; `Inc` / `Dec` add or subtract a
+  finite positive constant, counting from `0` on a missing key (PDDL 2.1
+  `increase` / `decrease`). `ActionSpec.get_effects` returns the resulting
+  numbers, so A*, MCTS, the simulators and the executor (every
+  `effect_mode`, and dicts an `execute` or a dynamic effect returns) apply
+  them alike; a key holding a non-number raises `TypeError`. The
+  reachability pre-check, lint and `explain_no_plan` reason by direction
+  (`Inc` cannot bring `5` below `3`), and `explain_no_plan` names the unmet
+  condition with what the actions do to its key (`x < 3 (actions: x +=
+  1)`). The count and relaxed heuristics count an increment as one step
+  toward any threshold (admissible), partial-order reduction lets two
+  increments commute, the backward shortener keeps the assignment a kept
+  increment counts from, and the CSP orders an increment before the
+  threshold it feeds. A* folds the values of a key that only grows above
+  its largest threshold (and of one that only shrinks below its smallest)
+  into one state, an exact abstraction that keeps those searches finite;
+  a search over a key that both grows and shrinks gives up after
+  `UNBOUNDED_NUMERIC_NODE_LIMIT` expansions with a warning. New lint
+  findings: `unset-numeric-key`, `numeric-effect-on-non-number`. Plans
+  match uniform-cost search on 200 seeded bounded numeric domains.
 - Predicate support in domain lint (`langgoap.lint.validate_domain`), delete-relaxation
   heuristics (`h_max`, `lm_cut`, `h_add`, `h_ff`), and Strong Stubborn Set
   partial-order reduction (`StubbornSetPruner`) (#157, phase 3):

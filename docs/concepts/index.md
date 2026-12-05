@@ -670,8 +670,30 @@ The conditions are rewritten into the open-world form when the goal or
 action is built, so `goal.conditions` shows exactly what the planner checks
 (`{"error": AnyOf(Eq(None), Absent())}`).
 
-See `docs/design/condition-predicates.md` for the later phases (numeric
-effects, strict plain equality).
+An effect assigns its value. To count instead, use `Inc(n)` or `Dec(n)`
+from the same module: they add or subtract `n`, and a missing key counts
+from `0`:
+
+```python
+from langgoap.predicates import Ge, Inc, Lt
+
+ActionSpec("retry", {"attempts": Lt(3)}, {"attempts": Inc(1)})
+ActionSpec("give_up", {"attempts": Ge(3)}, {"status": "gave_up"})
+```
+
+The planner applies them to the state it searches and the executor to the
+world state, under every `effect_mode`; an `execute` or a dynamic effect may
+return them too. Incrementing a key that holds anything but a number raises
+`TypeError`. A goal a counter cannot reach in its direction (`Lt(3)` with only
+`Inc` from `5`) is rejected before the search, and values past the last
+bound a condition reads are one state, so a counter that only grows (or only
+shrinks) keeps the search finite. A key that both grows and shrinks has no
+such bound: a goal it cannot reach is given up after
+`UNBOUNDED_NUMERIC_NODE_LIMIT` expansions, with a warning. Floats add with
+rounding error, so count in integers or `Fraction`s.
+
+See `docs/design/condition-predicates.md` for the design and the remaining
+phase (strict plain equality).
 
 ## Sensors, guards and condition resolvers
 
