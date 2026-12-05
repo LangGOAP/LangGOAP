@@ -45,8 +45,20 @@ WORK_S = 0.03
 DELAY_S = 0.4
 
 
+#: ``time.sleep`` can return a little before the requested time (Windows
+#: timer granularity measured 28.5 ms for a 30 ms sleep), so a lower bound
+#: asserts that most of the sleep was measured; the upper bounds (the
+#: operator's wait and the back-off are left out) carry the real claim.
+SLEEP_SLACK = 0.8
+
+
 def _ms(seconds: float) -> float:
     return seconds * 1000.0
+
+
+def _at_least(seconds: float) -> float:
+    """The smallest duration a sleep of *seconds* may be measured as."""
+    return _ms(seconds) * SLEEP_SLACK
 
 
 def _gated(*, name: str = "ship") -> ActionSpec:
@@ -92,7 +104,7 @@ def test_a_gated_action_resumed_in_a_fresh_graph_measures_only_its_execution(
     assert outcome.result.status == "goal_achieved"
     (observation,) = resumed.observations
     assert observation["duration_ms"] is not None
-    assert _ms(WORK_S) <= observation["duration_ms"] < _ms(DELAY_S)
+    assert _at_least(WORK_S) <= observation["duration_ms"] < _ms(DELAY_S)
     assert observation["cost"] == observation["duration_ms"]
     # The checkpointed record carries the same measurement.
     assert _durations(outcome.result) == {"ship": observation["duration_ms"]}
@@ -124,7 +136,7 @@ def test_a_gated_action_resumed_in_the_same_process_excludes_the_wait(
     driver.run(graph, [Resume(True, thread_id="t")])
 
     (observation,) = tracer.observations
-    assert _ms(WORK_S) <= observation["duration_ms"] < _ms(DELAY_S)
+    assert _at_least(WORK_S) <= observation["duration_ms"] < _ms(DELAY_S)
     stats = tracer.snapshot().stats("ship")
     assert stats.mean_duration_ms is not None
     assert stats.mean_duration_ms < _ms(DELAY_S)
@@ -145,7 +157,7 @@ def test_a_plain_action_records_its_execution_time(driver: Any) -> None:
     )
 
     (record,) = result.history
-    assert record.duration_ms is not None and record.duration_ms >= _ms(WORK_S)
+    assert record.duration_ms is not None and record.duration_ms >= _at_least(WORK_S)
 
 
 def test_an_async_action_records_its_execution_time() -> None:
@@ -160,7 +172,7 @@ def test_an_async_action_records_its_execution_time() -> None:
     )
 
     (record,) = result.history
-    assert record.duration_ms is not None and record.duration_ms >= _ms(WORK_S)
+    assert record.duration_ms is not None and record.duration_ms >= _at_least(WORK_S)
 
 
 def test_an_action_without_execute_records_a_near_zero_duration(driver: Any) -> None:
@@ -207,7 +219,7 @@ def test_qos_retries_sum_their_tries_but_not_the_backoff(driver: Any) -> None:
     assert record.success
     assert record.duration_ms is not None
     # Three tries of WORK_S each; the two back-offs (600 ms) are not in it.
-    assert 3 * _ms(WORK_S) <= record.duration_ms < 2 * backoff_ms
+    assert 3 * _at_least(WORK_S) <= record.duration_ms < 2 * backoff_ms
     (observation,) = tracer.observations
     assert observation["duration_ms"] == record.duration_ms
 
@@ -230,9 +242,9 @@ def test_a_failed_attempt_records_the_time_spent_before_it_raised(
     result = driver.invoke(graph, GoalSpec({"done": True}), {})
 
     failed = [r for r in result.history if not r.success]
-    assert failed and all(r.duration_ms >= _ms(WORK_S) for r in failed)
+    assert failed and all(r.duration_ms >= _at_least(WORK_S) for r in failed)
     observed = [o for o in tracer.observations if o["action"] == "broken"]
-    assert observed and all(o["duration_ms"] >= _ms(WORK_S) for o in observed)
+    assert observed and all(o["duration_ms"] >= _at_least(WORK_S) for o in observed)
 
 
 def test_a_denied_action_never_ran_and_has_no_duration(driver: Any) -> None:
@@ -271,7 +283,7 @@ def test_parallel_waves_time_each_member(driver: Any) -> None:
 
     assert result.status == "goal_achieved"
     durations = _durations(result)
-    assert durations["slow"] >= _ms(3 * WORK_S)
+    assert durations["slow"] >= _at_least(3 * WORK_S)
     assert durations["fast"] < _ms(3 * WORK_S)
     assert {o["action"]: o["duration_ms"] for o in tracer.observations} == durations
 
@@ -293,7 +305,7 @@ def test_a_parallel_member_failure_records_its_duration(driver: Any) -> None:
     failed = [r for r in result.history if r.action_name == "broken"]
     assert failed and all(not r.success for r in failed)
     assert all(
-        r.duration_ms is not None and r.duration_ms >= _ms(WORK_S) for r in failed
+        r.duration_ms is not None and r.duration_ms >= _at_least(WORK_S) for r in failed
     )
 
 
@@ -321,7 +333,7 @@ def test_a_wait_measures_its_prepare_step_not_the_pause(driver: Any) -> None:
     assert outcome.result.status == "goal_achieved"
     (record,) = outcome.result.history
     assert record.duration_ms is not None
-    assert _ms(WORK_S) <= record.duration_ms < _ms(DELAY_S)
+    assert _at_least(WORK_S) <= record.duration_ms < _ms(DELAY_S)
 
 
 def _wait_graph(saver: InMemorySaver, world: dict[str, bool]) -> GoapGraph:
@@ -351,7 +363,7 @@ def test_a_wait_notified_in_a_fresh_graph_keeps_its_prepare_time(
 
     (record,) = outcome.result.history
     assert record.duration_ms is not None
-    assert _ms(WORK_S) <= record.duration_ms < _ms(DELAY_S)
+    assert _at_least(WORK_S) <= record.duration_ms < _ms(DELAY_S)
 
 
 def test_a_wait_prepared_in_an_earlier_step_has_no_duration(driver: Any) -> None:
@@ -403,7 +415,7 @@ def test_compacted_history_keeps_the_duration(history_state: str) -> None:
     ).invoke(GoalSpec({"done": True}), {"big": "y" * 10})
 
     (record,) = result.history
-    assert record.duration_ms is not None and record.duration_ms >= _ms(WORK_S)
+    assert record.duration_ms is not None and record.duration_ms >= _at_least(WORK_S)
 
 
 @pytest.mark.parametrize("history_state", ["delta", "planning"])
