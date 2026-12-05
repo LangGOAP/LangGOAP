@@ -72,6 +72,7 @@ jobs:
               uv run python docs/copy_notebooks.py || true
               # Older tags predate the generator; their committed page is used as is.
               [ -f docs/generate_api_index.py ] && uv run python docs/generate_api_index.py || true
+              [ -f docs/generate_llms_txt.py ] && uv run python docs/generate_llms_txt.py || true
               uv run sphinx-build -b html docs "$OUTPUT_DIR/$tag"
             )
             git worktree remove --force "$WORKTREE"
@@ -89,7 +90,10 @@ jobs:
           echo "=== Building docs for main ==="
           uv run --group docs python docs/copy_notebooks.py
           uv run --group docs python docs/generate_api_index.py
+          uv run --group docs python docs/generate_llms_txt.py
           uv run --group docs sphinx-build -b html docs "$OUTPUT_DIR/main"
+          # llms.txt is looked up at the site root (#150); main's copy is the current API.
+          cp "$OUTPUT_DIR/main/llms.txt" "$OUTPUT_DIR/main/llms-full.txt" "$OUTPUT_DIR/"
 
           VERSIONS_JSON=$(echo "$VERSIONS_JSON" | python3 -c "
           import json, sys

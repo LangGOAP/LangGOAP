@@ -73,6 +73,7 @@ docs/examples/basics/
 docs/examples/tutorials/
 docs/examples/screencast/
 docs/api/generated/
+docs/_llms/
 
 # Jupyter
 .ipynb_checkpoints
