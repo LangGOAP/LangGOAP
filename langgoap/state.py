@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from langgoap.predicates import Predicate
+
 if TYPE_CHECKING:
     from langgoap.actions import ActionSpec
 
@@ -97,6 +99,7 @@ class PlanningState:
             d = {k: v for k, v in d.items() if k in keys}
 
         items: list[tuple[str, Any]] = []
+        unhashable: dict[str, Any] = {}
         for k, v in d.items():
             try:
                 hash(v)
@@ -107,6 +110,11 @@ class PlanningState:
                     k,
                     type(v).__name__,
                 )
+                unhashable[k] = v
+        if unhashable:
+            # Kept as context: no plain condition can match it, but the key
+            # is set, which Absent() and Not(...) must see (#157).
+            context = MappingProxyType({**context, **unhashable})
 
         return cls(conditions=frozenset(items), context=context)
 
@@ -125,16 +133,32 @@ class PlanningState:
     def satisfies(self, requirements: Mapping[str, Any]) -> bool:
         """Check if this state satisfies all given conditions.
 
-        Returns True if every key-value pair in ``requirements`` is present
-        in this state. Missing keys cause failure.
+        A plain value holds when the key is present with that value (a
+        missing key fails); a :class:`~langgoap.predicates.Predicate`
+        decides for itself (#157).
 
         Uses direct frozenset membership to avoid creating an intermediate
-        dict — important for A* hot paths.
+        dict — important for A* hot paths.  Predicates are consulted only
+        when membership misses, so plain conditions cost nothing extra.
         """
+        conditions = self.conditions
         for k, v in requirements.items():
-            if (k, v) not in self.conditions:
-                return False
+            if (k, v) in conditions:
+                continue
+            if isinstance(v, Predicate) and v.holds(*self._lookup(k)):
+                continue
+            return False
         return True
+
+    def _lookup(self, key: str) -> tuple[bool, Any]:
+        """``(present, value)`` for a predicate: a planning value, else the
+        context (which holds the unhashable values :meth:`from_dict` kept)."""
+        view = self._view()
+        if key in view:
+            return True, view[key]
+        if key in self.context:
+            return True, self.context[key]
+        return False, None
 
     def apply(self, effects: Mapping[str, Any]) -> PlanningState:
         """Return a new PlanningState with effects applied.
@@ -204,7 +228,10 @@ def infer_start_state(actions: list[ActionSpec]) -> dict[str, bool]:
     """
     keys: set[str] = set()
     for a in actions:
-        keys.update(a.preconditions.keys())
+        # A predicate states its own start (Absent() wants the key unset).
+        keys.update(
+            k for k, v in a.preconditions.items() if not isinstance(v, Predicate)
+        )
         if a.has_dynamic_effects:
             # Dynamic effects don't expose concrete values; skip — callers
             # should pass a real starting state when using them.

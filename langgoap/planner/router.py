@@ -29,6 +29,7 @@ from langgoap.planner.transitions import (
     TransitionModel,
 )
 from langgoap.planner.types import Plan
+from langgoap.predicates import Predicate, condition_met, strict_key
 from langgoap.state import PlanningState
 
 RiskProfile = Literal["strict", "risk-averse", "learned", "hierarchical", "other"]
@@ -67,10 +68,23 @@ def relaxed_plan_depth(
     the goal is unreachable even under relaxation.
     """
     known: set[tuple[str, Any]] = set(start.conditions)
+    # Typed copy for predicates: ``known`` folds False into 0 across layers.
+    typed: dict[tuple[str, Any], Any] = {(k, strict_key(v)): v for k, v in known}
     wild_keys: set[str] = set()
+    start_dict = start.as_context()
+
+    def _met(key: str, condition: Any) -> bool:
+        if not isinstance(condition, Predicate):
+            return (key, condition) in known or key in wild_keys
+        # Relaxed: held at the start, or some value reached so far meets it.
+        return (
+            key in wild_keys
+            or condition_met(start_dict, key, condition)
+            or any(k == key and condition.holds(True, v) for (k, _), v in typed.items())
+        )
 
     def _holds(conditions: Mapping[str, Any]) -> bool:
-        return all((k, v) in known or k in wild_keys for k, v in conditions.items())
+        return all(_met(k, v) for k, v in conditions.items())
 
     if _holds(goal.conditions):
         return 0
@@ -85,7 +99,9 @@ def relaxed_plan_depth(
             if action.has_dynamic_effects:
                 wild_keys.update(action.effect_key_set())
             else:
-                known.update(cast(Mapping[str, Any], action.effects).items())
+                items = cast(Mapping[str, Any], action.effects).items()
+                known.update(items)
+                typed.update(((k, strict_key(v)), v) for k, v in items)
         remaining = [a for a in remaining if a not in layer]
         if _holds(goal.conditions):
             return depth
@@ -106,8 +122,10 @@ def extract_features(
     policy = getattr(model, "divergence_policy", None)
     risk_profile: RiskProfile = "strict" if policy is None else policy.kind
 
-    start_dict = start.to_dict()
-    admissible_h = sum(1 for k, v in goal.conditions.items() if start_dict.get(k) != v)
+    start_dict = start.as_context()
+    admissible_h = sum(
+        1 for k, v in goal.conditions.items() if not condition_met(start_dict, k, v)
+    )
     horizon_estimate = relaxed_plan_depth(start, goal, actions)
 
     return ProblemFeatures(

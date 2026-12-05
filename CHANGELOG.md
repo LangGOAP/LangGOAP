@@ -105,6 +105,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#146, step 1). Behaviour is otherwise unchanged, pinned by a sync/async
   parity matrix.
 
+- Predicates as condition values (#157, phase 1), in `langgoap.predicates`:
+  `Eq`, `Gt` / `Ge` / `Lt` / `Le`, `In`, `Not`, `Absent` and `AnyOf`. A
+  precondition or goal condition can be `{"wait_minutes": Ge(20)}`,
+  `{"kitchen": In("late", "failed")}` or `{"approved": AnyOf(True,
+  Absent())}`, where before a sensor had to write a derived flag. The
+  algebra is closed and hashable, so the planner still prunes by key,
+  estimates distances and explains failures: A* (satisfaction, reachability,
+  the count heuristic, both plan shorteners), MCTS, the router's features,
+  the CSP ordering, the graph's goal check and `explain_no_plan` (which names
+  the predicate, e.g. `wait_minutes >= 20`) all read them. Inside a predicate
+  equality is strict (`True` is not `1`, also inside tuples; every real
+  number, numpy scalars and `Decimal` included, is one numeric type; `bool`
+  is not a number), `In` and `AnyOf` compare as sets, and A* tells states
+  apart by typed values when predicates are in play. A key holding an
+  unhashable value counts as set. Plain values keep their meaning. Goals,
+  plans and execution-history records that carry predicates round-trip
+  through JSON and checkpoints, and `compute_goal_hash` gives equal goals one
+  hash (plain goals keep theirs). A predicate in `effects` raises
+  `TypeError`. Catalogs without predicates take the existing code paths; on
+  `tests/benchmarks/test_astar_bench.py` searches above 200 µs stay within
+  5% of main (main against itself varied up to 6%), and small searches pay a
+  fixed 1–2 µs.
+
 ### Fixed
 
 - Every published notebook now runs in CI (#136): a `Notebooks` job runs
