@@ -571,6 +571,18 @@ renders a plan, and `langgoap deploy-init` writes a LangGraph deployment.
 `langgraph dev` serves the graph with an `/mcp` endpoint and `langgraph
 deploy` ships it to LangGraph Platform.
 
+**Compound actions.** `langgoap.compound.compound_action(name, graph,
+preconditions, effects, goal=..., input=..., output=...)` makes a whole
+sub-graph one action of the catalog: a `GoapGraph` run to its own goal, or
+any compiled LangGraph graph. The outer planner sees one action (HTN-style
+decomposition keeps its search small); the sub-run's outcome is the
+action's, so a sub-plan that misses its goal fails the action and the outer
+loop retries, blacklists and re-plans as usual. On success the action
+writes what the sub-run changed plus its declared effects, the sub-run's
+values winning. The sub-graph runs inside the executor node, so its
+checkpoints nest under the parent's and an `interrupt()` inside it pauses
+the parent run until it is resumed. It is the inverse of `GoapSubgraph`.
+
 ## Deep Agents and tool interop
 
 LangGOAP graphs compose with the LangChain ecosystem in both directions.
