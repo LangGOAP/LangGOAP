@@ -66,6 +66,8 @@ make format       # rewrite with isort + black
 make test         # fast default (skips api-marked live-LLM tests)
 make test-all     # everything, including live-LLM tests (needs keys)
 make check        # lint + test
+make test-notebooks      # run the notebooks that need no API key, in a kernel
+make test-notebooks-all  # every notebook (needs the keys they declare)
 ```
 
 Live-LLM tests look for `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` in a
@@ -87,6 +89,23 @@ Notebook output must reflect real behaviour — mocks, skipped cells,
 and trivially-passing tests are not acceptable. Each featured
 notebook in `examples/tutorials/` maps 1:1 to an integration test
 under `tests/integration/`.
+
+CI runs every notebook top to bottom (`make test-notebooks`), so a
+notebook that no longer runs fails the build. A notebook that calls a
+real model declares the keys it needs in its metadata, which marks it
+`api` and skips it when they are missing:
+
+```json
+"metadata": {"langgoap": {"requires_env": ["OPENAI_API_KEY"]}}
+```
+
+To check locally that a notebook really needs no key, blank the keys the
+way CI does: `OPENAI_API_KEY= TAVILY_API_KEY= make test-notebooks`.
+Notebooks call `load_dotenv()`, which searches parent directories, so a
+`.env` anywhere above the checkout would otherwise supply them.
+
+After changing a notebook, refresh its committed outputs with
+`uv run pytest --nbmake --overwrite <notebook>`.
 
 ### Run every scenario under both drivers
 

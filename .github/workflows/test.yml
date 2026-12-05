@@ -110,6 +110,46 @@ jobs:
           fi
 
 
+  # The published notebooks, run top to bottom in a kernel on one Python
+  # version (#136).  Each notebook's integration test stays the source of
+  # truth; this catches a notebook that no longer runs.  Notebooks that call
+  # a real model declare their keys in their metadata (examples/conftest.py)
+  # and run only when the keys are configured.
+  notebooks:
+    name: Notebooks
+    runs-on: ubuntu-latest
+
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --extra checkpoint-postgres --extra checkpoint-redis --extra deepagents
+
+      - name: Run the notebooks that need no API key
+        env:
+          # Keyless on purpose: these must run, and cost nothing, without keys.
+          OPENAI_API_KEY: ""
+          TAVILY_API_KEY: ""
+        run: make test-notebooks
+
+      - name: Run the notebooks that call real models
+        if: env.OPENAI_API_KEY != ''
+        run: uv run python -m pytest --nbmake examples -m api --nbmake-timeout=600 -rs
+
+
   # Nightly only: resolve every dependency to its newest allowed release
   # and run the suite against that, so ecosystem drift (LangGraph,
   # langgraph-checkpoint, langchain-core, ...) is caught before a user
