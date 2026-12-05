@@ -551,8 +551,18 @@ class GoapResult(dict[str, Any]):
     ``result.get(...)``, iteration and equality work as before; the
     properties save taking it apart by hand.  Returned by
     :meth:`GoapGraph.invoke <langgoap.graph.builder.GoapGraph.invoke>`,
-    ``ainvoke``, ``rehydrate`` and the thread API, and usable on the raw
-    JSON-native state of a compiled graph: ``GoapResult(compiled.invoke(...))``.
+    ``ainvoke``, ``rehydrate`` and the thread API.
+
+    It is also **the** way to read a compiled graph's result (``compile()``,
+    ``create_goap_agent``), which stays JSON-native so the graph can be
+    embedded, streamed and checkpointed like any LangGraph graph (#135)::
+
+        result = GoapResult(agent.invoke({"goal": agent.goap_goal, ...}))
+        [r.action_name for r in result.history]
+
+    The properties (``history``, ``plan``, ``goal``, ``actions``, ...) read
+    the same from either form; subscripting returns what the result holds,
+    which is a dict per entry for a compiled graph.
     """
 
     __slots__ = ()
@@ -576,6 +586,31 @@ class GoapResult(dict[str, Any]):
     def world_state(self) -> dict[str, Any]:
         """The world state where the run stopped."""
         return dict(self.get("world_state") or {})
+
+    @property
+    def history(self) -> list[ActionResult]:
+        """``execution_history`` as :class:`ActionResult` objects, oldest first.
+
+        Typed whichever form the result holds, so the same code reads a
+        ``GoapGraph.invoke`` result and a compiled graph's JSON-native state.
+        """
+        return list(history_from_state(self.get("execution_history") or ()))
+
+    @property
+    def plan(self) -> Plan | None:
+        """The current plan as a :class:`~langgoap.planner.types.Plan`, or ``None``.
+
+        Read from either form.  Plan actions rebuilt from JSON carry no
+        callables; use :meth:`GoapGraph.rehydrate
+        <langgoap.graph.builder.GoapGraph.rehydrate>` to rebind them to a live
+        action list.
+        """
+        return plan_from_state(self.get("plan"))
+
+    @property
+    def goal(self) -> GoalSpec | MultiGoal | None:
+        """The goal as a :class:`~langgoap.goals.GoalSpec` / ``MultiGoal``, or ``None``."""
+        return goal_from_state(self.get("goal"))
 
     @property
     def interrupt(self) -> dict[str, Any] | None:

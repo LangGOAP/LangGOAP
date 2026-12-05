@@ -94,8 +94,11 @@ def create_goap_agent(
 
     The returned graph exposes LangGraph's ``invoke`` / ``ainvoke`` and
     returns the JSON-native :class:`~langgoap.graph.state.GoapStateChannels`
-    form (``plan`` and ``execution_history`` entries are dicts); use
-    :func:`langgoap.rehydrate_state` to get typed objects.  Pass the goal
+    form (``plan`` and ``execution_history`` entries are dicts), so it
+    embeds, streams and checkpoints like any LangGraph graph.  Read it with
+    :class:`~langgoap.graph.state.GoapResult`: ``GoapResult(result).history``,
+    ``.plan`` and ``.goal`` are typed, as on a ``GoapGraph.invoke`` result.
+    Pass the goal
     as ``agent.goap_goal`` (or ``goal.to_dict()`` when a checkpointer is
     attached, because LangGraph persists the raw input).
 
@@ -173,7 +176,8 @@ def create_goap_agent(
         or ``.ainvoke()``.  It carries two attributes for convenience:
         ``goap_goal`` (the resolved :class:`GoalSpec`) and ``goap_actions``
         (the wrapped :class:`ActionSpec` list, e.g. for
-        :func:`langgoap.rehydrate_state`).
+        :func:`langgoap.rehydrate_state` when plan actions need their
+        callables back).
 
     Raises:
         ValueError: If ``goal`` is a string but ``llm`` is ``None``.

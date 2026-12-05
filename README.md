@@ -58,7 +58,7 @@ The snippet below wraps four LangChain tools and asks LangGOAP to publish an art
 ```python
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
-from langgoap import create_goap_agent, rehydrate_state
+from langgoap import GoapResult, create_goap_agent
 
 # A small counter so the demo can simulate the cheap writer flaking out
 # on its first N invocations.  Flip `fail_fast_n_times` to 1 to see the
@@ -130,9 +130,10 @@ result = agent.invoke(
         "goal": agent.goap_goal,
     }
 )
-# A compiled graph returns plain JSON state (so any checkpointer can store it);
-# rehydrate it to get Plan and ActionResult objects back.
-result = rehydrate_state(result, agent.goap_actions)
+# A compiled graph returns plain JSON state (so any checkpointer can store it).
+# GoapResult reads it, or a GoapGraph.invoke result, the same way.
+result = GoapResult(result)
+print(result.status, [r.action_name for r in result.history])
 ```
 
 `agent` is a compiled LangGraph graph. Use it with streaming,
@@ -213,8 +214,8 @@ nothing forces a rewrite to the full API as a project grows.
 `create_goap_agent` takes per-tool maps for `qos`,
 `require_human_approval`, `human_input_key`, `can_rerun`, `read_only`,
 `utility` and `metadata`; the compiled agent carries `goap_goal` and
-`goap_actions` so a JSON result can be rehydrated with
-`rehydrate_state(result, agent.goap_actions)`. `add_goap_subgraph`
+`goap_actions`, and `GoapResult(result)` reads its JSON result with the
+same typed `history`, `plan` and `goal` as a `GoapGraph.invoke` result. `add_goap_subgraph`
 registers sync and async node variants and forwards the parent's
 `RunnableConfig`, so a parent checkpointer, callbacks and
 human-approval interrupts work inside the sub-graph.
