@@ -14,7 +14,7 @@ from typing import Any, Iterable, Protocol, Sequence, TypeVar
 from langgraph.errors import GraphBubbleUp
 from langgraph.types import interrupt
 
-from langgoap._sansio import Batch, Outcome, Steps, drive_async, drive_sync
+from langgoap._sansio import Batch, Steps, drive_async, drive_sync
 from langgoap._worker import run_in_worker
 from langgoap.actions import ActionContractError, ActionSpec, ensure_unique_action_names
 from langgoap.goals import GoalSpec, MultiGoal
@@ -35,7 +35,13 @@ from langgoap.graph.nodes._execution import (
     _validate_history_state,
     warn_non_dict_return,
 )
-from langgoap.graph.nodes._helpers import logger
+from langgoap.graph.nodes._helpers import (
+    Hook,
+    fire_hook_async,
+    fire_hook_sync,
+    logger,
+    ok,
+)
 from langgoap.graph.nodes._injection import (
     call_with_injections,
     injections_for,
@@ -315,7 +321,7 @@ def act_steps(
             world_state,
             failure_counts=state.get("action_failure_counts", {}),
         )
-        _ok((yield _TraceComplete(result)))
+        ok((yield Hook("action_complete", (result,))))
         return result
 
     # Human-in-the-loop gate: interrupt() raises GraphInterrupt on
@@ -328,7 +334,7 @@ def act_steps(
         failure_counts=state.get("action_failure_counts", {}),
     )
     if denial is not None:
-        _ok((yield _TraceComplete(denial)))
+        ok((yield Hook("action_complete", (denial,))))
         return denial
     # The state the action runs in includes the operator's answer (#75).
     state_before = dict(world_state)
@@ -351,7 +357,7 @@ def act_steps(
             _assume_done(action, world_state, outcome)
             returned_dict = False
         else:
-            returned_dict = _ok((yield _Settle(outcome["raw"], action, world_state)))
+            returned_dict = ok((yield _Settle(outcome["raw"], action, world_state)))
         result = _build_success(
             action,
             current_step,
@@ -369,14 +375,14 @@ def act_steps(
         raise  # the node turns it into a step that changes nothing
     except Exception as e:
         result = _build_failure(action, e, state_before, world_state)
-    _ok((yield _TraceComplete(result)))
+    ok((yield Hook("action_complete", (result,))))
     return result
 
 
 def _recorded(record: bool, name: str, steps: Steps[R]) -> Steps[R]:
     """*steps* as one recorded step (:class:`_Once`) if *record*, else inline."""
     if record:
-        result: R = _ok((yield _Once(name, steps)))
+        result: R = ok((yield _Once(name, steps)))
         return result
     return (yield from steps)
 
@@ -393,10 +399,10 @@ def _admit_steps(
     """``on_action_start`` and the guards; with *fresh*, also the intent."""
     if fresh is not None:
         _begin(fresh)
-    _ok((yield _TraceStart(action, world_state)))
+    ok((yield Hook("action_start", (action, world_state))))
     if not runner._guards:
         return []
-    return _ok((yield _RunGuards(action, world_state)))
+    return ok((yield _RunGuards(action, world_state)))
 
 
 def _execute_steps(
@@ -442,7 +448,7 @@ def _run_steps(
     runner: StepRunner, action: ActionSpec, world_state: dict[str, Any]
 ) -> Steps[Any]:
     """Run the action with its QoS retries; the raw result."""
-    _ok((yield _Runnable(action)))
+    ok((yield _Runnable(action)))
     return (yield from _retry_steps(action, world_state, runner._backoff_rng))
 
 
@@ -451,13 +457,13 @@ def _reconcile_steps(
 ) -> Steps[tuple[str, dict[str, Any]]]:
     sensed: dict[str, Any] = {}
     if action.reconcile is not None:
-        answer = _ok((yield _Reconcile(action, dict(world_state))))
+        answer = ok((yield _Reconcile(action, dict(world_state))))
         verdict = check_outcome(action.name, answer)
     elif action.is_wait:
         verdict = "not_done"  # a wait's prepare step is run again
     else:
         if runner._observation.sensors:
-            sensed = _ok((yield _Sense(world_state)))
+            sensed = ok((yield _Sense(world_state)))
         verdict = _verdict_from_sensors(action, world_state, sensed)
     if verdict == "unknown":
         verdict = _ask_human(action.name, key)
@@ -478,10 +484,8 @@ def answer_sync(runner: StepRunner, request: Any) -> Any:
         return run_once(
             request.name, drive, request.steps, partial(answer_sync, runner)
         )
-    if isinstance(request, _TraceStart):
-        return runner._tracer.on_action_start(request.action, request.world_state)
-    if isinstance(request, _TraceComplete):
-        return runner._tracer.on_action_complete(request.result)
+    if isinstance(request, Hook):
+        return fire_hook_sync(runner._tracer, request)
     if isinstance(request, _RunGuards):
         return run_guards_sync(runner._guards, request.action, request.world_state)
     if isinstance(request, _Settle):
@@ -496,7 +500,16 @@ def answer_sync(runner: StepRunner, request: Any) -> Any:
         return _reconcile_sync(request.action, request.world_state)
     if isinstance(request, _Sense):
         return runner._observation._sense_sync(request.world_state)
-    return _answer_retry_sync(request, runner._tracer)
+    if isinstance(request, _Attempt):
+        execute = request.action.execute
+        if execute is None:
+            return None
+        return call_with_injections(execute, request.world_state)
+    if isinstance(request, _Sleep):
+        return time.sleep(request.seconds)
+    if isinstance(request, _Runnable):
+        return _check_sync_runnable(request.action)
+    raise TypeError(f"unknown executor request: {request!r}")
 
 
 async def answer_async(runner: StepRunner, request: Any) -> Any:
@@ -509,12 +522,8 @@ async def answer_async(runner: StepRunner, request: Any) -> Any:
         return await arun_once(
             request.name, drive, request.steps, partial(answer_async, runner)
         )
-    if isinstance(request, _TraceStart):
-        return await runner._tracer.aon_action_start(
-            request.action, request.world_state
-        )
-    if isinstance(request, _TraceComplete):
-        return await runner._tracer.aon_action_complete(request.result)
+    if isinstance(request, Hook):
+        return await fire_hook_async(runner._tracer, request)
     if isinstance(request, _RunGuards):
         return await run_guards_async(
             runner._guards, request.action, request.world_state
@@ -531,24 +540,19 @@ async def answer_async(runner: StepRunner, request: Any) -> Any:
         return await _reconcile_async(request.action, request.world_state)
     if isinstance(request, _Sense):
         return await runner._observation._sense_async(request.world_state)
-    return await _answer_retry_async(request, runner._tracer)
+    if isinstance(request, _Attempt):
+        return await async_execute_action(request.action, request.world_state)
+    if isinstance(request, _Sleep):
+        return await asyncio.sleep(request.seconds)
+    if isinstance(request, _Runnable):
+        return None  # every action can run on the async path
+    raise TypeError(f"unknown executor request: {request!r}")
 
 
 # --------------------------------------------------------------------------- requests
 #
 # What :func:`act_steps` and :func:`_retry_steps` ask a driver
 # to do.  Each is answered with an Outcome; see langgoap._sansio.
-
-
-@dataclass(frozen=True)
-class _TraceStart:
-    action: ActionSpec
-    world_state: dict[str, Any]
-
-
-@dataclass(frozen=True)
-class _TraceComplete:
-    result: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -568,14 +572,6 @@ class _Runnable:
 class _Attempt:
     action: ActionSpec
     world_state: dict[str, Any]
-
-
-@dataclass(frozen=True)
-class _Retried:
-    action: ActionSpec
-    attempt: int
-    error: Exception
-    backoff_ms: float
 
 
 @dataclass(frozen=True)
@@ -630,13 +626,6 @@ class _Reconciled:
     """An interrupted attempt that had completed: what the sensors reported."""
 
     sensed: dict[str, Any]
-
-
-def _ok(outcome: Outcome) -> Any:
-    """The outcome's value; its error is raised in the step function."""
-    if outcome.error is not None:
-        raise outcome.error
-    return outcome.value
 
 
 def _in_scope(key: str, steps: Steps[R]) -> Steps[R]:
@@ -695,8 +684,8 @@ def _retry_steps(
         ):
             raise error
         backoff_ms = qos.compute_backoff_ms(attempt, rng=backoff_rng)
-        _ok((yield _Retried(action, attempt, error, backoff_ms)))
-        _ok((yield _Sleep(backoff_ms / 1000.0)))
+        ok((yield Hook("action_retry", (action, attempt, error, backoff_ms))))
+        ok((yield _Sleep(backoff_ms / 1000.0)))
     raise AssertionError("unreachable: should_retry is False on the last attempt")
 
 
@@ -712,37 +701,6 @@ def _check_sync_runnable(action: ActionSpec) -> None:
             f"Action {action.name!r} has an async execute callable. "
             "Use GoapGraph.ainvoke() or compiled.ainvoke() instead."
         )
-
-
-def _answer_retry_sync(request: Any, tracer: PlanningTracer) -> Any:
-    if isinstance(request, _Attempt):
-        execute = request.action.execute
-        if execute is None:
-            return None
-        return call_with_injections(execute, request.world_state)
-    if isinstance(request, _Retried):
-        return tracer.on_action_retry(
-            request.action, request.attempt, request.error, request.backoff_ms
-        )
-    if isinstance(request, _Sleep):
-        return time.sleep(request.seconds)
-    if isinstance(request, _Runnable):
-        return _check_sync_runnable(request.action)
-    raise TypeError(f"unknown executor request: {request!r}")
-
-
-async def _answer_retry_async(request: Any, tracer: PlanningTracer) -> Any:
-    if isinstance(request, _Attempt):
-        return await async_execute_action(request.action, request.world_state)
-    if isinstance(request, _Retried):
-        return await tracer.aon_action_retry(
-            request.action, request.attempt, request.error, request.backoff_ms
-        )
-    if isinstance(request, _Sleep):
-        return await asyncio.sleep(request.seconds)
-    if isinstance(request, _Runnable):
-        return None  # every action can run on the async path
-    raise TypeError(f"unknown executor request: {request!r}")
 
 
 def _reconcile_sync(action: ActionSpec, world_state: dict[str, Any]) -> Any:

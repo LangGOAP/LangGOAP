@@ -264,6 +264,27 @@ def an_action_that_interrupts(tracer: EventRecorder, executor: Executor) -> Buil
     return graph, [Start({"asked": False}), Resume("42")]
 
 
+@scenario(_ran("publish"))
+def a_stuck_handler_unblocks_planning(
+    tracer: EventRecorder, executor: Executor
+) -> Built:
+    from langgoap.stuck import FunctionalStuckHandler, StuckHandlerResult
+
+    handler = FunctionalStuckHandler(
+        name="acquire_license",
+        fn=lambda state, reason: StuckHandlerResult.replan(
+            handler_name="acquire_license",
+            message="acquired out-of-band",
+            state_updates={"licensed": True},
+        ),
+    )
+    publish = ActionSpec("publish", {"licensed": True}, {"published": True})
+    graph = GoapGraph(
+        [publish], tracer=tracer, executor=executor, stuck_handlers=[handler]
+    )
+    return graph, [Invoke(_goal(published=True), {"licensed": False})]
+
+
 def _ran_out(run: Run, executor: Executor) -> None:
     # Only the outcome: replan accounting is being reworked (#127, #128).
     assert run.result.status == "failed", run.result.status

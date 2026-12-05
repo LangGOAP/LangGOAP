@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Sequence
 
+from langgoap._sansio import Steps, drive_async, drive_sync
 from langgoap.actions import ActionSpec, ensure_unique_action_names
 from langgoap.conditions import (
     AsyncConditionResolver,
@@ -16,9 +18,13 @@ from langgoap.conditions import (
 )
 from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.graph.nodes._helpers import (
+    Hook,
     _is_better_plan,
     _planning_keys,
+    fire_hook_async,
+    fire_hook_sync,
     logger,
+    ok,
 )
 from langgoap.graph.nodes.observer import _is_goal_satisfied
 from langgoap.graph.state import (
@@ -1141,36 +1147,23 @@ class GoapPlanner:
         except Exception:  # pragma: no cover - diagnostics must not raise
             return False
 
-    def _run_sensors_sync(self, state: GoapState) -> dict[str, Any] | None:
-        """Run sensors and return world_state update, or None if no sensors."""
-        if not self._sensors:
-            return None
-        world_state = dict(state.get("world_state", {}))
-        sensor_results = run_sensors_sync(self._sensors, world_state)
-        for sensor_name, updates in sensor_results:
-            self._tracer.on_sensor_complete(sensor_name, updates)
-        return world_state
-
-    async def _run_sensors_async(self, state: GoapState) -> dict[str, Any] | None:
-        """Run sensors async and return world_state update, or None if no sensors."""
-        if not self._sensors:
-            return None
-        world_state = dict(state.get("world_state", {}))
-        sensor_results = await run_sensors_async(self._sensors, world_state)
-        for sensor_name, updates in sensor_results:
-            await self._tracer.aon_sensor_complete(sensor_name, updates)
-        return world_state
-
     def __call__(self, state: GoapState) -> dict[str, Any]:
         with strict_costs(self._strict_costs):  # one scope per planning pass
-            return self._call(state)
+            return drive_sync(self._node_steps(state), self._answer_sync)
 
     async def acall(self, state: GoapState) -> dict[str, Any]:
-        """Async entry point: fires async tracer hooks."""
+        """Async entry point: the same steps, with async hooks, sensors,
+        resolvers and strategy (see :meth:`_aplan_with_stuck_recovery`)."""
         with strict_costs(self._strict_costs):  # one scope per planning pass
-            return await self._acall(state)
+            return await drive_async(self._node_steps(state), self._answer_async)
 
-    def _call(self, state: GoapState) -> dict[str, Any]:
+    def _node_steps(self, state: GoapState) -> Steps[dict[str, Any]]:
+        """One planner step, sans-IO: ``__call__`` and ``acall`` both run it.
+
+        Yields a :class:`_Sense`, :class:`_Resolve` or :class:`_Plan`
+        request, or a tracer :class:`Hook`, for everything that calls user
+        code, and receives its outcome.
+        """
         # Channel values are JSON-native: work with typed objects inside
         # the node and serialise the update on the way out.
         raw_keys = set(state)
@@ -1192,9 +1185,12 @@ class GoapPlanner:
             new_wall_clock_anchor = time.time()
             state = {**state, "wall_clock_started_at": new_wall_clock_anchor}
 
-        # Run sensors before planning
-        sensor_ws = self._run_sensors_sync(state)
-        if sensor_ws is not None:
+        # Run sensors before planning.
+        sensor_ws: dict[str, Any] | None = None
+        if self._sensors:
+            sensor_ws = dict(state.get("world_state", {}))
+            for sensor_name, sensed in ok((yield _Sense(sensor_ws))):
+                ok((yield Hook("sensor_complete", (sensor_name, sensed))))
             state = {**state, "world_state": sensor_ws}
 
         # Run condition resolvers to fill in UNKNOWN/missing keys.  The
@@ -1202,35 +1198,37 @@ class GoapPlanner:
         # matches the planned one (issue #32).
         resolved_ws: dict[str, Any] | None = None
         if self._resolvers:
-            ws = dict(state.get("world_state", {}))
-            ws = resolve_conditions(self._resolvers, self._resolver_keys, ws)
-            resolved_ws = ws
-            state = {**state, "world_state": ws}
+            resolved_ws = ok((yield _Resolve(dict(state.get("world_state", {})))))
+            state = {**state, "world_state": resolved_ws}
 
         goal = state.get("goal")
         world_state = state.get("world_state", {})
         strategy_name = self._strategy_name(goal)
         tracer_goal = self._effective_goal_for_tracer(state)
-        self._tracer.on_plan_start(tracer_goal, world_state, strategy_name)
+        ok((yield Hook("plan_start", (tracer_goal, world_state, strategy_name))))
         started = time.perf_counter()
-        updates, was_replan = self._plan_with_stuck_recovery(state)
+        updates, was_replan = ok((yield _Plan(state)))
         duration_ms = (time.perf_counter() - started) * 1000
         chosen = getattr(self._strategy, "last_chosen", None)
         if chosen:
             # A StrategyRouter records the strategy it dispatched to; relay
             # it to the tracer's dedicated hook (issue #46).
-            self._tracer.on_strategy_chosen(chosen)
+            ok((yield Hook("strategy_chosen", (chosen,))))
         plan = updates.get("plan")
         if plan is None:
-            self._tracer.on_plan_failed(updates.get("status", "no_plan"), duration_ms)
+            status = updates.get("status", "no_plan")
+            ok((yield Hook("plan_failed", (status, duration_ms))))
         elif was_replan:
             reason = (
                 updates.get("replan_reason") or state.get("replan_reason") or "unknown"
             )
             kind = updates.get("replan_kind") or state.get("replan_kind")
-            self._tracer.on_replan(reason, plan, duration_ms=duration_ms, kind=kind)
+            hook = Hook(
+                "replan", (reason, plan), {"duration_ms": duration_ms, "kind": kind}
+            )
+            ok((yield hook))
         else:
-            self._tracer.on_plan_complete(plan, duration_ms)
+            ok((yield Hook("plan_complete", (plan, duration_ms))))
         observed_ws = resolved_ws if resolved_ws is not None else sensor_ws
         if observed_ws is not None and "world_state" not in updates:
             updates["world_state"] = observed_ws
@@ -1241,66 +1239,54 @@ class GoapPlanner:
         _fill_missing_defaults(raw_keys, updates)
         return serialize_updates(updates)
 
-    async def _acall(self, state: GoapState) -> dict[str, Any]:
-        raw_keys = set(state)
-        state = rehydrate_state(
-            state, self._actions_by_name, goals=self._goals, strict=True
-        )
-        injected_goal = None
-        if state.get("goal") is None and self._default_goal is not None:
-            injected_goal = self._default_goal
-            state = {**state, "goal": injected_goal}
-        new_wall_clock_anchor: float | None = None
-        if state.get("wall_clock_started_at") is None:
-            new_wall_clock_anchor = time.time()
-            state = {**state, "wall_clock_started_at": new_wall_clock_anchor}
-
-        sensor_ws = await self._run_sensors_async(state)
-        if sensor_ws is not None:
-            state = {**state, "world_state": sensor_ws}
-
-        resolved_ws: dict[str, Any] | None = None
-        if self._resolvers:
-            ws = dict(state.get("world_state", {}))
-            ws = await aresolve_conditions(self._resolvers, self._resolver_keys, ws)
-            resolved_ws = ws
-            state = {**state, "world_state": ws}
-
-        goal = state.get("goal")
-        world_state = state.get("world_state", {})
-        strategy_name = self._strategy_name(goal)
-        tracer_goal = self._effective_goal_for_tracer(state)
-        await self._tracer.aon_plan_start(tracer_goal, world_state, strategy_name)
-        started = time.perf_counter()
-        updates, was_replan = await self._aplan_with_stuck_recovery(state)
-        duration_ms = (time.perf_counter() - started) * 1000
-        chosen = getattr(self._strategy, "last_chosen", None)
-        if chosen:
-            await self._tracer.aon_strategy_chosen(chosen)
-        plan = updates.get("plan")
-        if plan is None:
-            await self._tracer.aon_plan_failed(
-                updates.get("status", "no_plan"), duration_ms
+    def _answer_sync(self, request: Any) -> Any:
+        """Answer one :meth:`_node_steps` request on the sync path."""
+        if isinstance(request, Hook):
+            return fire_hook_sync(self._tracer, request)
+        if isinstance(request, _Sense):
+            return run_sensors_sync(self._sensors, request.world_state)
+        if isinstance(request, _Resolve):
+            return resolve_conditions(
+                self._resolvers, self._resolver_keys, request.world_state
             )
-        elif was_replan:
-            reason = (
-                updates.get("replan_reason") or state.get("replan_reason") or "unknown"
+        if isinstance(request, _Plan):
+            return self._plan_with_stuck_recovery(request.state)
+        raise TypeError(f"unknown planner request: {request!r}")
+
+    async def _answer_async(self, request: Any) -> Any:
+        """Answer one :meth:`_node_steps` request on the async path."""
+        if isinstance(request, Hook):
+            return await fire_hook_async(self._tracer, request)
+        if isinstance(request, _Sense):
+            return await run_sensors_async(self._sensors, request.world_state)
+        if isinstance(request, _Resolve):
+            return await aresolve_conditions(
+                self._resolvers, self._resolver_keys, request.world_state
             )
-            kind = updates.get("replan_kind") or state.get("replan_kind")
-            await self._tracer.aon_replan(
-                reason, plan, duration_ms=duration_ms, kind=kind
-            )
-        else:
-            await self._tracer.aon_plan_complete(plan, duration_ms)
-        observed_ws = resolved_ws if resolved_ws is not None else sensor_ws
-        if observed_ws is not None and "world_state" not in updates:
-            updates["world_state"] = observed_ws
-        if new_wall_clock_anchor is not None:
-            updates.setdefault("wall_clock_started_at", new_wall_clock_anchor)
-        if injected_goal is not None:
-            updates.setdefault("goal", injected_goal)
-        _fill_missing_defaults(raw_keys, updates)
-        return serialize_updates(updates)
+        if isinstance(request, _Plan):
+            return await self._aplan_with_stuck_recovery(request.state)
+        raise TypeError(f"unknown planner request: {request!r}")
+
+
+@dataclass(frozen=True)
+class _Sense:
+    """Run the sensors; they update ``world_state`` in place."""
+
+    world_state: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class _Resolve:
+    """Resolve unknown condition keys of ``world_state``."""
+
+    world_state: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """Plan from ``state``, with stuck recovery."""
+
+    state: GoapState
 
 
 def _fill_missing_defaults(raw_keys: set[str], updates: dict[str, Any]) -> None:
