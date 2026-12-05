@@ -20,10 +20,6 @@ from langgraph.types import Command
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec, MultiGoal
-from langgoap.graph.nodes._execution import (
-    GUARD_BLOCKED_ERROR_PREFIX,
-    HUMAN_APPROVAL_DENIED_ERROR_PREFIX,
-)
 from langgoap.graph.nodes._helpers import _planning_keys, logger
 from langgoap.graph.state import ActionResult, GoapState, rehydrate_state
 from langgoap.history import (
@@ -34,12 +30,7 @@ from langgoap.history import (
 from langgoap.planner.types import Plan
 from langgoap.state import PlanningState
 from langgoap.tracing import NullTracer, PlanningTracer, SafeTracerProxy
-from langgoap.types import ReplanKind, ReplanStrategy
-
-_DENIAL_ERROR_PREFIXES = (
-    GUARD_BLOCKED_ERROR_PREFIX,
-    HUMAN_APPROVAL_DENIED_ERROR_PREFIX,
-)
+from langgoap.types import FailureKind, ReplanKind, ReplanStrategy
 
 
 def _get_last_failed_result(state: GoapState) -> ActionResult | None:
@@ -511,9 +502,11 @@ class GoapObserver:
             blacklisted_now = True
             if failed_name not in blacklist:
                 blacklist.append(failed_name)
-        error_text = str((last_failed.error if last_failed is not None else "") or "")
-        if error_text.startswith(_DENIAL_ERROR_PREFIXES):
+        failure_kind = last_failed.failure_kind if last_failed is not None else None
+        if failure_kind in (FailureKind.GUARD_DENIED, FailureKind.HUMAN_DENIED):
             kind = ReplanKind.DENIED
+        elif failure_kind is FailureKind.CONTRACT_VIOLATION:
+            kind = ReplanKind.CONTRACT_VIOLATION
         elif blacklisted_now:
             kind = ReplanKind.BLACKLIST
         else:

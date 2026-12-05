@@ -39,6 +39,14 @@ def _unresolved_dynamic_effect(world_state: Mapping[str, Any]) -> Mapping[str, A
     )
 
 
+class ActionContractError(RuntimeError):
+    """An action broke its declared contract under ``strict_contracts`` (#137).
+
+    Raised by the executor of a ``GoapGraph(strict_contracts=True)`` when an
+    action's returned dict does not set one of its declared effect keys.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class ActionSpec:
     """Specification of a GOAP action for planning.

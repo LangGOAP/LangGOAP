@@ -15,7 +15,6 @@ from langgoap.conditions import (
     resolve_conditions,
 )
 from langgoap.goals import GoalSpec, MultiGoal
-from langgoap.graph.nodes._execution import HUMAN_APPROVAL_DENIED_ERROR_PREFIX
 from langgoap.graph.nodes._helpers import (
     _is_better_plan,
     _planning_keys,
@@ -23,6 +22,7 @@ from langgoap.graph.nodes._helpers import (
 )
 from langgoap.graph.nodes.observer import _is_goal_satisfied
 from langgoap.graph.state import (
+    HUMAN_APPROVAL_DENIED_ERROR_PREFIX,
     GoapState,
     rehydrate_state,
     serialize_updates,
@@ -40,7 +40,7 @@ from langgoap.sensors import (
 )
 from langgoap.state import PlanningState
 from langgoap.tracing import NullTracer, PlanningTracer, SafeTracerProxy
-from langgoap.types import ReplanKind
+from langgoap.types import FailureKind, ReplanKind
 
 if TYPE_CHECKING:
     from langgoap.planner.strategy import PlanningStrategy
@@ -71,40 +71,55 @@ def _any_mode_no_plan_dict(
     return payload
 
 
-_DENIAL_PREFIX = HUMAN_APPROVAL_DENIED_ERROR_PREFIX
+def _reasons_of_kind(
+    state: GoapState, blacklisted: list[str], kind: FailureKind
+) -> dict[str, str]:
+    """Map each blacklisted action whose failure was of ``kind`` to its error.
 
-
-def _denial_reasons(state: GoapState, blacklisted: list[str]) -> dict[str, str]:
-    """Map each blacklisted action an operator denied to the stated reason.
-
-    A denial (boolean gate or typed form) is recorded as a failed
-    :class:`ActionResult` whose error starts with ``human_approval_denied``.
-    The most recent such record per action wins.
+    The most recent such record per action wins.  An operator's denial is
+    recorded as ``human_approval_denied: <reason>``; only the reason is kept.
     """
     reasons: dict[str, str] = {}
     for record in state.get("execution_history", []):
         if record.success or record.action_name not in blacklisted:
             continue
+        if record.failure_kind is not kind:
+            continue
         error = str(record.error or "")
-        if error.startswith(_DENIAL_PREFIX):
-            reasons[record.action_name] = error[len(_DENIAL_PREFIX) :].lstrip(": ")
+        if error.startswith(HUMAN_APPROVAL_DENIED_ERROR_PREFIX):
+            error = error[len(HUMAN_APPROVAL_DENIED_ERROR_PREFIX) :].lstrip(": ")
+        reasons[record.action_name] = error
     return reasons
 
 
 def _blacklist_suggestion(
-    failed: list[str], spent: list[str], denied: dict[str, str] | None = None
+    failed: list[str],
+    spent: list[str],
+    denied: dict[str, str] | None = None,
+    broken: dict[str, str] | None = None,
 ) -> str:
     """Explain a goal that is reachable only through blacklisted actions.
 
     ``failed`` actions were blacklisted after exhausting ``max_retries``;
     ``spent`` ones are ``can_rerun=False`` actions that already ran once;
-    ``denied`` maps actions an operator declined to the stated reason.
+    ``denied`` maps actions an operator declined to the stated reason;
+    ``broken`` maps actions that broke their declared contract to the error.
     The three need different advice: retries and QoS do nothing for an
     action that succeeded and simply cannot run again (a ``NirvanaGoal``
     run ends this way by design), and nothing for a deliberate human
     decision either.
     """
     parts: list[str] = []
+    if broken:
+        parts.append(
+            "Every remaining path to the goal needs an action that broke its "
+            f"declared contract: {', '.join(broken)}. That is a bug in the "
+            "action or its declaration, not a failure of the world, so retries "
+            "do not apply: make execute() return the declared effects (or None "
+            "to apply them), fix the declaration, or use "
+            'GoapGraph(effects="merged"). Run with strict_contracts=True to '
+            "stop at the first broken contract."
+        )
     if denied:
         described = ", ".join(
             f"{name} ({reason})" if reason else name for name, reason in denied.items()
@@ -958,17 +973,26 @@ class GoapPlanner:
                     no_plan_dict["blacklisted_actions"] = list(blacklisted)
                     if self._blacklist_is_the_cause(start, effective_goal):
                         counts = state.get("action_failure_counts", {}) or {}
-                        denied = _denial_reasons(state, blacklisted)
+                        denied = _reasons_of_kind(
+                            state, blacklisted, FailureKind.HUMAN_DENIED
+                        )
+                        broken = _reasons_of_kind(
+                            state, blacklisted, FailureKind.CONTRACT_VIOLATION
+                        )
                         failed = [
-                            a for a in blacklisted if counts.get(a) and a not in denied
+                            a
+                            for a in blacklisted
+                            if counts.get(a) and a not in denied and a not in broken
                         ]
                         spent = [a for a in blacklisted if not counts.get(a)]
                         if denied:
                             no_plan_dict["denied_actions"] = list(denied)
+                        if broken:
+                            no_plan_dict["contract_violations"] = list(broken)
                         if spent:
                             no_plan_dict["spent_actions"] = spent
                         no_plan_dict["suggestion"] = _blacklist_suggestion(
-                            failed, spent, denied
+                            failed, spent, denied, broken
                         )
                 logger.warning(
                     "No plan for goal %s: %s",

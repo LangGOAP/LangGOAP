@@ -16,14 +16,20 @@ from typing import Any, Literal
 
 from langgraph.types import interrupt
 
-from langgoap.actions import ActionSpec
+from langgoap.actions import ActionContractError, ActionSpec
 from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.graph.nodes._helpers import logger
-from langgoap.graph.state import ActionResult, GoapState
+from langgoap.graph.state import (
+    GUARD_BLOCKED_ERROR_PREFIX,
+    HUMAN_APPROVAL_DENIED_ERROR_PREFIX,
+    ActionResult,
+    GoapState,
+)
 from langgoap.guards import GuardResult
 from langgoap.planner.transitions import TransitionModel
 from langgoap.planner.types import Plan
 from langgoap.sensors import AsyncSensor, Sensor, run_sensors_async, run_sensors_sync
+from langgoap.types import FailureKind
 
 
 def _apply_result(
@@ -350,6 +356,8 @@ def _build_success(
     world_state: dict[str, Any],
     *,
     check_effects: bool = False,
+    failure_counts: Mapping[str, int] | None = None,
+    strict_contracts: bool = False,
 ) -> dict[str, Any]:
     """Build the success return dict for the executor.
 
@@ -376,6 +384,7 @@ def _build_success(
     state_after = dict(world_state)
     rejected = False
     error = "Effect validation failed"
+    kind = FailureKind.REJECTED
     if action.effect_validator is not None:
         rejected = not action.validate_effects(state_before, state_after)
     elif check_effects:
@@ -388,14 +397,24 @@ def _build_success(
         expected = action.get_effects(state_before)
         missing = [k for k in expected if k not in state_after]
         if missing:
+            # A broken contract is a modeling error, not a world failure:
+            # the same code answers the same way, so it is never retried
+            # (#137).
             rejected = True
+            kind = FailureKind.CONTRACT_VIOLATION
             error = (
                 "Effect validation failed: execute() returned a dict that does not "
-                f"set the declared effect key(s) {missing!r}"
+                f"set the declared effect key(s) {missing!r}. Under "
+                'effects="declared" a returned dict replaces the declared '
+                "effects: return them too, return None to apply the declaration, "
+                'or use GoapGraph(effects="merged") to apply the declared effects '
+                "and merge the returned dict over them."
             )
+            if strict_contracts:
+                raise ActionContractError(f"Action {action.name!r}: {error}")
     if rejected:
         logger.warning("Action %r %s", action.name, error)
-        return {
+        failed: dict[str, Any] = {
             "status": "action_failed",
             "world_state": state_before,
             "execution_history": [
@@ -405,9 +424,15 @@ def _build_success(
                     state_before=state_before,
                     state_after=state_after,
                     error=error,
+                    failure_kind=kind,
                 )
             ],
         }
+        if kind.is_decided:
+            failed["action_failure_counts"] = _blacklisting_counts(
+                action, failure_counts
+            )
+        return failed
     logger.debug("Action %r succeeded, world_state=%s", action.name, world_state)
     return {
         "world_state": world_state,
@@ -498,6 +523,7 @@ def _build_failure(
     exc: Exception,
     state_before: dict[str, Any],
     world_state: dict[str, Any],
+    kind: FailureKind = FailureKind.TRANSIENT,
 ) -> dict[str, Any]:
     """Build the failure return dict for the executor.
 
@@ -517,6 +543,7 @@ def _build_failure(
                 state_before=state_before,
                 state_after=dict(world_state),
                 error=str(exc),
+                failure_kind=kind,
             )
         ],
     }
@@ -534,10 +561,6 @@ def _blacklisting_counts(
     merged = dict(failure_counts or {})
     merged[action.name] = action.max_retries + 1
     return merged
-
-
-GUARD_BLOCKED_ERROR_PREFIX = "guard_blocked"
-HUMAN_APPROVAL_DENIED_ERROR_PREFIX = "human_approval_denied"
 
 
 def _build_guard_block(
@@ -566,6 +589,7 @@ def _build_guard_block(
         RuntimeError(f"{GUARD_BLOCKED_ERROR_PREFIX}: {reason}"),
         state_before,
         world_state,
+        FailureKind.GUARD_DENIED,
     )
     result["action_failure_counts"] = _blacklisting_counts(action, failure_counts)
     return result
@@ -684,6 +708,7 @@ def _check_human_approval(
         RuntimeError(f"{HUMAN_APPROVAL_DENIED_ERROR_PREFIX}: {reason}"),
         state_before,
         world_state,
+        FailureKind.HUMAN_DENIED,
     )
     result["action_failure_counts"] = _blacklisting_counts(action, failure_counts)
     return result
@@ -754,6 +779,7 @@ def _check_form_approval(
                 RuntimeError(f"{HUMAN_APPROVAL_DENIED_ERROR_PREFIX}: {reason}"),
                 state_before,
                 world_state,
+                FailureKind.HUMAN_DENIED,
             )
             result["action_failure_counts"] = _blacklisting_counts(
                 action, failure_counts

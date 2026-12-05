@@ -25,7 +25,13 @@ def set_log_level(level: str | int) -> None:
     logging.getLogger("langgoap").setLevel(level)
 
 
-from langgoap.actions import ActionSpec, EffectFunction, GoapAction, goap_action
+from langgoap.actions import (
+    ActionContractError,
+    ActionSpec,
+    EffectFunction,
+    GoapAction,
+    goap_action,
+)
 from langgoap.callbacks import DEFAULT_COST_PER_1K_TOKENS, CostAccumulator
 from langgoap.conditions import (
     AsyncConditionResolver,
@@ -209,6 +215,7 @@ from langgoap.tracing import (
 )
 from langgoap.types import (
     CostFunction,
+    FailureKind,
     Maximize,
     Minimize,
     ObjectiveDirection,
@@ -228,6 +235,7 @@ __all__ = [
     "__version__",
     "set_log_level",
     # Actions
+    "ActionContractError",
     "ActionSpec",
     "EffectFunction",
     "GoapAction",
@@ -385,6 +393,7 @@ __all__ = [
     "Maximize",
     "Minimize",
     "ObjectiveDirection",
+    "FailureKind",
     "ReplanKind",
     "ReplanStrategy",
     # Visualization

@@ -25,6 +25,7 @@ class ReplanKind(str, enum.Enum):
     FAILURE = "failure"
     BLACKLIST = "blacklist"
     DENIED = "denied"
+    CONTRACT_VIOLATION = "contract_violation"
     UNFAVOURABLE_DEVIATION = "unfavourable_deviation"
     PLAN_EXHAUSTED = "plan_exhausted"
     FAVOURABLE_DEVIATION = "favourable_deviation"
@@ -36,6 +37,40 @@ class ReplanKind(str, enum.Enum):
         return self not in (
             ReplanKind.FAVOURABLE_DEVIATION,
             ReplanKind.SCHEDULED,
+        )
+
+
+class FailureKind(str, enum.Enum):
+    """Why an action failed: the ``failure_kind`` of a failed ``ActionResult`` (#137).
+
+    The kinds call for different responses, so the runtime keys on the kind
+    rather than on the error text:
+
+    * ``TRANSIENT``: ``execute`` raised.  The world may answer differently
+      next time, so it is retried up to ``max_retries``, then blacklisted.
+    * ``REJECTED``: the action's ``effect_validator`` refused the outcome;
+      counted like a transient failure.
+    * ``CONTRACT_VIOLATION``: under ``effects="declared"`` the returned dict
+      does not set a declared effect key.  That is a bug in the action or its
+      declaration, not the world: it is blacklisted at once and raised under
+      ``GoapGraph(strict_contracts=True)``.
+    * ``GUARD_DENIED`` / ``HUMAN_DENIED``: a guard blocked the action or an
+      operator declined it.  Policy decisions: blacklisted at once.
+    """
+
+    TRANSIENT = "transient"
+    REJECTED = "rejected"
+    CONTRACT_VIOLATION = "contract_violation"
+    GUARD_DENIED = "guard_denied"
+    HUMAN_DENIED = "human_denied"
+
+    @property
+    def is_decided(self) -> bool:
+        """``True`` when retrying cannot change the outcome (blacklist at once)."""
+        return self in (
+            FailureKind.CONTRACT_VIOLATION,
+            FailureKind.GUARD_DENIED,
+            FailureKind.HUMAN_DENIED,
         )
 
 

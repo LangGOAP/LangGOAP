@@ -11,7 +11,7 @@ from typing import Any, Iterable
 from langgraph.errors import GraphBubbleUp
 
 from langgoap._worker import run_in_worker
-from langgoap.actions import ActionSpec, ensure_unique_action_names
+from langgoap.actions import ActionContractError, ActionSpec, ensure_unique_action_names
 from langgoap.graph.nodes._execution import (
     HistoryState,
     Observation,
@@ -104,8 +104,10 @@ class GoapExecutor:
         sensors: list[Sensor | AsyncSensor] | None = None,
         effects: str = "declared",
         always_observe: Iterable[str] = (),
+        strict_contracts: bool = False,
     ) -> None:
         self._history_state = _validate_history_state(history_state)
+        self._strict_contracts = strict_contracts
         # Wrap the tracer in SafeTracerProxy at construction so call
         # sites can invoke hooks directly (``self._tracer.on_X(...)``)
         # without per-call try/except scaffolding.  Idempotent if the
@@ -250,11 +252,15 @@ class GoapExecutor:
                 state_before,
                 world_state,
                 check_effects=returned_dict,
+                failure_counts=state.get("action_failure_counts", {}),
+                strict_contracts=self._strict_contracts,
             )
         except (
             GraphBubbleUp
         ):  # interrupt() inside an action: let LangGraph pause the graph
             raise
+        except ActionContractError:
+            raise  # strict_contracts: a modeling error stops the run
         except StillWaiting:
             raise  # handled by _run_sync
         except Exception as e:
@@ -358,11 +364,15 @@ class GoapExecutor:
                 state_before,
                 world_state,
                 check_effects=returned_dict,
+                failure_counts=state.get("action_failure_counts", {}),
+                strict_contracts=self._strict_contracts,
             )
         except (
             GraphBubbleUp
         ):  # interrupt() inside an action: let LangGraph pause the graph
             raise
+        except ActionContractError:
+            raise  # strict_contracts: a modeling error stops the run
         except StillWaiting:
             raise  # handled by _run_async
         except Exception as e:
