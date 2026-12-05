@@ -9,8 +9,8 @@ Concrete strategies:
 
 * :class:`AStarStrategy` — forward-chaining A* construction heuristic,
   reused from :mod:`langgoap.planner.astar`.
-* :class:`CSPRefinementStrategy` — takes an existing candidate plan and
-  runs CSP validation / multi-plan CP-SAT optimization on it.
+* :func:`refine_with_csp` — not a strategy: validates an existing
+  candidate plan with the CSP and attaches its score.
 * :class:`TwoPhasePipelineStrategy` — the default: A* followed by CSP
   refinement.  This is exactly what :mod:`langgoap.planner.pipeline`
   already implements; the strategy class wraps it so user code can pass
@@ -24,7 +24,6 @@ type any implementation.
 from __future__ import annotations
 
 import copy
-import warnings
 from dataclasses import replace
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
@@ -127,7 +126,7 @@ class AStarStrategy:
             :data:`~langgoap.planner.astar.AUTO_ESCALATE_AFTER` expansions.
             Or a domain heuristic (#164): a callable
             ``(world_state, goal_conditions) -> float`` or a
-            :class:`~langgoap.DomainHeuristic`.
+            :class:`~langgoap.planner.heuristics.DomainHeuristic`.
         partial_order_reduction: Strong Stubborn Set pruning of commuting
             actions (#156): ``"auto"`` (default) applies it when ``"auto"``
             escalates (always, for an explicit heuristic), ``True`` always,
@@ -200,38 +199,6 @@ def refine_with_csp(plan: Plan, goal: GoalSpec) -> Plan:
     from langgoap.planner.pipeline import _augment_plan
 
     return _augment_plan(plan, goal, validate_plan(plan, goal))
-
-
-class CSPRefinementStrategy:
-    """Deprecated: call :func:`refine_with_csp` instead.
-
-    This class never fit the :class:`PlanningStrategy` contract: its
-    ``plan()`` ignored ``start`` and ``actions`` and refined the plan
-    given at construction time (#63).  It remains as a thin wrapper until
-    0.3.0 and warns on construction.
-    """
-
-    def __init__(self, candidate: Plan) -> None:
-        warnings.warn(
-            "CSPRefinementStrategy is deprecated and will be removed in 0.3.0; "
-            "call refine_with_csp(plan, goal) instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        self._candidate = candidate
-
-    def plan(
-        self,
-        start: PlanningState,
-        goal: GoalSpec,
-        actions: list[ActionSpec],
-        *,
-        blacklisted_actions: list[str] | None = None,
-        prior_plan: Plan | None = None,
-        current_step: int = 0,
-    ) -> Plan | None:
-        del start, actions, blacklisted_actions, prior_plan, current_step
-        return refine_with_csp(self._candidate, goal)
 
 
 class TwoPhasePipelineStrategy:
@@ -547,7 +514,6 @@ class AnytimePlanningStrategy:
 __all__ = [
     "AStarStrategy",
     "AnytimePlanningStrategy",
-    "CSPRefinementStrategy",
     "LazyDecompositionStrategy",
     "PlanningStrategy",
     "TwoPhasePipelineStrategy",

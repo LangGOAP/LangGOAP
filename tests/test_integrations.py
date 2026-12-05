@@ -21,17 +21,9 @@ from langgoap.goals import GoalSpec
 from langgoap.graph.state import plan_from_state
 from langgoap.integrations.prebuilt import create_goap_agent
 from langgoap.integrations.subgraph import GoapSubgraph, add_goap_subgraph
-from langgoap.integrations.tools import goapify_tool
+from langgoap.integrations.tools import ActionOverrides, goapify_tool
 from langgoap.interpreter import InterpretedGoal
 from langgoap.testing import FakeStructuredModel
-
-# This module pins create_goap_agent's per-tool maps (effects=, costs=, ...),
-# deprecated by #148 in favour of actions={name: ActionOverrides(...)} and
-# kept working for one minor release; tests/integration/test_goap_options.py
-# covers the new path and the warning itself.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:create_goap_agent's per-tool maps:DeprecationWarning"
-)
 
 # ---------------------------------------------------------------------------
 # Inline mock tools (simple @tool functions for test isolation)
@@ -440,8 +432,11 @@ class TestCreateGoapAgentGoalSpecWithoutLlm:
         compiled = create_goap_agent(
             tools=[greet],
             goal=goal,
-            preconditions={"greet": {"has_name": True}},
-            effects={"greet": {"greeted": True}},
+            actions={
+                "greet": ActionOverrides(
+                    preconditions={"has_name": True}, effects={"greeted": True}
+                )
+            },
         )
         assert isinstance(compiled, CompiledStateGraph)
         assert hasattr(compiled, "invoke")
@@ -451,7 +446,7 @@ class TestCreateGoapAgentGoalSpecWithoutLlm:
         compiled = create_goap_agent(
             tools=[greet],
             goal=goal,
-            effects={"greet": {"greeted": True}},
+            actions={"greet": ActionOverrides(effects={"greeted": True})},
         )
         assert hasattr(compiled, "goap_goal")
         assert getattr(compiled, "goap_goal") is goal
@@ -482,7 +477,7 @@ class TestCreateGoapAgentWarningOnNoEffects:
             create_goap_agent(
                 tools=[greet],
                 goal=goal,
-                effects={"greet": {"greeted": True}},
+                actions={"greet": ActionOverrides(effects={"greeted": True})},
             )
         assert "no effects or resources" not in caplog.text
 
@@ -495,7 +490,7 @@ class TestCreateGoapAgentWarningOnNoEffects:
             create_goap_agent(
                 tools=[greet],
                 goal=goal,
-                resources={"greet": {"tokens": 100}},
+                actions={"greet": ActionOverrides(resources={"tokens": 100})},
             )
         assert "greet" not in caplog.text
 
@@ -508,7 +503,7 @@ class TestCreateGoapAgentCompiledGraphShape:
         compiled = create_goap_agent(
             tools=[greet],
             goal=goal,
-            effects={"greet": {"greeted": True}},
+            actions={"greet": ActionOverrides(effects={"greeted": True})},
         )
         assert callable(getattr(compiled, "invoke", None))
         assert callable(getattr(compiled, "ainvoke", None))
@@ -522,8 +517,7 @@ class TestCreateGoapAgentCostsOverride:
         compiled = create_goap_agent(
             tools=[greet],
             goal=goal,
-            effects={"greet": {"greeted": True}},
-            costs={"greet": 7.5},
+            actions={"greet": ActionOverrides(effects={"greeted": True}, cost=7.5)},
         )
         # The goap_goal is attached; the graph compiled successfully.
         assert isinstance(compiled, CompiledStateGraph)
@@ -545,7 +539,7 @@ class TestCreateGoapAgentStringGoalWithLlm:
             tools=[greet],
             goal="Greet everyone",
             llm=fake_llm,
-            effects={"greet": {"greeted": True}},
+            actions={"greet": ActionOverrides(effects={"greeted": True})},
         )
         assert isinstance(compiled, CompiledStateGraph)
         resolved = getattr(compiled, "goap_goal", None)

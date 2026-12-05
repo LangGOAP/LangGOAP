@@ -50,8 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `on_stop`, `max_actions`, `always_observe`) now arrive, and a misspelt
   option raises the same `TypeError` everywhere. Keywords override the
   options object by one rule on every on-ramp (those differing from their
-  default win), and the deprecated `effects=` mode keyword is accepted,
-  with a warning, by all of them, `graph_kwargs=` included.
+  default win). The effect mode is `effect_mode=` on all of them.
   `GoapSubgraph` / `add_goap_subgraph` reject a `checkpointer` option,
   since a sub-graph uses its parent's; pass `compile(checkpointer=...)` to
   run one standalone.
@@ -130,6 +129,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed planning round, keyed per thread, to a JSONL file, a `BaseStore`
   namespace and an in-memory `records` list.
 
+- The docs site publishes `llms.txt` and `llms-full.txt` at its root (#150):
+  an llmstxt.org index of the docs and of every public symbol with the
+  first line of its docstring, and a full-text companion with the concepts
+  guide, the examples index and each symbol's module, signature and
+  docstring. `docs/generate_llms_txt.py` writes them in `make docs`.
+
+- Plan snapshots (#154): `langgoap plan ... --snapshot PATH` records the
+  plan's actions, total cost and strategy, then exits 1 with a unified
+  diff when a later run plans differently; `--update` accepts the change.
+  `langgoap.testing.assert_plan_snapshot(plan, path)` and `plan_snapshot`
+  do the same in pytest (`update=True` or `LANGGOAP_UPDATE_SNAPSHOTS=1`
+  accepts a change). Costs are rounded to nine decimals so float noise is
+  not a change. A snapshot file that is not valid JSON raises `ValueError`
+  (a CLI error, not a traceback), and `--snapshot` is a usage error with
+  `-o/--output` or `-f/--format`, since it renders no plan.
+
+- `langgoap mcp` (#160, extra `langgoap[mcp]`): an MCP server with
+  `langgoap_lint`, `langgoap_plan_dry_run` (plan without executing) and
+  `langgoap_explain`, so a coding assistant can check the catalogs it
+  writes. Catalogs and goals are `module:variable` references (goals may
+  also be an object of conditions; start states an object, a reference or
+  a JSON file path); each call re-executes the referenced module from
+  source, so edits are seen. stdio by default,
+  `--transport streamable-http` to serve over HTTP. The tool bodies are
+  plain functions in `langgoap.integrations.mcp`.
+- `validate_domain(actions, goal=None, world_state=None, *, overrides=None)`
+  and `langgoap lint` (#151): static checks for duplicate names,
+  unreachable goal keys, `actions=` overrides that name no tool, unproducible
+  preconditions, unprovided tool arguments, dominated actions, callable
+  costs without `cost_keys`, unused effects and dynamic effects. Findings
+  (`LintFinding`, `LintSeverity`) carry a stable code, a severity and the
+  actions and keys involved; the CLI exits 1 on errors (and warnings under
+  `--strict`) and prints text or JSON. Without a start state, findings the
+  start state could resolve are downgraded (an unreachable goal to a
+  warning). An action is reported as dominated only when a cheaper one has
+  the same effects, no more preconditions and the same run-time settings
+  (`duration`, `qos`, `max_retries`, `can_rerun`, `read_only`, `utility`,
+  `observe`, `effect_validator`).
+- `GoalInterpreter(..., reject_unknown_keys=True)` refuses a goal key no
+  action sets and the world state does not hold (#151).
+
+- Delete-relaxation planner heuristics (`h_max`, `lm_cut`, `h_add`, `h_ff`) in
+  `langgoap.planner.heuristics` and Strong Stubborn Set partial-order reduction
+  (`StubbornSetPruner`) in `langgoap.planner.por`, wired into `plan()`,
+  `AStarStrategy`, and `AnytimePlanningStrategy` (#156). The defaults,
+  `heuristic="auto"` and `partial_order_reduction="auto"`, first run the
+  classic goal-count search unchanged (no relaxed task, no pruner is built);
+  a search still open after 1,000 expansions restarts with partial-order
+  reduction (and `h_ff` when `weight > 1`), and the reduction turns itself
+  off when it prunes under 5% of successors over 256 expansions. `lm_cut`
+  and `h_ff` stay available by name. Measured on the default `plan()` call
+  against the previous release's search, with equal plan costs everywhere:
+  independent chains 6x4 267 ms -> 17 ms, gripper (4 balls) 3.3 ms -> 3.1 ms,
+  logistics 5.1 ms -> 5.1 ms; the small searches in
+  `tests/benchmarks/test_astar_bench.py` change by 0–7% (about 1–2 µs of
+  fixed setup per call). Classical STRIPS
+  benchmarks (independent chains, blocks world, gripper, logistics) live in
+  `tests/benchmarks/test_classical_domains_bench.py`:
+
+  | Domain | `goal_count` (no POR) | `lm_cut` + POR (optimal) | `h_ff` (`w=2`, POR) |
+  |--------|-----------------------|--------------------------|---------------------|
+  | Chains 4x4 (cost 16) | 611 nodes (46.0 ms) | 17 nodes (1.5 ms) | 17 nodes (0.5 ms) |
+  | Chains 6x4 (cost 24) | 15,563 nodes (293.4 ms) | 25 nodes (4.4 ms) | 25 nodes (0.8 ms) |
+  | Chains 7x5 (cost 35) | 279,936 nodes (8.6–21 s) | 36 nodes (11.9 ms) | 36 nodes (1.5 ms) |
+  | Blocks Sussman (cost 6) | 12 nodes | 8 nodes | 9 nodes |
+  | Gripper 4 balls (cost 11) | 241 nodes | 99 nodes | 14 nodes |
+  | Logistics 2c 2p (cost 18) | 363 nodes | 71 nodes | 22 nodes |
+
+- Domain heuristics (#164): `heuristic=` on `plan()`, `AStarStrategy` and
+  `AnytimePlanningStrategy` also takes a callable `(world_state,
+  goal_conditions) -> float` or a `DomainHeuristic(fn, admissible=...,
+  name=...)`, for a heuristic written for one catalog (by hand or drafted by
+  an LLM). It runs as an explicit heuristic (once, with partial-order
+  reduction unless `partial_order_reduction=False`); `admissible=True`
+  combines it with the goal count by `max`. `inf` prunes a state; `nan` or a
+  negative estimate raises. `evaluate_heuristic(h, actions, tasks)` returns
+  a `HeuristicReport`: overestimates against optimal (`lm_cut`) remaining
+  cost on every state of each optimal plan, time per call, nodes and plan
+  cost against a baseline.
+
 ### Changed
 
 - Thread API: one mailbox per `thread_id` instead of one per graph (#145).
@@ -138,11 +217,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all but one. A call on a busy thread waits for its turn and returns its
   own result; calls made during a run (from an action or `on_stop`) still
   queue and return `None`. Runs on different threads may now overlap.
-- **Behaviour change:** under `effects="declared"`, a returned dict that
+- **Behaviour change:** under `effect_mode="declared"`, a returned dict that
   misses a declared effect key is now a `contract_violation`: blacklisted
   on the first occurrence instead of retried up to `max_retries`, since the
   same code answers the same way (#137). Its error names the remedies
-  (return the declared effects, return `None`, or `effects="merged"`), and
+  (return the declared effects, return `None`, or `effect_mode="merged"`), and
   a `no_plan_explanation` lists it under `contract_violations` instead of
   suggesting more retries. The concepts guide documents the
   declared-effects contract, including why a partial dict is not merged by
@@ -326,59 +405,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   New `ReplanKind.COMPENSATION`, which does not count against `max_replans`;
   new `state["compensation"]`.
 
-### Deprecated
-
-- `GoapGraph(effects=...)` is now `effect_mode=` (same values);
-  `create_goap_agent`'s 15 per-tool maps (`effects=`, `costs=`, ...) give
-  way to `actions=` with `ActionOverrides`; the DeepAgents bridges'
-  `graph_kwargs=` to `options=`. Each still works, with a
-  `DeprecationWarning`, for one minor release. Unlike before, a per-tool
-  map naming an unknown tool raises.
-
-- The docs site publishes `llms.txt` and `llms-full.txt` at its root (#150):
-  an llmstxt.org index of the docs and of every public symbol with the
-  first line of its docstring, and a full-text companion with the concepts
-  guide, the examples index and each symbol's module, signature and
-  docstring. `docs/generate_llms_txt.py` writes them in `make docs`.
-
-- Plan snapshots (#154): `langgoap plan ... --snapshot PATH` records the
-  plan's actions, total cost and strategy, then exits 1 with a unified
-  diff when a later run plans differently; `--update` accepts the change.
-  `langgoap.testing.assert_plan_snapshot(plan, path)` and `plan_snapshot`
-  do the same in pytest (`update=True` or `LANGGOAP_UPDATE_SNAPSHOTS=1`
-  accepts a change). Costs are rounded to nine decimals so float noise is
-  not a change. A snapshot file that is not valid JSON raises `ValueError`
-  (a CLI error, not a traceback), and `--snapshot` is a usage error with
-  `-o/--output` or `-f/--format`, since it renders no plan.
-
-- `langgoap mcp` (#160, extra `langgoap[mcp]`): an MCP server with
-  `langgoap_lint`, `langgoap_plan_dry_run` (plan without executing) and
-  `langgoap_explain`, so a coding assistant can check the catalogs it
-  writes. Catalogs and goals are `module:variable` references (goals may
-  also be an object of conditions; start states an object, a reference or
-  a JSON file path); each call re-executes the referenced module from
-  source, so edits are seen. stdio by default,
-  `--transport streamable-http` to serve over HTTP. The tool bodies are
-  plain functions in `langgoap.integrations.mcp`.
-- `validate_domain(actions, goal=None, world_state=None, *, tool_maps=None)`
-  and `langgoap lint` (#151): static checks for duplicate names,
-  unreachable goal keys, unknown per-tool map keys, unproducible
-  preconditions, unprovided tool arguments, dominated actions, callable
-  costs without `cost_keys`, unused effects and dynamic effects. Findings
-  (`LintFinding`, `LintSeverity`) carry a stable code, a severity and the
-  actions and keys involved; the CLI exits 1 on errors (and warnings under
-  `--strict`) and prints text or JSON. Without a start state, findings the
-  start state could resolve are downgraded (an unreachable goal to a
-  warning). An action is reported as dominated only when a cheaper one has
-  the same effects, no more preconditions and the same run-time settings
-  (`duration`, `qos`, `max_retries`, `can_rerun`, `read_only`, `utility`,
-  `observe`, `effect_validator`).
-- `GoalInterpreter(..., reject_unknown_keys=True)` refuses a goal key no
-  action sets and the world state does not hold (#151).
-
-- **Behaviour change:** `create_goap_agent` raises `ValueError` for a
-  per-tool map entry (`effects=`, `costs=`, ...) that names no tool (#151).
-  It used to be ignored, so a typo silently dropped the configuration.
+- **Behaviour change:** `create_goap_agent` raises `ValueError` for an
+  `actions=` entry that names no tool (#151), so a typo cannot silently
+  drop a tool's configuration.
 - `goapify_tool` records its `result_key` in the action's metadata, so
   lint knows the tool supplies that key to other tools' arguments (not to
   goals or preconditions, which the planner checks against declared
@@ -391,45 +420,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`tests/benchmarks/test_rcsp_bench.py`, mean: 200 vendors 3.57 ms ->
   0.89 ms, 12 two-option stages 1.73 ms -> 1.05 ms).
 
-- Delete-relaxation planner heuristics (`h_max`, `lm_cut`, `h_add`, `h_ff`) in
-  `langgoap.planner.heuristics` and Strong Stubborn Set partial-order reduction
-  (`StubbornSetPruner`) in `langgoap.planner.por`, wired into `plan()`,
-  `AStarStrategy`, and `AnytimePlanningStrategy` (#156). The defaults,
-  `heuristic="auto"` and `partial_order_reduction="auto"`, first run the
-  classic goal-count search unchanged (no relaxed task, no pruner is built);
-  a search still open after 1,000 expansions restarts with partial-order
-  reduction (and `h_ff` when `weight > 1`), and the reduction turns itself
-  off when it prunes under 5% of successors over 256 expansions. `lm_cut`
-  and `h_ff` stay available by name. Measured on the default `plan()` call
-  against the previous release's search, with equal plan costs everywhere:
-  independent chains 6x4 267 ms -> 17 ms, gripper (4 balls) 3.3 ms -> 3.1 ms,
-  logistics 5.1 ms -> 5.1 ms; the small searches in
-  `tests/benchmarks/test_astar_bench.py` change by 0–7% (about 1–2 µs of
-  fixed setup per call). Classical STRIPS
-  benchmarks (independent chains, blocks world, gripper, logistics) live in
-  `tests/benchmarks/test_classical_domains_bench.py`:
-
-  | Domain | `goal_count` (no POR) | `lm_cut` + POR (optimal) | `h_ff` (`w=2`, POR) |
-  |--------|-----------------------|--------------------------|---------------------|
-  | Chains 4x4 (cost 16) | 611 nodes (46.0 ms) | 17 nodes (1.5 ms) | 17 nodes (0.5 ms) |
-  | Chains 6x4 (cost 24) | 15,563 nodes (293.4 ms) | 25 nodes (4.4 ms) | 25 nodes (0.8 ms) |
-  | Chains 7x5 (cost 35) | 279,936 nodes (8.6–21 s) | 36 nodes (11.9 ms) | 36 nodes (1.5 ms) |
-  | Blocks Sussman (cost 6) | 12 nodes | 8 nodes | 9 nodes |
-  | Gripper 4 balls (cost 11) | 241 nodes | 99 nodes | 14 nodes |
-  | Logistics 2c 2p (cost 18) | 363 nodes | 71 nodes | 22 nodes |
-
-- Domain heuristics (#164): `heuristic=` on `plan()`, `AStarStrategy` and
-  `AnytimePlanningStrategy` also takes a callable `(world_state,
-  goal_conditions) -> float` or a `DomainHeuristic(fn, admissible=...,
-  name=...)`, for a heuristic written for one catalog (by hand or drafted by
-  an LLM). It runs as an explicit heuristic (once, with partial-order
-  reduction unless `partial_order_reduction=False`); `admissible=True`
-  combines it with the goal count by `max`. `inf` prunes a state; `nan` or a
-  negative estimate raises. `evaluate_heuristic(h, actions, tasks)` returns
-  a `HeuristicReport`: overestimates against optimal (`lm_cut`) remaining
-  cost on every state of each optimal plan, time per call, nodes and plan
-  cost against a baseline.
-
 - The top-level package exports a core set of 47 names, down from 166 in
   0.4.0 (#159): actions, goals and policies, `GoapGraph`, its options
   (`GoapOptions`) and its state and result types (including `FailureKind`, the type of
@@ -437,10 +427,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on-ramps (`create_goap_agent` with `ActionOverrides`, `goapify_tool`,
   `GoapSubgraph`), the
   functional sensor / guard / stuck-handler helpers, `StoreExecutionHistory`,
-  the main tracers and `explain_no_plan`. The other 119 names that 0.4.0
-  exported (apart from the serde names removed below) still resolve from
-  `langgoap` for one minor release, with a `DeprecationWarning` that gives
-  the new import line; import them from their modules:
+  the main tracers and `explain_no_plan`. The other 118 names that 0.4.0
+  exported (apart from the serde names and `CSPRefinementStrategy`, removed
+  below) are no longer attributes of `langgoap`: `from langgoap import X`
+  raises `ImportError`. Import them from their modules:
   - `langgoap.actions`: `EffectFunction`
   - `langgoap.callbacks`: `CostAccumulator`, `DEFAULT_COST_PER_1K_TOKENS`
   - `langgoap.conditions`: `aresolve_conditions`, `AsyncConditionResolver`, `ConditionResolver`, `ConditionStatus`, `FunctionalConditionResolver`, `PromptConditionResolver`, `resolve_conditions`
@@ -456,10 +446,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `langgoap.planner.csp`: `CSPMetadata`, `CSPStatus`, `pareto_plans`, `ResourceUsage`, `ScheduleEntry`
   - `langgoap.planner.explain`: `explain_infeasibility`, `InfeasibilityExplanation`, `NoPlanExplanation`, `ResourceShortfall`
   - `langgoap.planner.mcts`: `MCTSExploration`, `MCTSReuseConfig`, `MCTSTracingConfig`
-  - `langgoap.planner.pipeline`: `pipeline_plan` (as `plan`)
+  - `langgoap.planner.pipeline`: `plan` (formerly `langgoap.pipeline_plan`)
   - `langgoap.planner.repair`: `RepairStrategy`
   - `langgoap.planner.router`: `extract_features`, `ProblemFeatures`, `RuleBasedClassifier`, `StrategyClassifier`
-  - `langgoap.planner.strategy`: `CSPRefinementStrategy`, `LazyDecompositionStrategy`, `refine_with_csp`
+  - `langgoap.planner.strategy`: `LazyDecompositionStrategy`, `refine_with_csp`
   - `langgoap.planner.transitions`: `DeterministicTransitionModel`, `DivergencePolicy`, `TransitionModel`
   - `langgoap.planner.types`: `PlanMetadata`
   - `langgoap.planner.utility`: `is_nirvana`, `NIRVANA_NAME`, `NirvanaGoal`, `UtilityStrategy`
@@ -474,8 +464,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `langgoap.types`: `CostFunction`, `ObjectiveDirection`, `ReplanKind`, `ReplanStrategy`
   - `langgoap.viz`: `render_ascii_gantt`, `render_ascii`, `render_dot`, `render_mermaid_gantt`, `render_mermaid`, `visualize`
 
-  Names added since 0.4.0 that are not in the core are importable only
-  from their module, with no shim: `langgoap.actions.ActionContractError`,
+  Names added since 0.4.0 that are not in the core are likewise importable
+  only from their module: `langgoap.actions.ActionContractError`,
   `langgoap.calibration` (`ActionStats`, `CalibrationDiff`,
   `CalibrationSnapshot`, `CalibrationTracer`, `CostMetric`, `DURATION_MS`,
   `EmpiricalTransitionModel`, `build_snapshot`), `langgoap.callbacks`
@@ -706,7 +696,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- **Breaking:** the deprecated `langgoap.serde` module and its exports
+The library has no deprecation periods before adoption: each old spelling
+below fails the normal Python way (`TypeError` for an unknown keyword,
+`AttributeError` / `ImportError` for a missing name) instead of warning.
+
+- **Breaking:** the moved top-level names (#159). `langgoap` exports only
+  its core `__all__`; the module `__getattr__` that resolved the other 118
+  former exports with a warning, and `langgoap._moved`, are gone. Import
+  each from its module (listed under Changed), e.g.
+  `from langgoap.termination import MaxCostPolicy`, and
+  `from langgoap.planner.pipeline import plan` for the former
+  `langgoap.pipeline_plan`.
+- **Breaking:** the `effects=` effect-mode keyword of `GoapGraph`,
+  `GoapOptions`, `GoapSubgraph`, `add_goap_subgraph`, `create_goap_agent`
+  and the DeepAgents bridges (#148). Use `effect_mode=` (same values).
+- **Breaking:** `create_goap_agent`'s per-tool maps (`preconditions=`,
+  `effects=`, `resources=`, `costs=`, `result_keys=`, `max_retries=`,
+  `durations=`, `effect_validators=`, `qos=`, `require_human_approval=`,
+  `human_input_key=`, `can_rerun=`, `read_only=`, `utility=`, `metadata=`)
+  (#148). Use `actions={tool_name: ActionOverrides(...)}`, whose fields
+  are the singular names (`cost`, `result_key`, `duration`,
+  `effect_validator`, ...).
+- **Breaking:** `validate_domain(..., tool_maps=)`, which checked those
+  maps, is now `validate_domain(..., overrides=)`: the `actions=` mapping
+  given to `create_goap_agent`; an entry naming no tool is still an
+  `unknown-tool-key` error.
+- **Breaking:** the DeepAgents bridges' `graph_kwargs=`
+  (`create_goap_tool`, `create_goap_subagent`) (#148). Pass
+  `options=GoapOptions(...)` or the options as keywords.
+- **Breaking:** `langgoap.planner.strategy.CSPRefinementStrategy`
+  (deprecated since #63, promised for removal in 0.3.0). Call
+  `refine_with_csp(plan, goal)`.
+- **Breaking:** `ActionSpec.is_async_execute()` (deprecated since 0.2.0).
+  Nothing in the runtime used it; check `spec.aexecute is not None` or
+  `inspect.iscoroutinefunction(spec.execute)` if you need the answer.
+- The private back-compat aliases `pipeline._needs_csp`,
+  `pipeline._enumerate_alternatives`, `csp._compute_resource_totals` and
+  `csp._build_dependency_graph`. Use `needs_csp`, `enumerate_alternatives`,
+  `compute_resource_totals` and `build_dependency_graph`.
+- **Breaking:** the `langgoap.serde` module and its exports
   `install_langgoap_serde`, `LangGOAPSerializer` and
   `LANGGOAP_ALLOWED_MSGPACK_TYPES` (#138). They have done nothing since
   0.2.0, when `GoapState` became JSON-native, and were due for removal in

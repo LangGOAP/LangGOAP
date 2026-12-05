@@ -16,7 +16,7 @@ from pathlib import Path
 import langgoap
 from docs.generate_api_index import (
     INIT_FILE,
-    MODULE_ONLY,
+    PUBLIC_BY_MODULE,
     TARGET,
     parse_groups,
     render,
@@ -41,38 +41,31 @@ class TestGeneratedApiIndex:
 
     def test_every_public_name_is_documented_once(self) -> None:
         markdown = TARGET.read_text(encoding="utf-8")
-        from langgoap._moved import MOVED
-
         core = {f"langgoap.{n}" for n in langgoap.__all__} - {"langgoap.__version__"}
-        moved = set()
-        for name, home in MOVED.items():
-            module, _, attribute = home.partition(":")
-            moved.add(f"{module}.{attribute or name}")
-        module_only = {
+        by_module = {
             f"{module}.{attribute}"
-            for module, attributes in MODULE_ONLY.items()
+            for module, attributes in PUBLIC_BY_MODULE.items()
             for attribute in attributes
         }
-        assert _documented(markdown) == core | moved | module_only
+        assert _documented(markdown) == core | by_module
         entries = re.findall(r"^\s+langgoap(?:\.\w+)+$", markdown, re.M)
         assert len(entries) == len(set(entries))
 
-    def test_module_only_names_resolve_and_have_no_shim(self) -> None:
-        """Names first exported in 0.5 live only in their module: never
-        exported from the top level, they need no deprecation shim."""
+    def test_by_module_names_resolve_in_their_module_only(self) -> None:
+        """Every name documented under a module imports from that module and
+        is not reachable from the top level (#159: no moved-name shims)."""
         import importlib
 
-        from langgoap._moved import MOVED
-
-        for module, attributes in MODULE_ONLY.items():
+        for module, attributes in PUBLIC_BY_MODULE.items():
             home = importlib.import_module(module)
             for attribute in attributes:
-                assert attribute in getattr(
-                    home, "__all__", vars(home)
-                ), f"{module}.{attribute}"
-                assert attribute not in MOVED
-                assert attribute not in langgoap.__all__
-                assert not hasattr(langgoap, attribute), attribute
+                obj = getattr(home, attribute)
+                if attribute in langgoap.__all__:
+                    # langgoap.planner.pipeline.plan shares its name with the
+                    # core A* ``langgoap.plan`` but is a different function.
+                    assert getattr(langgoap, attribute) is not obj, attribute
+                else:
+                    assert not hasattr(langgoap, attribute), attribute
 
     def test_constants_are_listed_not_autosummarised(self) -> None:
         """Instances such as ``FIRE_ONCE`` would duplicate their class's attribute

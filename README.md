@@ -240,19 +240,13 @@ you need without rewriting your action definitions.
   reasoning mode among many. Quickstart:
   [`examples/basics/goap_subgraph.ipynb`](examples/basics/goap_subgraph.ipynb).
 
-`create_goap_agent` and the sub-graph on-ramps forward most `GoapGraph`
-options (`tracer`, `strategy`, `history`, `sensors`, `guards`,
-`resolvers`, `transition_model`, `stuck_handlers`, `termination_policies`,
-`executor`, `history_state`, …); a checkpointer goes in through their
-compile options. Not yet forwarded: the observation mode (`GoapGraph`'s
-`effects=`), `always_observe`, `max_actions` (pass a `MaxActionsPolicy` in
-`termination_policies` instead) and `on_stop` with the thread API, which
-need `GoapGraph` itself. Issue #148 tracks one options object for every
-on-ramp.
-`goapify_tool` exposes every declarative `ActionSpec` field, and
-`create_goap_agent` takes per-tool maps for `qos`,
-`require_human_approval`, `human_input_key`, `can_rerun`, `read_only`,
-`utility` and `metadata`; the compiled agent carries `goap_goal` and
+`create_goap_agent`, the sub-graph on-ramps and the DeepAgents bridges
+take every `GoapGraph` option, either as one `GoapOptions` value
+(`options=`) or as the same keywords (`tracer=`, `max_actions=`,
+`effect_mode=`, ...); a misspelt option raises `TypeError` on every
+on-ramp. `goapify_tool` exposes every declarative `ActionSpec` field,
+and `create_goap_agent` takes the same fields per tool as
+`actions={tool_name: ActionOverrides(...)}`; the compiled agent carries `goap_goal` and
 `goap_actions`, and `GoapResult(result)` reads its JSON result with the
 same typed `history`, `plan` and `goal` as a `GoapGraph.invoke` result. `add_goap_subgraph`
 registers sync and async node variants and forwards the parent's

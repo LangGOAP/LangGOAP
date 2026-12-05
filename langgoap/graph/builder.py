@@ -11,7 +11,6 @@ import inspect
 import logging
 import random
 import threading
-import warnings
 import weakref
 from collections import OrderedDict
 from typing import (
@@ -235,8 +234,7 @@ class GoapGraph:
             :class:`~langgoap.goals.GoalSpec`, a
             :class:`~langgoap.goals.MultiGoal`, or a plain mapping of
             conditions.
-        effect_mode: Who says what an action did (``effects=`` is its
-            deprecated alias).  ``"declared"`` (default)
+        effect_mode: Who says what an action did.  ``"declared"`` (default)
             believes a returned dict, which must then set every declared
             effect key, else the declared effects.  ``"merged"`` applies the
             declared effects and merges a returned dict on top, so an action
@@ -313,14 +311,13 @@ class GoapGraph:
         executor: Literal["sequential", "parallel"] = "sequential",
         history_state: Literal["full", "delta", "planning"] = "full",
         goal: GoalSpec | MultiGoal | Mapping[str, Any] | None = None,
-        effects: Literal["declared", "merged", "observed"] | None = None,
         always_observe: Iterable[str] = (),
         max_actions: int | None = None,
         checkpointer: Checkpointer | None = None,
         on_stop: Callable[[str, GoapResult], Any] | None = None,
         strict_contracts: bool = False,
         strict_costs: bool = False,
-        effect_mode: Literal["declared", "merged", "observed"] | None = None,
+        effect_mode: Literal["declared", "merged", "observed"] = "declared",
         options: GoapOptions | None = None,
     ) -> None:
         for action in actions:
@@ -331,19 +328,6 @@ class GoapGraph:
                     "give the planner its preconditions and effects, or build "
                     "the graph with create_goap_agent(tools, goal, actions=...)."
                 )
-        if effects is not None:
-            if effect_mode is not None:
-                raise TypeError(
-                    "GoapGraph got both effect_mode= and effects=; pass "
-                    "effect_mode= only (effects= is its deprecated alias)."
-                )
-            warnings.warn(
-                "GoapGraph(effects=...) is deprecated: use effect_mode=... (same "
-                "values). The alias goes away in the next minor release.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            effect_mode = effects
         # One path for every option (#148): keywords that differ from their
         # default override ``options``.
         resolved = (options or GoapOptions()).merged(
@@ -367,7 +351,7 @@ class GoapGraph:
                 "max_actions": max_actions,
                 "checkpointer": checkpointer,
                 "on_stop": on_stop,
-                "effect_mode": effect_mode if effect_mode is not None else "declared",
+                "effect_mode": effect_mode,
                 "strict_contracts": strict_contracts,
                 "strict_costs": strict_costs,
             }

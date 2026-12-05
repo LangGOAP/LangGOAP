@@ -982,7 +982,7 @@ error (or a warning, with `--strict`), so it can gate CI.
 |---|---|---|
 | `duplicate-action` | error | two actions share a name |
 | `unreachable-goal` | error (warning without a start state) | a goal condition no action's effects set and the start does not hold |
-| `unknown-tool-key` | error | a per-tool map entry names no tool |
+| `unknown-tool-key` | error | an `actions=` override (`validate_domain(..., overrides=...)`) names no tool |
 | `unproducible-precondition` | warning (info without a start state) | a precondition nothing produces |
 | `unprovided-tool-argument` | warning (info without a start state) | a tool argument no effect or `result_key` provides |
 | `dominated-action` | warning | another action has the same effects and run-time settings, needs no more, and costs less |
@@ -990,7 +990,7 @@ error (or a warning, with `--strict`), so it can gate CI.
 | `unused-effect` | info | an effect nothing reads |
 | `dynamic-effects` | info | dynamic effects turn off relevance pruning |
 
-`create_goap_agent` refuses a per-tool map entry that names no tool, and
+`create_goap_agent` refuses an `actions=` entry that names no tool, and
 `GoalInterpreter(..., reject_unknown_keys=True)` refuses a goal key no
 action sets. Goals and preconditions count only declared effects, as the
 planner does: a tool's `result_key` output reaches the world state at run

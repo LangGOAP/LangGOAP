@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import dataclasses
 import random
-import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any, Literal
@@ -59,8 +58,7 @@ class GoapOptions:
     cannot be told apart from one not passed, so it leaves ``options`` as is.
     :meth:`replace` returns a copy with some fields changed.  See
     :class:`~langgoap.graph.builder.GoapGraph` for what each option does;
-    ``effect_mode`` is its ``effect_mode`` (formerly ``effects``, still
-    accepted with a ``DeprecationWarning``).
+    ``effect_mode`` is its ``effect_mode``.
 
     ``checkpointer`` is the thread API's (``start`` / ``notify`` /
     ``resume``).  ``create_goap_agent`` also compiles its agent with it
@@ -152,7 +150,6 @@ def split_options(
     kwargs: Mapping[str, Any],
     *,
     compile_ok: bool = False,
-    stacklevel: int = 2,
 ) -> tuple[GoapOptions, dict[str, Any]]:
     """The one forwarding path: ``(graph options, compile options)``.
 
@@ -160,16 +157,13 @@ def split_options(
     ``options``) and, when ``compile_ok``, :meth:`GoapGraph.compile` options.
     ``checkpointer`` is both: given as a keyword to an on-ramp that compiles,
     it is the compile checkpointer.  Anything else raises ``TypeError``
-    naming what is accepted.  ``stacklevel`` locates the user's call for
-    the deprecation warning, as seen from the caller of this function
-    (``2``: its caller).
+    naming what is accepted.
     """
     if options is not None and not isinstance(options, GoapOptions):
         raise TypeError(
             f"{func_name}(options=...) takes a GoapOptions, got "
             f"{type(options).__name__}"
         )
-    kwargs = _effects_alias(func_name, kwargs, stacklevel + 2)
     graph_kwargs: dict[str, Any] = {}
     compile_kwargs: dict[str, Any] = {}
     for name in sorted(kwargs):
@@ -182,24 +176,3 @@ def split_options(
     # The same rule as GoapGraph(options=..., **keywords): see GoapOptions.
     resolved = (options or GoapOptions()).merged(graph_kwargs)
     return resolved, compile_kwargs
-
-
-def _effects_alias(
-    func_name: str, kwargs: Mapping[str, Any], stacklevel: int
-) -> Mapping[str, Any]:
-    """Map the deprecated ``effects=`` mode keyword to ``effect_mode``."""
-    if "effects" not in kwargs:
-        return kwargs
-    if "effect_mode" in kwargs:
-        raise TypeError(
-            f"{func_name}() got both effects= and effect_mode=; effects= is the "
-            "deprecated name of effect_mode="
-        )
-    warnings.warn(
-        f"{func_name}(effects=...) is deprecated; use effect_mode=... (#148).",
-        DeprecationWarning,
-        stacklevel=stacklevel,
-    )
-    rest = {k: v for k, v in kwargs.items() if k != "effects"}
-    rest["effect_mode"] = kwargs["effects"]
-    return rest

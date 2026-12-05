@@ -131,10 +131,6 @@ def needs_selection(goal: GoalSpec) -> bool:
     )
 
 
-# Back-compat alias; prefer needs_csp in new code.
-_needs_csp = needs_csp
-
-
 def _augment_plan(plan: Plan, goal: GoalSpec, csp_meta: CSPMetadata) -> Plan:
     """Create a new Plan with CSP metadata and a HardSoftScore attached.
 
@@ -232,10 +228,6 @@ def enumerate_alternatives(
         start, goal, actions, blacklisted, exclude_plan, max_count
     )
     return alternatives
-
-
-# Back-compat alias; prefer enumerate_alternatives in new code.
-_enumerate_alternatives = enumerate_alternatives
 
 
 def plan(

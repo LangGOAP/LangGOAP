@@ -161,18 +161,27 @@ class TestCreateGoapTool:
         assert isinstance(result, str)
         assert "goal_achieved" in result
 
-    def test_graph_kwargs_forwarded(self) -> None:
+    def test_options_forwarded(self) -> None:
+        from langgoap import GoapOptions
         from langgoap.integrations.deepagents import create_goap_tool
 
-        # tracer=None is a valid graph kwarg; just verifying it doesn't error.
-        # graph_kwargs= is the deprecated spelling of options= (#148).
-        with pytest.warns(DeprecationWarning, match="options"):
-            tool = create_goap_tool(
+        tool = create_goap_tool(
+            _simple_actions(),
+            llm=_fake_llm(),
+            options=GoapOptions(max_actions=0),
+        )
+        assert isinstance(tool, BaseTool)
+        assert "goal_achieved" not in tool.invoke({"request": "Process the data."})
+
+    def test_graph_kwargs_is_not_accepted(self) -> None:
+        from langgoap.integrations.deepagents import create_goap_tool
+
+        with pytest.raises(TypeError, match="graph_kwargs"):
+            create_goap_tool(
                 _simple_actions(),
                 llm=_fake_llm(),
                 graph_kwargs={"tracer": None},
             )
-        assert isinstance(tool, BaseTool)
 
 
 # ---------------------------------------------------------------------------

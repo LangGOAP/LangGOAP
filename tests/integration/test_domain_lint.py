@@ -1,6 +1,6 @@
 """Domain lint: catch modeling mistakes before they become a silent no_plan (#151).
 
-``validate_domain(actions, goal=None, world_state=None, *, tool_maps=None)``
+``validate_domain(actions, goal=None, world_state=None, *, overrides=None)``
 returns :class:`LintFinding` objects, each with a stable ``code``, a
 ``severity`` and the actions and keys involved, and ``langgoap lint`` prints
 them with CI-friendly exit codes.  The goal interpreter refuses a goal key
@@ -232,14 +232,15 @@ def test_duplicate_action_names_are_an_error() -> None:
     assert finding.actions == ("fetch",)
 
 
-def test_a_per_tool_map_key_that_is_not_a_tool_is_an_error() -> None:
-    finding = _codes(
-        validate_domain(CLEAN, tool_maps={"effects": {"fetch": {}, "fecth": {}}})
-    )["unknown-tool-key"]
+def test_an_override_key_that_is_not_a_tool_is_an_error() -> None:
+    from langgoap.integrations.tools import ActionOverrides
+
+    overrides = {"fetch": ActionOverrides(), "fecth": ActionOverrides(cost=2.0)}
+    finding = _codes(validate_domain(CLEAN, overrides=overrides))["unknown-tool-key"]
 
     assert finding.severity is LintSeverity.ERROR
     assert finding.keys == ("fecth",)
-    assert "effects" in finding.message
+    assert "actions=" in finding.message
 
 
 def test_a_tool_argument_nothing_provides_is_reported() -> None:
@@ -419,21 +420,11 @@ def test_create_goap_agent_refuses_a_per_tool_key_that_is_not_a_tool() -> None:
         """Fetch the data."""
         return "x"
 
-    # The deprecated per-tool maps name the map holding the typo.
-    with (
-        pytest.warns(DeprecationWarning),
-        pytest.raises(ValueError, match=r"costs=\['fecth'\]"),
-    ):
-        create_goap_agent(
-            [fetch],
-            goal=GoalSpec({"data": True}),
-            effects={"fetch": {"data": True}},
-            costs={"fecth": 2.0},
-        )
-    # ``actions=`` refuses an unknown tool name too.
     from langgoap.integrations.tools import ActionOverrides
 
-    with pytest.raises(ValueError, match="fecth"):
+    with pytest.raises(
+        ValueError, match=r"actions= names unknown tool\(s\) \['fecth'\]"
+    ):
         create_goap_agent(
             [fetch],
             goal=GoalSpec({"data": True}),
