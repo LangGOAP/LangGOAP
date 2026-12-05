@@ -98,6 +98,7 @@ from langgoap.interpreter import (
     InterpretedGoal,
     InterpretedObjective,
 )
+from langgoap.lint import LintFinding, LintSeverity, validate_domain
 from langgoap.planner.agents import AgentModel, UniformRandomAgentModel
 from langgoap.planner.astar import plan
 from langgoap.planner.csp import (
@@ -266,6 +267,8 @@ __all__ = [
     "GoalInterpreter",
     "InterpretedConstraint",
     "InterpretedGoal",
+    "LintFinding",
+    "LintSeverity",
     "InterpretedObjective",
     # Graph
     "async_execute_action",
@@ -279,6 +282,7 @@ __all__ = [
     "GoapStateChannels",
     "ActionResult",
     "rehydrate_state",
+    "validate_domain",
     "successful_action_names",
     # Planning
     "PlanQualityMetric",

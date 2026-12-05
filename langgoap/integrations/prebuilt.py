@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import random
+from collections.abc import Mapping
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -176,11 +177,31 @@ def create_goap_agent(
         :func:`langgoap.rehydrate_state`).
 
     Raises:
-        ValueError: If ``goal`` is a string but ``llm`` is ``None``.
+        ValueError: If ``goal`` is a string but ``llm`` is ``None``; if a
+            per-tool map has an entry for a name that is not a tool (#151),
+            which would otherwise be ignored silently.
         TypeError: If ``**compile_kwargs`` contains a name that
             :meth:`GoapGraph.compile` does not accept.
     """
     _check_compile_kwargs("create_goap_agent", compile_kwargs)
+    _check_tool_maps(
+        tools,
+        preconditions=preconditions,
+        effects=effects,
+        resources=resources,
+        costs=costs,
+        result_keys=result_keys,
+        max_retries=max_retries,
+        durations=durations,
+        effect_validators=effect_validators,
+        qos=qos,
+        require_human_approval=require_human_approval,
+        human_input_key=human_input_key,
+        can_rerun=can_rerun,
+        read_only=read_only,
+        utility=utility,
+        metadata=metadata,
+    )
     actions = _wrap_tools_as_actions(
         tools,
         preconditions=preconditions or {},
@@ -227,6 +248,22 @@ def create_goap_agent(
     setattr(compiled, "goap_goal", resolved_goal)
     setattr(compiled, "goap_actions", actions)
     return compiled
+
+
+def _check_tool_maps(tools: list[BaseTool], **maps: Mapping[str, Any] | None) -> None:
+    """Refuse a per-tool map entry that names no tool (a typo is otherwise ignored)."""
+    names = {tool.name for tool in tools}
+    problems = [
+        f"{param}={sorted(unknown)!r}"
+        for param, per_tool in maps.items()
+        if per_tool and (unknown := set(per_tool) - names)
+    ]
+    if problems:
+        raise ValueError(
+            "create_goap_agent: per-tool map entries name no tool: "
+            + ", ".join(problems)
+            + f". Tools: {sorted(names)!r}."
+        )
 
 
 def _wrap_tools_as_actions(

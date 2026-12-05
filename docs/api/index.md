@@ -104,6 +104,8 @@ when the two drift apart.
    langgoap.GoalInterpreter
    langgoap.InterpretedConstraint
    langgoap.InterpretedGoal
+   langgoap.LintFinding
+   langgoap.LintSeverity
    langgoap.InterpretedObjective
 ```
 
@@ -125,6 +127,7 @@ when the two drift apart.
    langgoap.GoapStateChannels
    langgoap.ActionResult
    langgoap.rehydrate_state
+   langgoap.validate_domain
    langgoap.successful_action_names
 ```
 
