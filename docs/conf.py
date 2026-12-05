@@ -46,6 +46,9 @@ pygments_style = "friendly"
 pygments_dark_style = "monokai"
 
 html_static_path = ["_static"]
+# llms.txt / llms-full.txt, written by docs/generate_llms_txt.py (#150),
+# are copied to the root of the built site.
+html_extra_path = ["_llms"]
 html_css_files = ["css/custom.css"]
 html_title = "LangGOAP"
 
