@@ -23,6 +23,7 @@ from langgoap.graph.state import ActionResult, GoapState
 from langgoap.guards import GuardResult
 from langgoap.planner.transitions import TransitionModel
 from langgoap.planner.types import Plan
+from langgoap.predicates import encode_conditions
 from langgoap.sensors import AsyncSensor, Sensor, run_sensors_async, run_sensors_sync
 
 
@@ -643,7 +644,7 @@ def _check_human_approval(
     payload: dict[str, Any] = {
         "type": "goap_action_approval",
         "action": action.name,
-        "preconditions": dict(action.preconditions),
+        "preconditions": encode_conditions(action.preconditions),
         "effects": dict(action.get_effects(world_state)),
         "world_state": dict(world_state),
         "attempt": 1,
@@ -737,7 +738,7 @@ def _check_form_approval(
         "action": action.name,
         "form_schema": model_cls.model_json_schema(),
         "model_name": model_cls.__name__,
-        "preconditions": dict(action.preconditions),
+        "preconditions": encode_conditions(action.preconditions),
         "effects": dict(action.get_effects(world_state)),
         "world_state": dict(world_state),
         "attempt": 1,

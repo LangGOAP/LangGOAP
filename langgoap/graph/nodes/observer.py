@@ -32,6 +32,7 @@ from langgoap.history import (
     compute_goal_hash,
 )
 from langgoap.planner.types import Plan
+from langgoap.predicates import condition_met
 from langgoap.state import PlanningState
 from langgoap.tracing import NullTracer, PlanningTracer, SafeTracerProxy
 from langgoap.types import ReplanKind, ReplanStrategy
@@ -103,9 +104,7 @@ def _is_goal_satisfied(goal: GoalSpec, world_state: dict[str, Any]) -> bool:
 
     if is_nirvana(goal):
         return False
-    return all(
-        k in world_state and world_state[k] == v for k, v in goal.conditions.items()
-    )
+    return all(condition_met(world_state, k, v) for k, v in goal.conditions.items())
 
 
 def _route_multi_goal(

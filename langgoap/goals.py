@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Sequence
 
+from langgoap.predicates import decode_conditions, encode_conditions
 from langgoap.state import require_hashable_values
 from langgoap.types import ObjectiveDirection, ReplanStrategy
 
@@ -118,7 +119,7 @@ class SoftGoal:
     def to_dict(self) -> dict[str, Any]:
         """Serialise to a JSON-native dict (inverse of :meth:`from_dict`)."""
         return {
-            "conditions": dict(self.conditions),
+            "conditions": encode_conditions(self.conditions),
             "weight": self.weight,
             "name": self.name,
         }
@@ -127,7 +128,9 @@ class SoftGoal:
     def from_dict(cls, data: Mapping[str, Any]) -> SoftGoal:
         """Reconstruct from the dict produced by :meth:`to_dict`."""
         return cls(
-            conditions=MappingProxyType(dict(data.get("conditions") or {})),
+            conditions=MappingProxyType(
+                decode_conditions(data.get("conditions") or {})
+            ),
             weight=float(data.get("weight", 1.0)),
             name=data.get("name", ""),
         )
@@ -314,7 +317,7 @@ class GoalSpec:
         )
         return {
             "kind": "goal",
-            "conditions": dict(self.conditions),
+            "conditions": encode_conditions(self.conditions),
             "policy": self.policy.to_dict(),
             "objectives": objectives,
             "constraints": [c.to_dict() for c in self.constraints],
@@ -336,7 +339,9 @@ class GoalSpec:
         objectives = data.get("objectives")
         value = data.get("value")
         return cls(
-            conditions=MappingProxyType(dict(data.get("conditions") or {})),
+            conditions=MappingProxyType(
+                decode_conditions(data.get("conditions") or {})
+            ),
             policy=GoalPolicy.from_dict(data.get("policy") or {}),
             objectives=(
                 MappingProxyType(

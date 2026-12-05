@@ -11,6 +11,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterable, cast
 
 from langgoap._worker import run_in_worker
+from langgoap.predicates import Predicate, decode_conditions, encode_conditions
 from langgoap.qos import ActionQos
 from langgoap.state import require_hashable_values
 from langgoap.types import CostFunction
@@ -142,6 +143,8 @@ class ActionSpec:
     is_wait: bool = False
     on_resume: Callable[..., Any] | None = None
     wait_payload: Mapping[str, Any] | None = None
+    # Whether a precondition is a predicate (#157); A* reads it per search.
+    _has_predicates: bool = field(init=False, default=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -191,6 +194,11 @@ class ActionSpec:
             self.preconditions,
             owner=f"ActionSpec({self.name!r})",
             field_name="preconditions",
+        )
+        object.__setattr__(
+            self,
+            "_has_predicates",
+            any(isinstance(v, Predicate) for v in self.preconditions.values()),
         )
         # Deserialization path: the serializer emits ``effects=None`` for
         # callable effects (functions are not portable).  When
@@ -242,6 +250,13 @@ class ActionSpec:
                 owner=f"ActionSpec({self.name!r})",
                 field_name="effects",
             )
+            for key, value in self.effects.items():
+                if isinstance(value, Predicate):
+                    raise TypeError(
+                        f"ActionSpec({self.name!r}).effects[{key!r}] is a "
+                        f"predicate ({value.describe(key)}); predicates are "
+                        "conditions, effects set values (#157)"
+                    )
         for attr in ("resources", "metadata", "wait_payload"):
             val = getattr(self, attr)
             if val is not None and not isinstance(val, MappingProxyType):
@@ -261,7 +276,7 @@ class ActionSpec:
         """
         return {
             "name": self.name,
-            "preconditions": dict(self.preconditions),
+            "preconditions": encode_conditions(self.preconditions),
             "effects": (
                 None
                 if self.has_dynamic_effects
@@ -309,7 +324,7 @@ class ActionSpec:
         qos = data.get("qos")
         return cls(
             name=data["name"],
-            preconditions=dict(data.get("preconditions") or {}),
+            preconditions=decode_conditions(data.get("preconditions") or {}),
             # ``None`` + ``effect_keys`` is the documented deserialisation path for
             # dynamic effects (see ``__post_init__``).
             effects=(
