@@ -129,6 +129,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GoalUnavailableError` instead of continuing with `value=1.0` and no
   metrics. Readers outside the graph (`GoapGraph.rehydrate`,
   `rehydrate_state`) still return the declarative goal with a warning.
+
+- `explain_no_plan` no longer blames "circular precondition dependencies"
+  for a goal that plans (#138). When its static checks find nothing wrong
+  it runs A* over the full action set; a goal that plans is reported as
+  reachable, with the plan in the new `NoPlanExplanation.reachable_plan`
+  (`()` when the goal already holds), and `langgoap explain` prints it. It
+  also accepts the plain `dict` start state that `plan()` accepts.
+- Docs that said something untrue (#138): the concepts guide now states
+  that a missing key is not `False` and that `1 == True` satisfies a
+  condition (type-strict conditions are #157); the README no longer claims
+  every on-ramp accepts every `GoapGraph` option, and names the ones
+  `create_goap_agent` and the sub-graph helpers do not forward (#148); the
+  screencast README shows its dashes instead of `\u2014` escapes and lists
+  all seven demos.
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
   the A* and pipeline strategies do (#178). It had no `_with_tracer` hook, so
   `GoapGraph(strategy=MCTSStrategy(), tracer=t, record_expansions=True)`
@@ -251,6 +265,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which the named action failed even when the overall run recovered via
   replanning (`outcome == "success"`), and no longer return failed runs where
   the named action succeeded.
+
+### Removed
+
+- **Breaking:** the deprecated `langgoap.serde` module and its exports
+  `install_langgoap_serde`, `LangGOAPSerializer` and
+  `LANGGOAP_ALLOWED_MSGPACK_TYPES` (#138). They have done nothing since
+  0.2.0, when `GoapState` became JSON-native, and were due for removal in
+  0.3.0. Delete any `install_langgoap_serde(...)` call and pass the
+  checkpointer to `GoapGraph.compile` as before.
 
 ## [0.4.0] — 2026-11-24
 
