@@ -92,6 +92,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rate, and agent vs plan path cost. `tool_calls` maps a ReAct agent's tool
   messages to actions.
 
+- Compound actions (#158): `langgoap.compound.compound_action` makes a
+  sub-`GoapGraph` (with its own goal) or any compiled LangGraph graph one
+  action of the catalog. A sub-plan that misses its goal is a failed action
+  (`CompoundActionFailed`); on success the action writes what the sub-run
+  changed plus its declared effects. Checkpoints nest under the parent's and
+  interrupts inside the sub-graph pause the parent. Sync and async.
+
 ### Fixed
 
 - `GoapResult` is the one way to read a result from any entry point (#135).
