@@ -86,6 +86,37 @@ def _release_all_pins(pinned_by_thread: dict[str, list[str]]) -> None:
     pinned_by_thread.clear()
 
 
+#: Names of actions already warned about for an undeclared callable cost, so a
+#: server that builds a graph per request names each action once (#139).
+_WARNED_UNDECLARED_COSTS: set[str] = set()
+
+
+def _check_cost_declarations(actions: list[ActionSpec], *, strict: bool) -> None:
+    """Refuse (strict) or name once (default) callable costs without ``cost_keys``."""
+    undeclared = [a.name for a in actions if callable(a.cost) and a.cost_keys is None]
+    if not undeclared:
+        return
+    if strict:
+        raise ValueError(
+            f"strict_costs=True: action(s) {undeclared!r} have a callable cost "
+            f"without cost_keys. Declare the world-state keys each cost reads "
+            f"(cost_keys=() when it reads none the search changes)."
+        )
+    new = [name for name in undeclared if name not in _WARNED_UNDECLARED_COSTS]
+    if not new:
+        return
+    _WARNED_UNDECLARED_COSTS.update(new)
+    logger.warning(
+        "Action(s) %r have a callable cost without cost_keys. Such a cost is "
+        "asked at every node the search evaluates and turns off the A* "
+        "heuristic, and if it calls a live service the plan depends on what "
+        "the service said mid-search. Have a sensor write the reading into "
+        "the world state, read it from there, and declare cost_keys "
+        "(cost_keys=() when the cost reads nothing the search changes).",
+        new,
+    )
+
+
 class GoapGraph:
     """Builder that produces a compiled LangGraph for GOAP execution.
 
@@ -202,6 +233,15 @@ class GoapGraph:
             ``failure_kind="contract_violation"``, blacklisted at once and
             routed around, and a ``no_plan_explanation`` names it.  Use it in
             development and tests.
+        strict_costs: Enforce that cost functions read the state, not the
+            world (#139).  Every callable ``cost`` must declare
+            ``cost_keys`` (else ``ValueError`` here); during planning a cost
+            function gets a read-only state, and each one is asked twice the
+            first time it is asked in a pass, raising
+            :class:`~langgoap.planner.costs.NondeterministicCostError` when
+            the answers differ.  Read live data with a sensor that writes it
+            into the world state.  Without it, an undeclared callable cost is
+            only warned about, once per action name.
 
     **Threads** (issue #96).  With a ``goal`` the graph object runs threads
     itself; runs are serialised, so a call made while another run is in
@@ -245,9 +285,12 @@ class GoapGraph:
         checkpointer: Checkpointer | None = None,
         on_stop: Callable[[str, GoapResult], Any] | None = None,
         strict_contracts: bool = False,
+        strict_costs: bool = False,
     ) -> None:
         self._strict_contracts = strict_contracts
         ensure_unique_action_names(actions)
+        _check_cost_declarations(actions, strict=strict_costs)
+        self._strict_costs = strict_costs
         self._history_state = _validate_history_state(history_state)
         self._effects = _validate_effects_mode(effects)
         if isinstance(always_observe, str):
@@ -369,6 +412,7 @@ class GoapGraph:
             stuck_handlers=self._stuck_handlers,
             max_stuck_iterations=self._max_stuck_iterations,
             goals=self._own_goals(),
+            strict_costs=self._strict_costs,
         )
         executor_cls = (
             ParallelGoapExecutor if self._executor_kind == "parallel" else GoapExecutor

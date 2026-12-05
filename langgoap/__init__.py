@@ -107,6 +107,7 @@ from langgoap.interpreter import (
 )
 from langgoap.planner.agents import AgentModel, UniformRandomAgentModel
 from langgoap.planner.astar import plan
+from langgoap.planner.costs import NondeterministicCostError
 from langgoap.planner.csp import (
     CSPMetadata,
     CSPStatus,
@@ -387,6 +388,7 @@ __all__ = [
     # Plan explanation
     "InfeasibilityExplanation",
     "NoPlanExplanation",
+    "NondeterministicCostError",
     "ResourceShortfall",
     "explain_infeasibility",
     "explain_no_plan",

@@ -4,8 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from langgoap._strict_costs import (
+    NondeterministicCostError,
+    evaluate_cost,
+    strict_costs,
+)
 from langgoap.actions import ActionSpec
 from langgoap.state import PlanningState
+
+__all__ = ["CostMemo", "NondeterministicCostError", "strict_costs"]
 
 _MISSING: Any = object()
 
@@ -47,7 +54,9 @@ class CostMemo:
             return cost
         keys = action.cost_keys
         if keys is None:
-            return cost(state.as_context() if context is None else context)
+            return evaluate_cost(
+                action, state.as_context() if context is None else context
+            )
         entry = self._by_action.get(id(action))
         if entry is None:
             entry = self._by_action[id(action)] = (tuple(sorted(keys)), {})
@@ -60,6 +69,8 @@ class CostMemo:
         try:
             return seen[key]
         except KeyError:
-            value = cost(state.as_context() if context is None else context)
+            value = evaluate_cost(
+                action, state.as_context() if context is None else context
+            )
             seen[key] = value
             return value
