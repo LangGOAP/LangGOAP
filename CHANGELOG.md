@@ -224,6 +224,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (a CLI error, not a traceback), and `--snapshot` is a usage error with
   `-o/--output` or `-f/--format`, since it renders no plan.
 
+- `validate_domain(actions, goal=None, world_state=None, *, tool_maps=None)`
+  and `langgoap lint` (#151): static checks for duplicate names,
+  unreachable goal keys, unknown per-tool map keys, unproducible
+  preconditions, unprovided tool arguments, dominated actions, callable
+  costs without `cost_keys`, unused effects and dynamic effects. Findings
+  (`LintFinding`, `LintSeverity`) carry a stable code, a severity and the
+  actions and keys involved; the CLI exits 1 on errors (and warnings under
+  `--strict`) and prints text or JSON. Without a start state, findings the
+  start state could resolve are downgraded (an unreachable goal to a
+  warning). An action is reported as dominated only when a cheaper one has
+  the same effects, no more preconditions and the same run-time settings
+  (`duration`, `qos`, `max_retries`, `can_rerun`, `read_only`, `utility`,
+  `observe`, `effect_validator`).
+- `GoalInterpreter(..., reject_unknown_keys=True)` refuses a goal key no
+  action sets and the world state does not hold (#151).
+
+- **Behaviour change:** `create_goap_agent` raises `ValueError` for a
+  per-tool map entry (`effects=`, `costs=`, ...) that names no tool (#151).
+  It used to be ignored, so a typo silently dropped the configuration.
+- `goapify_tool` records its `result_key` in the action's metadata, so
+  lint knows the tool supplies that key to other tools' arguments (not to
+  goals or preconditions, which the planner checks against declared
+  effects only).
+
 ### Fixed
 
 - Every published notebook now runs in CI (#136): a `Notebooks` job runs
