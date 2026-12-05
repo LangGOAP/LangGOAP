@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `GoapGraph.cancel(thread_id)` drops a thread's queued calls and cancels
+  its in-flight async run (`ThreadCancelled`), and `timeout=` on `start`,
+  `notify`, `resume` and their async forms bounds a call: the wait for the
+  thread's turn and, on the async methods, the whole run, sensing
+  included (#145). A start that is cancelled or times out releases the
+  goal pins it took (#131).
+
 - `FailureKind` and `ActionResult.failure_kind` (#137): every failed action
   is typed `transient`, `rejected`, `contract_violation`, `guard_denied` or
   `human_denied`, stored in the checkpoint and shown to tracers. The
@@ -20,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Thread API: one mailbox per `thread_id` instead of one per graph (#145).
+  Independent threads run concurrently, so `asyncio.gather` over `astart`
+  calls on different threads returns every result instead of `None` for
+  all but one. A call on a busy thread waits for its turn and returns its
+  own result; calls made during a run (from an action or `on_stop`) still
+  queue and return `None`. Runs on different threads may now overlap.
 - **Behaviour change:** under `effects="declared"`, a returned dict that
   misses a declared effect key is now a `contract_violation`: blacklisted
   on the first occurrence instead of retried up to `max_retries`, since the

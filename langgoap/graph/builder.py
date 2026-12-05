@@ -6,17 +6,19 @@ and observer nodes wired together for the GOAP execution loop.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import random
 import threading
 import weakref
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
     Iterable,
+    Iterator,
     Literal,
     Mapping,
     Sequence,
@@ -33,6 +35,7 @@ from langgraph.types import Checkpointer, Command
 from langgoap.actions import ActionSpec, ensure_unique_action_names, wait_wakes_on
 from langgoap.conditions import AsyncConditionResolver, ConditionResolver
 from langgoap.goals import GoalSpec, MultiGoal
+from langgoap.graph._mailbox import DRAINING, Call, ThreadCancelled, ThreadMailboxes
 from langgoap.graph.nodes import (
     GoapExecutor,
     GoapObserver,
@@ -345,8 +348,7 @@ class GoapGraph:
         self._checkpointer = checkpointer
         self._on_stop = on_stop
         self._compiled: CompiledStateGraph | None = None
-        self._mailbox: deque[tuple[str, str, Any, list[Any]]] = deque()
-        self._running = False
+        self._mailboxes = ThreadMailboxes(id(self))
         self._lock = threading.Lock()
         if executor not in ("sequential", "parallel"):
             raise ValueError(
@@ -745,6 +747,7 @@ class GoapGraph:
         thread_id: str,
         goal: GoalSpec | MultiGoal | Mapping[str, Any] | None = None,
         fresh: bool = False,
+        timeout: float | None = None,
     ) -> GoapResult | None:
         """Plan and run a thread until the goal, a wait, a question or a failure.
 
@@ -757,12 +760,19 @@ class GoapGraph:
                 :class:`ValueError`.  Pass ``fresh=True`` to reset plan,
                 status, history, blacklists and ``replan_count`` and start a
                 clean run on the same thread (#133).
+            timeout: Seconds to wait for the thread's turn when another
+                call on it is running; past it the call is withdrawn and
+                :class:`TimeoutError` raised.  A sync run itself cannot
+                be interrupted (the async methods cancel it).
 
         Returns:
             The state where the run stopped, typed as for :meth:`invoke` (an
             ``"__interrupt__"`` entry is present when it paused), or ``None``
-            when the call was made during another run and has been queued:
-            ``on_stop`` receives the state then.
+            when the call was made during a run of this graph (from an
+            action or ``on_stop``) and has been queued: ``on_stop``
+            receives the state then.  Calls on other threads run
+            concurrently; a call on a busy thread waits for its turn and
+            returns its own result (#145).
 
         Raises:
             ValueError: If *thread_id* already exists in the checkpointer and
@@ -781,9 +791,11 @@ class GoapGraph:
                 if fresh
                 else self.initial_state(resolved_goal, world_state)
             )
-        return self._post(thread_id, "start", (graph_input, fresh, tokens))
+        return self._post(thread_id, "start", (graph_input, fresh, tokens), timeout)
 
-    def notify(self, thread_id: str, event: Any = None) -> GoapResult | None:
+    def notify(
+        self, thread_id: str, event: Any = None, *, timeout: float | None = None
+    ) -> GoapResult | None:
         """Something happened: a thread paused in a wait looks again.
 
         The wait asks the sensors and ends only if one of its keys changed, so
@@ -791,9 +803,10 @@ class GoapGraph:
         or paused on a question is left alone and ``None`` is returned.
         ``event`` is the resume value.  A wait declared with ``wakes_on``
         ignores an event it does not listen to without asking the sensors
-        (#122); other waits ignore the event.
+        (#122); other waits ignore the event.  ``timeout`` is as for
+        :meth:`start`.
         """
-        return self._post(thread_id, "notify", event)
+        return self._post(thread_id, "notify", event, timeout)
 
     def notify_all(
         self, event: Any = None, *, keys: Iterable[str] | None = None
@@ -857,31 +870,330 @@ class GoapGraph:
             return False
         return wait_wakes_on(action, event)
 
-    def resume(self, value: Any, *, thread_id: str) -> GoapResult | None:
+    def resume(
+        self, value: Any, *, thread_id: str, timeout: float | None = None
+    ) -> GoapResult | None:
         """Answer the question the thread is paused on (an approval, a form).
 
         A thread that is not paused on a question (it is in a wait, finished,
-        or unknown) is left alone and ``None`` is returned.
+        or unknown) is left alone and ``None`` is returned.  ``timeout`` is
+        as for :meth:`start`.
         """
-        return self._post(thread_id, "resume", value)
+        return self._post(thread_id, "resume", value, timeout)
 
-    def _enqueue(self, thread_id: str, kind: str, payload: Any) -> list[Any] | None:
-        """Queue a call; return its result slot when this caller must drain."""
-        slot: list[Any] = [None]
-        with self._lock:
-            self._mailbox.append((thread_id, kind, payload, slot))
-            if self._running:
-                return None  # the run in progress delivers it
-            self._running = True
-        return slot
+    # -- per-thread mailboxes (#145): see langgoap.graph._mailbox ----------
 
-    def _next_call(self) -> tuple[str, str, Any, list[Any]] | None:
-        """The next queued call, or ``None`` after marking the mailbox idle."""
+    def cancel(self, thread_id: str) -> int:
+        """Cancel the thread's queued calls and its in-flight async run.
+
+        Every queued call is dropped; a caller waiting for it raises
+        :class:`ThreadCancelled`, and the goal pins a dropped ``start`` took
+        are released (#131).  An in-flight run started by an async method
+        is cancelled, and its caller raises :class:`ThreadCancelled`; a run
+        started by a sync method cannot be interrupted and finishes, and a
+        run that completes before the cancellation reaches it returns
+        normally.  The thread keeps its last checkpoint:
+        ``start(..., fresh=True)`` begins it again.  Safe to call from any
+        OS thread or event loop.
+
+        Returns:
+            How many calls were cancelled (queued ones plus the in-flight run).
+        """
+        dropped, running = self._mailboxes.cancel(thread_id)
+        for call in dropped:
+            self._discard(call)
+        return len(dropped) + int(running)
+
+    def _take_tokens(self, call: Call) -> list[str]:
+        """The goal pins a ``start`` call took, handed over at most once (#131)."""
+        if call.kind != "start":
+            return []
+        tokens: list[str] = call.payload[2]
         with self._lock:
-            if not self._mailbox:
-                self._running = False
+            taken = list(tokens)
+            tokens.clear()
+        return taken
+
+    def _discard(self, call: Call) -> None:
+        """Release the pins of a ``start`` that did not adopt them; idempotent."""
+        taken = self._take_tokens(call)
+        if taken:
+            release_goal_tokens(taken)
+
+    def _start_input(
+        self,
+        thread_id: str,
+        call: Call,
+        own: bool,
+        exists: bool,
+        verb: tuple[str, str, str],
+    ) -> Any:
+        """The graph input of a ``start``, or ``None`` when it must be skipped.
+
+        A start that runs hands its goal pins to the thread.
+        """
+        start_input, fresh, _ = call.payload
+        if not fresh and exists:
+            msg = (
+                f"Thread {thread_id!r} already exists; use {verb[0]}() or "
+                f"{verb[1]}() to continue it, or pass fresh=True to start a "
+                f"clean run."
+            )
+            self._discard(call)
+            if own:
+                raise ValueError(msg)
+            logger.warning("Skipping queued %s(): %s", verb[2], msg)
+            return None
+        if fresh:
+            self._forget(thread_id)
+        self._adopt_start_pins(thread_id, fresh, self._take_tokens(call))
+        return start_input
+
+    def _step_sync(self, thread_id: str, call: Call, own: bool) -> GoapResult | None:
+        """Run one call; ``None`` when it had nothing to do."""
+        kind, payload = call.kind, call.payload
+        if kind == "start":
+            exists = self._checkpoint_id_sync(thread_id) is not None
+            payload = self._start_input(
+                thread_id, call, own, exists, ("resume", "notify", "start")
+            )
+            if payload is None:
                 return None
-            return self._mailbox.popleft()
+            pending = None
+        else:
+            pending = self.waiting(thread_id)
+        looked, value, cached_state = (
+            self._look_sync(thread_id, pending, payload)
+            if kind == "notify"
+            else (False, None, None)
+        )
+        if looked and value is None and cached_state is not None:
+            return cached_state  # nothing changed: the thread stays as it is
+        graph_input = value if looked else self._input_for(kind, payload, pending)
+        if graph_input is None:
+            return None
+        with pinning_goals(self._thread_pins(thread_id)):
+            state = self.rehydrate(
+                self.compiled.invoke(graph_input, self._thread_config(thread_id))
+            )
+        self._after_thread_run(thread_id, state)
+        cp_id = (
+            self._checkpoint_id_sync(thread_id) if state.interrupt is not None else None
+        )
+        self._remember(thread_id, state, cp_id)
+        return state
+
+    async def _step_async(
+        self, thread_id: str, call: Call, own: bool
+    ) -> GoapResult | None:
+        """Async :meth:`_step_sync`."""
+        kind, payload = call.kind, call.payload
+        if kind == "start":
+            exists = (await self._checkpoint_id_async(thread_id)) is not None
+            payload = self._start_input(
+                thread_id, call, own, exists, ("aresume", "anotify", "astart")
+            )
+            if payload is None:
+                return None
+            pending = None
+        else:
+            pending = await self.awaiting(thread_id)
+        looked, value, cached_state = (
+            await self._look_async(thread_id, pending, payload)
+            if kind == "notify"
+            else (False, None, None)
+        )
+        if looked and value is None and cached_state is not None:
+            return cached_state  # nothing changed: the thread stays as it is
+        graph_input = value if looked else self._input_for(kind, payload, pending)
+        if graph_input is None:
+            return None
+        with pinning_goals(self._thread_pins(thread_id)):
+            state = self.rehydrate(
+                await self.compiled.ainvoke(graph_input, self._thread_config(thread_id))
+            )
+        self._after_thread_run(thread_id, state)
+        cp_id = (
+            await self._checkpoint_id_async(thread_id)
+            if state.interrupt is not None
+            else None
+        )
+        self._remember(thread_id, state, cp_id)
+        return state
+
+    def _run_call_sync(
+        self, thread_id: str, call: Call, own: bool
+    ) -> GoapResult | None:
+        """Run one call on a thread whose baton this caller holds."""
+        state = self._step_sync(thread_id, call, own)
+        if state is not None and self._on_stop is not None:
+            self._on_stop(thread_id, state)
+        return state
+
+    async def _run_call_async(
+        self, thread_id: str, call: Call, own: bool, deadline: float | None
+    ) -> GoapResult | None:
+        """Async :meth:`_run_call_sync`.
+
+        The whole step (reading the checkpoint, sensing, the run) is a task
+        that :meth:`cancel` and the deadline can stop; ``on_stop`` is not.
+        """
+        loop = asyncio.get_running_loop()
+        task = asyncio.ensure_future(self._step_async(thread_id, call, own))
+        self._mailboxes.track_run(thread_id, task, loop)
+        try:
+            if deadline is None:
+                state = await task
+            else:
+                state = await asyncio.wait_for(task, max(deadline - loop.time(), 0))
+        except asyncio.TimeoutError:
+            if not task.cancelled():
+                raise  # the step itself raised it
+            await self._after_stopped_run(thread_id, call)
+            raise TimeoutError(
+                f"Thread {thread_id!r} did not stop within the timeout; its "
+                "run was cancelled."
+            ) from None
+        except asyncio.CancelledError:
+            requested = self._mailboxes.untrack_run(thread_id)
+            if requested and task.cancelled():
+                await self._after_stopped_run(thread_id, call)
+                raise ThreadCancelled(thread_id) from None
+            raise
+        finally:
+            self._mailboxes.untrack_run(thread_id)
+        if state is not None and self._on_stop is not None:
+            stopped = self._on_stop(thread_id, state)
+            if inspect.isawaitable(stopped):
+                await stopped
+        return state
+
+    async def _after_stopped_run(self, thread_id: str, call: Call) -> None:
+        """Let go of the goal pins of a run :meth:`cancel` or a timeout stopped.
+
+        A start stopped before it adopted its pins releases them.  A thread
+        the stop left without an interrupt to answer can only begin again
+        with ``fresh=True``, so, as after any run that stopped without one,
+        its pins are released (#131); one still paused keeps them.
+        """
+        self._discard(call)
+        if await self.awaiting(thread_id) is None:
+            self._release_thread_pins(thread_id)
+
+    def _drain_sync(self, thread_id: str, first: Call | None) -> GoapResult | None:
+        """Run ``first`` (this caller's own call), then the calls queued during runs."""
+        result: GoapResult | None = None
+        call = first
+        try:
+            while (
+                call is not None
+                or (call := self._mailboxes.next_call(thread_id)) is not None
+            ):
+                state = self._run_call_sync(thread_id, call, call is first)
+                if call is first:
+                    result = state
+                call = None
+        except BaseException:
+            self._mailboxes.release(thread_id)
+            raise
+        return result
+
+    async def _drain_async(
+        self, thread_id: str, first: Call | None, deadline: float | None
+    ) -> GoapResult | None:
+        """Async :meth:`_drain_sync`; only this caller's own call has a deadline."""
+        result: GoapResult | None = None
+        call = first
+        try:
+            while (
+                call is not None
+                or (call := self._mailboxes.next_call(thread_id)) is not None
+            ):
+                own = call is first
+                try:
+                    state = await self._run_call_async(
+                        thread_id, call, own, deadline if own else None
+                    )
+                except ThreadCancelled:
+                    if own:
+                        raise
+                    state = None  # cancel() also dropped what was queued
+                if own:
+                    result = state
+                call = None
+        except BaseException:
+            self._mailboxes.release(thread_id)
+            raise
+        return result
+
+    def _deferred(self, deferred: list[str]) -> Iterator[str]:
+        """Threads queued to during this run whose idle mailbox this caller holds.
+
+        ``deferred`` may grow while it is walked: a drained call can queue
+        to yet another thread.
+        """
+        index = 0
+        while index < len(deferred):
+            thread_id = deferred[index]
+            index += 1
+            if self._mailboxes.claim_deferred(thread_id):
+                yield thread_id
+
+    def _post(
+        self, thread_id: str, kind: str, payload: Any, timeout: float | None = None
+    ) -> GoapResult | None:
+        """Run a call on its thread, waiting for the thread's turn if it is busy.
+
+        Different threads run concurrently, from any OS thread.  A call made
+        during a run of this graph (from an action or ``on_stop``) is queued
+        and ``None`` returned; the run delivers it afterwards.  If a run
+        raises, the error reaches its caller and the next waiting caller on
+        the thread gets its turn.  A ``start`` that never runs (withdrawn,
+        cancelled, failed) releases its goal pins.
+        """
+        call, must_wait, context = self._mailboxes.admit(thread_id, kind, payload)
+        if call is None:
+            return None
+        try:
+            if must_wait:
+                self._mailboxes.wait_turn_sync(thread_id, call, timeout)
+            deferred: list[str] = []
+            token = DRAINING.set({**(context or {}), id(self): deferred})
+            try:
+                result = self._drain_sync(thread_id, call)
+                for other in self._deferred(deferred):
+                    self._drain_sync(other, None)
+            finally:
+                DRAINING.reset(token)
+        finally:
+            self._discard(call)
+        return result
+
+    async def _apost(
+        self, thread_id: str, kind: str, payload: Any, timeout: float | None = None
+    ) -> GoapResult | None:
+        """Async :meth:`_post`; ``timeout`` covers the wait and the run, which it cancels."""
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        call, must_wait, context = self._mailboxes.admit(thread_id, kind, payload)
+        if call is None:
+            return None
+        try:
+            if must_wait:
+                await self._mailboxes.wait_turn_async(thread_id, call, timeout)
+            self._mailboxes.hold_on(thread_id, loop)
+            deferred: list[str] = []
+            token = DRAINING.set({**(context or {}), id(self): deferred})
+            try:
+                result = await self._drain_async(thread_id, call, deadline)
+                for other in self._deferred(deferred):
+                    self._mailboxes.hold_on(other, loop)
+                    await self._drain_async(other, None, None)
+            finally:
+                DRAINING.reset(token)
+        finally:
+            self._discard(call)
+        return result
 
     def _remember(
         self,
@@ -974,79 +1286,6 @@ class GoapGraph:
         fresh = self._observation.changed(action, world_state, sensed)
         return True, self._looked(base, world_state, sensed, fresh), state
 
-    def _post(self, thread_id: str, kind: str, payload: Any) -> GoapResult | None:
-        """Run now, or queue behind the run in progress.
-
-        Safe to call from several OS threads: one of them drains the mailbox
-        and the others return ``None``.  If a run raises, the error reaches
-        the draining caller and the calls still queued are delivered by the
-        next call.
-        """
-        slot = self._enqueue(thread_id, kind, payload)
-        if slot is None:
-            return None
-        try:
-            while (call := self._next_call()) is not None:
-                thread, call_kind, call_payload, result = call
-                if call_kind == "start":
-                    start_input, fresh, tokens = call_payload
-                    if not fresh and self._checkpoint_id_sync(thread) is not None:
-                        msg = (
-                            f"Thread {thread!r} already exists; use resume() or "
-                            f"notify() to continue it, or pass fresh=True to start "
-                            f"a clean run."
-                        )
-                        release_goal_tokens(tokens)
-                        if result is slot:
-                            raise ValueError(msg)
-                        logger.warning("Skipping queued start(): %s", msg)
-                        continue
-                    if fresh:
-                        self._forget(thread)
-                    self._adopt_start_pins(thread, fresh, tokens)
-                    pending = None
-                    call_payload = start_input
-                else:
-                    pending = self.waiting(thread)
-                looked, value, cached_state = (
-                    self._look_sync(thread, pending, call_payload)
-                    if call_kind == "notify"
-                    else (False, None, None)
-                )
-                if (
-                    looked and value is None and cached_state is not None
-                ):  # nothing changed: the thread stays as it is
-                    state = cached_state
-                else:
-                    graph_input = (
-                        value
-                        if looked
-                        else self._input_for(call_kind, call_payload, pending)
-                    )
-                    if graph_input is None:
-                        continue
-                    with pinning_goals(self._thread_pins(thread)):
-                        state = self.rehydrate(
-                            self.compiled.invoke(
-                                graph_input, self._thread_config(thread)
-                            )
-                        )
-                    self._after_thread_run(thread, state)
-                    cp_id = (
-                        self._checkpoint_id_sync(thread)
-                        if state.interrupt is not None
-                        else None
-                    )
-                    self._remember(thread, state, cp_id)
-                result[0] = state
-                if self._on_stop is not None:
-                    self._on_stop(thread, state)
-        except BaseException:
-            with self._lock:
-                self._running = False
-            raise
-        return slot[0]
-
     async def astart(
         self,
         world_state: dict[str, Any] | None = None,
@@ -1054,8 +1293,13 @@ class GoapGraph:
         thread_id: str,
         goal: GoalSpec | MultiGoal | Mapping[str, Any] | None = None,
         fresh: bool = False,
+        timeout: float | None = None,
     ) -> GoapResult | None:
-        """Async :meth:`start`."""
+        """Async :meth:`start`.
+
+        ``timeout`` covers the wait for the thread's turn and the run; when it
+        expires the run is cancelled and :class:`TimeoutError` raised.
+        """
         resolved_goal = self._resolve_goal(goal)
         if not fresh and (await self._checkpoint_id_async(thread_id)) is not None:
             raise ValueError(
@@ -1069,11 +1313,15 @@ class GoapGraph:
                 if fresh
                 else self.initial_state(resolved_goal, world_state)
             )
-        return await self._apost(thread_id, "start", (graph_input, fresh, tokens))
+        return await self._apost(
+            thread_id, "start", (graph_input, fresh, tokens), timeout
+        )
 
-    async def anotify(self, thread_id: str, event: Any = None) -> GoapResult | None:
-        """Async :meth:`notify`."""
-        return await self._apost(thread_id, "notify", event)
+    async def anotify(
+        self, thread_id: str, event: Any = None, *, timeout: float | None = None
+    ) -> GoapResult | None:
+        """Async :meth:`notify`; ``timeout`` is as for :meth:`astart`."""
+        return await self._apost(thread_id, "notify", event, timeout)
 
     async def anotify_all(
         self, event: Any = None, *, keys: Iterable[str] | None = None
@@ -1095,83 +1343,11 @@ class GoapGraph:
             seen.update(dict.fromkeys(self._known))
         return [t for t in seen if t is not None]
 
-    async def aresume(self, value: Any, *, thread_id: str) -> GoapResult | None:
-        """Async :meth:`resume`."""
-        return await self._apost(thread_id, "resume", value)
-
-    async def _apost(
-        self, thread_id: str, kind: str, payload: Any
+    async def aresume(
+        self, value: Any, *, thread_id: str, timeout: float | None = None
     ) -> GoapResult | None:
-        """Async :meth:`_post`; the mailbox is shared with the sync path."""
-        slot = self._enqueue(thread_id, kind, payload)
-        if slot is None:
-            return None
-        try:
-            while (call := self._next_call()) is not None:
-                thread, call_kind, call_payload, result = call
-                if call_kind == "start":
-                    start_input, fresh, tokens = call_payload
-                    if (
-                        not fresh
-                        and (await self._checkpoint_id_async(thread)) is not None
-                    ):
-                        msg = (
-                            f"Thread {thread!r} already exists; use aresume() or "
-                            f"anotify() to continue it, or pass fresh=True to start "
-                            f"a clean run."
-                        )
-                        release_goal_tokens(tokens)
-                        if result is slot:
-                            raise ValueError(msg)
-                        logger.warning("Skipping queued astart(): %s", msg)
-                        continue
-                    if fresh:
-                        self._forget(thread)
-                    self._adopt_start_pins(thread, fresh, tokens)
-                    pending = None
-                    call_payload = start_input
-                else:
-                    pending = await self.awaiting(thread)
-                looked, value, cached_state = (
-                    await self._look_async(thread, pending, call_payload)
-                    if call_kind == "notify"
-                    else (False, None, None)
-                )
-                if (
-                    looked and value is None and cached_state is not None
-                ):  # nothing changed: the thread stays as it is
-                    state = cached_state
-                else:
-                    graph_input = (
-                        value
-                        if looked
-                        else self._input_for(call_kind, call_payload, pending)
-                    )
-                    if graph_input is None:
-                        continue
-                    with pinning_goals(self._thread_pins(thread)):
-                        state = self.rehydrate(
-                            await self.compiled.ainvoke(
-                                graph_input, self._thread_config(thread)
-                            )
-                        )
-                    self._after_thread_run(thread, state)
-                    cp_id = (
-                        await self._checkpoint_id_async(thread)
-                        if state.interrupt is not None
-                        else None
-                    )
-                    self._remember(thread, state, cp_id)
-                result[0] = state
-                if self._on_stop is not None:
-                    stopped = self._on_stop(thread, state)
-                    if inspect.isawaitable(stopped):
-                        await stopped
-        except BaseException:
-            with self._lock:
-                self._running = False
-            raise
-        return slot[0]
+        """Async :meth:`resume`; ``timeout`` is as for :meth:`astart`."""
+        return await self._apost(thread_id, "resume", value, timeout)
 
     def invoke(
         self,
