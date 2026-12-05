@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   3.2 ms (`count`) vs 22 ms (`lmcut`, 2.5x fewer expansions) vs 3.0 ms
   (`ff`); 4-block reversal 0.21 / 1.5 / 0.37 ms. The default path is
   within benchmark noise of 0.4.0 (`test_astar_bench.py`, ±7%).
+- Domain heuristics (#164): `heuristic=` also takes a callable
+  `(world_state, goal_conditions) -> float` or a `DomainHeuristic(fn,
+  admissible=..., name=...)`, for a heuristic written for one catalog (by
+  hand or drafted by an LLM). `evaluate_heuristic(h, actions, tasks)`
+  returns a `HeuristicReport`: overestimates against optimal remaining
+  cost on every state of each optimal plan, time per call, nodes and plan
+  cost against a baseline. `inf` prunes a state; `nan` or a negative
+  estimate raises.
 
 ### Fixed
 

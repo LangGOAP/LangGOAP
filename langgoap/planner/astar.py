@@ -28,8 +28,9 @@ from langgoap.goals import GoalSpec
 from langgoap.planner.costs import CostMemo
 from langgoap.planner.heuristics import (
     ADMISSIBLE,
-    HeuristicName,
+    HeuristicSpec,
     RelaxedTask,
+    as_domain_heuristic,
     validate_heuristic,
 )
 from langgoap.planner.types import Plan, PlanMetadata
@@ -393,8 +394,32 @@ def _cost_floors(
 Estimate = Callable[[PlanningState], float]
 
 
+def _domain_estimate(
+    domain: Any, goal_conditions: Mapping[str, Any], count: Estimate
+) -> Estimate:
+    """Wrap a :class:`DomainHeuristic`: check its value, combine if admissible."""
+
+    def estimate(state: PlanningState) -> float:
+        value = float(domain.fn(state.as_context(), goal_conditions))
+        if math.isnan(value):
+            raise ValueError(f"heuristic {domain.name!r} returned nan")
+        if value < 0.0:
+            raise ValueError(
+                f"heuristic {domain.name!r} returned a negative estimate ({value})"
+            )
+        return value
+
+    if not domain.admissible:
+        return estimate
+
+    def admissible(state: PlanningState) -> float:
+        return max(count(state), estimate(state))
+
+    return admissible
+
+
 def _make_estimate(
-    heuristic: str,
+    heuristic: HeuristicSpec,
     goal_conditions: Mapping[str, Any],
     actions: list[ActionSpec],
     start: PlanningState,
@@ -415,10 +440,15 @@ def _make_estimate(
             state, goal_conditions, per_action=per_action, min_cost=min_cost
         )
 
+    domain = as_domain_heuristic(heuristic)
+    if domain is not None:
+        return _domain_estimate(domain, goal_conditions, count), True
     if heuristic == "count" or any(a.has_dynamic_effects for a in actions):
         return count, False
     task = RelaxedTask(goal_conditions, actions, _cost_floors(actions, start, memo))
-    relaxed = {"hmax": task.hmax, "lmcut": task.lmcut, "ff": task.ff}[heuristic]
+    relaxed = {"hmax": task.hmax, "lmcut": task.lmcut, "ff": task.ff}[
+        cast(str, heuristic)
+    ]
     if heuristic not in ADMISSIBLE:
         return relaxed, True
 
@@ -440,7 +470,7 @@ def _search(
     attempt: int = 1,
     weight: float = 1.0,
     memo: CostMemo | None = None,
-    heuristic: str = "count",
+    heuristic: HeuristicSpec = "count",
 ) -> tuple[Plan | None, int]:
     """Core A* search loop.
 
@@ -753,7 +783,7 @@ def _run_search(
     record_expansions: bool,
     attempt: int,
     memo: CostMemo | None = None,
-    heuristic: str = "count",
+    heuristic: HeuristicSpec = "count",
 ) -> tuple[Plan | None, int]:
     """One logical search: plain A* without a deadline, anytime A* with one.
 
@@ -816,7 +846,7 @@ def plan(
     tracer: Any = None,
     record_expansions: bool = False,
     blacklist_fallback: bool | None = None,
-    heuristic: HeuristicName = "count",
+    heuristic: HeuristicSpec = "count",
 ) -> Plan | None:
     """Find an optimal action sequence from start to goal using A*.
 
@@ -856,7 +886,10 @@ def plan(
             admissible, so the plan may cost more than optimal, but it
             expands the fewest nodes.  The relaxed heuristics fall back
             to ``"count"`` when a relevant action has dynamic effects.
-            See :mod:`langgoap.planner.heuristics`.
+            A callable ``(world_state, goal_conditions) -> float`` or a
+            :class:`~langgoap.planner.heuristics.DomainHeuristic` plugs in a
+            heuristic written for the domain (#164); a bare callable makes
+            no admissibility claim.  See :mod:`langgoap.planner.heuristics`.
 
     Returns:
         A Plan if a path exists, None if the goal is unreachable.

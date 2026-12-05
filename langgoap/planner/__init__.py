@@ -7,6 +7,8 @@ conformance), so they can be imported from one place (#65).
 """
 
 from langgoap.planner.agents import AgentModel, UniformRandomAgentModel
+from langgoap.planner.heuristic_eval import HeuristicReport, evaluate_heuristic
+from langgoap.planner.heuristics import DomainHeuristic
 from langgoap.planner.mcts import (
     HeuristicRollout,
     RandomRollout,
@@ -25,6 +27,9 @@ from langgoap.planner.transitions import assert_expected_matches_declared
 
 __all__ = [
     "AgentModel",
+    "DomainHeuristic",
+    "HeuristicReport",
+    "evaluate_heuristic",
     "HeuristicRollout",
     "MinimizeFinalStateExpression",
     "MinimizeTrajectoryMax",
