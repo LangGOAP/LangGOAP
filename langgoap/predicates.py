@@ -65,6 +65,8 @@ __all__ = [
     "Not",
     "Predicate",
     "canonical_condition",
+    "closed_world_condition",
+    "closed_world_conditions",
     "condition_met",
     "decode_condition",
     "decode_conditions",
@@ -375,6 +377,53 @@ class AnyOf(Predicate):
 
     def _args(self) -> list[typing.Any]:
         return list(self.options)
+
+
+def closed_world_condition(condition: typing.Any) -> typing.Any:
+    """``condition`` rewritten so a missing key reads as ``None`` (#157).
+
+    The result is an ordinary open-world condition, so every reader of
+    conditions handles it unchanged:
+
+    * ``None``, ``Eq(None)`` and an ``In`` that lists ``None`` also hold
+      when the key is missing;
+    * ``Absent()`` also holds when the key is set to ``None``;
+    * comparisons are unchanged (``None`` is not a number);
+    * ``Not`` and ``AnyOf`` rewrite their parts.
+
+    Other plain values are returned as they are.  The rewrite is
+    idempotent, so a goal or action rebuilt from its dict is unchanged.
+    """
+    if not isinstance(condition, Predicate):
+        return AnyOf(Eq(None), Absent()) if condition is None else condition
+    if isinstance(condition, Absent):
+        return AnyOf(Absent(), Eq(None))
+    if isinstance(condition, Eq):
+        return AnyOf(condition, Absent()) if condition.value is None else condition
+    if isinstance(condition, In):
+        if any(v is None for v in condition.values):
+            return AnyOf(condition, Absent())
+        return condition
+    if isinstance(condition, Not):
+        return Not(closed_world_condition(condition.inner))
+    if isinstance(condition, AnyOf):
+        options = AnyOf(*(closed_world_condition(p) for p in condition.options))
+        # Eq(None) added for an Absent() is redundant next to an option that
+        # already holds for None; dropping it keeps the rewrite idempotent.
+        none = Eq(None)
+        if none in options.options and any(
+            p != none and p.holds(True, None) for p in options.options
+        ):
+            return AnyOf(*(p for p in options.options if p != none))
+        return options
+    return condition
+
+
+def closed_world_conditions(
+    conditions: Mapping[str, typing.Any],
+) -> dict[str, typing.Any]:
+    """:func:`closed_world_condition` applied to every value."""
+    return {k: closed_world_condition(v) for k, v in conditions.items()}
 
 
 _CLASSES: dict[str, type[Predicate]] = {
