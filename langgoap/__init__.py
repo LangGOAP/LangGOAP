@@ -42,6 +42,7 @@ from langgoap.constraints import (
     ConstraintBuilder,
     ConstraintChain,
 )
+from langgoap.drift import DriftFinding, DriftReport, DriftTracer, detect_drift
 from langgoap.goals import (
     ConstraintSpec,
     Goal,
@@ -406,6 +407,11 @@ __all__ = [
     "ExecutionRecord",
     "StoreExecutionHistory",
     "compute_goal_hash",
+    # Drift detection
+    "DriftFinding",
+    "DriftReport",
+    "DriftTracer",
+    "detect_drift",
     # Sensors
     "Sensor",
     "AsyncSensor",

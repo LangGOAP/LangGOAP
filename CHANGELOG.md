@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Drift detection (#163): `detect_drift(histories, actions, *, by=(),
+  min_samples=1, min_rate=0.0)` aggregates where successful executions left
+  a declared effect at another value, per action, key and context (the
+  `by` keys before the action ran); `DriftTracer` collects the same live
+  across runs and sees full snapshots under any `history_state`.
+  `DriftReport.to_markdown()` / `to_dict()` present the findings for review;
+  nothing is applied.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as

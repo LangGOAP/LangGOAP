@@ -399,6 +399,19 @@ Constants:
    langgoap.compute_goal_hash
 ```
 
+## Drift detection
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.DriftFinding
+   langgoap.DriftReport
+   langgoap.DriftTracer
+   langgoap.detect_drift
+```
+
 ## Sensors
 
 ```{eval-rst}
