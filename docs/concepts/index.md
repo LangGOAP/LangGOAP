@@ -777,6 +777,15 @@ values winning. The sub-graph runs inside the executor node, so its
 checkpoints nest under the parent's and an `interrupt()` inside it pauses
 the parent run until it is resumed. It is the inverse of `GoapSubgraph`.
 
+**Distilling a catalog from an existing graph.** `langgoap.distill`
+records runs of a compiled `StateGraph`, induces candidate actions
+(preconditions that held every time a node ran, effects it wrote, one
+action per observed outcome), checks them with `replay_fidelity` on
+held-out runs and renders them as code to review. The LLM calls stay in the
+nodes; only the orchestration is modeled. Equality conditions cannot express
+"after A *or* B", so review the preconditions of nodes reached by several
+paths.
+
 ## Deep Agents and tool interop
 
 LangGOAP graphs compose with the LangChain ecosystem in both directions.
