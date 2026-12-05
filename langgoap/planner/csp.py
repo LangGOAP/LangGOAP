@@ -297,9 +297,20 @@ def build_dependency_graph(
 ) -> dict[int, list[int]]:
     """Build a precedence DAG from precondition/effect chains.
 
-    Action j depends on action i (i < j) if j's preconditions include a
-    condition that is in i's effects and no closer producer exists between
-    them.
+    Action j depends on action i (i < j) when:
+
+    * **i produces a precondition of j**: j's precondition is in i's
+      effects and no closer producer exists between them;
+    * **j threatens i**: j writes a key i requires with a value that breaks
+      it, so j may not start before i ends (threat resolution, as in
+      partial-order planning);
+    * **both write one key**: the later writer decides the final value, so
+      writers of a key keep their plan order.
+
+    The last two follow the reads/writes rule unified-planning uses to turn a
+    sequential plan into a partial-order one
+    (``SequentialPlan._to_partial_order_plan``), keeping a write of the value
+    the reader needs unordered.
 
     Dynamic-effect actions are treated as potential producers whenever
     the precondition key appears in their declared ``effect_keys``.  The
@@ -314,10 +325,21 @@ def build_dependency_graph(
     """
     deps: dict[int, list[int]] = {i: [] for i in range(len(actions))}
 
+    def after(j: int, i: int) -> None:
+        if i not in deps[j]:
+            deps[j].append(i)
+
+    written = [_written_keys(a) for a in actions]
     for j in range(len(actions)):
-        if not actions[j].preconditions:
+        current = actions[j]
+        for i in range(j):
+            if written[j] & written[i] or _writes_breaking(
+                current, actions[i].preconditions
+            ):
+                after(j, i)
+        if not current.preconditions:
             continue
-        for key, value in actions[j].preconditions.items():
+        for key, value in current.preconditions.items():
             for i in range(j - 1, -1, -1):
                 prev = actions[i]
                 produces = (
@@ -327,10 +349,32 @@ def build_dependency_graph(
                     and satisfied_by(value, prev.effects[key])  # type: ignore[index]
                 )
                 if produces:
-                    if i not in deps[j]:
-                        deps[j].append(i)
+                    after(j, i)
                     break  # closest producer found
+    for j in deps:
+        deps[j].sort()
     return deps
+
+
+def _written_keys(action: ActionSpec) -> frozenset[str]:
+    if action.has_dynamic_effects:
+        return frozenset(action.effect_keys or ())
+    return frozenset(action.effects)  # type: ignore[arg-type]
+
+
+def _writes_breaking(action: ActionSpec, required: Mapping[str, Any]) -> bool:
+    """Whether ``action`` may write a key in ``required`` with a value it rejects.
+
+    A dynamic effect's value is unknown, so writing the key at all counts.  A
+    predicate precondition (#157) is broken only by a value it does not hold
+    for.
+    """
+    if action.has_dynamic_effects:
+        return any(k in required for k in action.effect_keys or ())
+    return any(
+        k in required and not satisfied_by(required[k], v)
+        for k, v in action.effects.items()  # type: ignore[union-attr]
+    )
 
 
 # Back-compat aliases; prefer the public names in new code.
