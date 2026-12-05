@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Agent Skills (#149): `skills/langgoap-authoring/SKILL.md` (actions,
+  equality-only conditions and sensors for thresholds, `cost_keys`,
+  waits and approvals, reading `no_plan_explanation`) and
+  `skills/stategraph-to-langgoap/SKILL.md` (conditional edges and
+  fallbacks to preconditions, effects and costs, keeping the LLM calls in
+  the actions), in the open Agent Skills format coding assistants load. A
+  test checks their front matter and size and runs every code block.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
