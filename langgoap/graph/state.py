@@ -35,12 +35,22 @@ or ``goal.to_dict()`` in that case.
 Callables cannot be serialised.  Actions are rebound by name from the
 compile-time action list, so their callables are never read from a
 checkpoint.  A goal's callable ``value`` and its ``metrics`` expressions
-have no such registry; :func:`goal_to_state` therefore keeps the original
-goal object reachable for the lifetime of the process (bounded cache) and
-:func:`goal_from_state` hands it back when the same process rehydrates the
-state.  A checkpoint restored in *another* process gets the declarative
-goal only: ``value`` falls back to ``1.0`` and metrics are dropped, with a
-warning.
+are found this way instead (#131):
+
+* :func:`goal_to_state` keeps the goal object in a process-local cache and
+  tags the JSON with a token.  A goal a ``GoapGraph`` run uses is *pinned*
+  for as long as the run needs it (an ``invoke`` call, a thread until it
+  stops) and is never evicted; other entries are evicted least recently
+  read first, past a bound, so a run that is still reading its goal keeps
+  it.
+* On a miss, the graph's own ``goal=`` is rebound when its declarative
+  form matches, as actions are rebound by name.  This is what a run
+  resumed in another process gets.
+* A node that still cannot find the goal raises
+  :class:`GoalUnavailableError`: planning on with ``value=1.0`` and no
+  metrics would silently change the run.  Readers outside the graph
+  (``GoapResult``, :func:`rehydrate_state`) get the declarative goal with
+  a warning.
 """
 
 from __future__ import annotations
@@ -49,8 +59,10 @@ import copy
 import logging
 import threading
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict, deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Annotated, Any, cast
 
@@ -180,9 +192,102 @@ def successful_action_names(result: Mapping[str, Any]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 _LIVE_KEY = "_live"
+#: Unpinned goals kept past this many are evicted, least recently read first.
 _LIVE_GOALS_MAX = 1024
 _LIVE_GOALS: OrderedDict[str, GoalSpec | MultiGoal] = OrderedDict()
+#: How many open pins hold each token; a pinned goal is never evicted.
+_PINNED: Counter[str] = Counter()
 _LIVE_LOCK = threading.Lock()
+#: Releases queued without the lock by :func:`defer_release_goal_tokens`.  A
+#: garbage-collection finalizer can run at any allocation, including inside a
+#: ``with _LIVE_LOCK`` block on the same thread, so it must never take the
+#: (non-reentrant) lock; whoever holds the lock next applies the queue.
+_DEFERRED_RELEASES: deque[str] = deque()
+#: Where :func:`goal_to_state` records the tokens it issues while a run's
+#: pin scope is open (see :func:`pinning_goals`).  Nodes run in a copy of
+#: the caller's context, so a goal a node writes mid-run is pinned too.
+_PIN_SCOPE: ContextVar[list[str] | None] = ContextVar(
+    "langgoap_goal_pin_scope", default=None
+)
+
+
+class GoalUnavailableError(RuntimeError):
+    """A run's goal has a callable ``value`` or ``metrics`` that cannot be found.
+
+    Raised by a graph node when the goal in the state carries a token for a
+    goal object this process no longer holds and the graph has no ``goal=``
+    with the same declarative form to rebind (#131).  Continuing with
+    ``value=1.0`` and no metrics would silently change the run.
+    """
+
+
+def _evict_unpinned() -> None:
+    """Drop the least recently read unpinned goals past the bound.  Hold the lock."""
+    excess = len(_LIVE_GOALS) - len(_PINNED) - _LIVE_GOALS_MAX
+    if excess <= 0:
+        return
+    victims: list[str] = []
+    for token in _LIVE_GOALS:  # oldest read first
+        if token not in _PINNED:
+            victims.append(token)
+            if len(victims) == excess:
+                break
+    for token in victims:
+        del _LIVE_GOALS[token]
+
+
+def _unpin(token: str) -> None:
+    """Drop one pin of *token*.  Hold the lock."""
+    if _PINNED[token] <= 1:
+        _PINNED.pop(token, None)
+    else:
+        _PINNED[token] -= 1
+
+
+def _apply_deferred_releases() -> None:
+    """Apply the releases finalizers queued, then evict.  Hold the lock."""
+    released = False
+    while _DEFERRED_RELEASES:
+        try:
+            token = _DEFERRED_RELEASES.popleft()
+        except IndexError:  # drained concurrently
+            break
+        _unpin(token)
+        released = True
+    if released:
+        _evict_unpinned()
+
+
+def release_goal_tokens(tokens: Iterable[str]) -> None:
+    """Undo the pins :func:`pinning_goals` took for *tokens*."""
+    with _LIVE_LOCK:
+        _apply_deferred_releases()
+        for token in tokens:
+            _unpin(token)
+        _evict_unpinned()
+
+
+def defer_release_goal_tokens(tokens: Iterable[str]) -> None:
+    """Queue :func:`release_goal_tokens` without taking the lock.
+
+    For finalizers: they run wherever collection happens, possibly while this
+    thread already holds the lock.  The next holder of the lock applies them.
+    """
+    _DEFERRED_RELEASES.extend(tokens)
+
+
+@contextmanager
+def pinning_goals(tokens: list[str]) -> Iterator[list[str]]:
+    """Pin every goal :func:`goal_to_state` registers in this context into *tokens*.
+
+    The pins outlive the block: the caller releases them with
+    :func:`release_goal_tokens` when the run no longer needs its goal.
+    """
+    reset = _PIN_SCOPE.set(tokens)
+    try:
+        yield tokens
+    finally:
+        _PIN_SCOPE.reset(reset)
 
 
 def _goal_has_callables(goal: GoalSpec | MultiGoal) -> bool:
@@ -197,9 +302,10 @@ def goal_to_state(
     """Return the JSON-native form of *goal* for the ``goal`` channel.
 
     A goal that carries callables (a callable ``value`` or any ``metrics``)
-    is additionally kept in a bounded process-local registry and tagged
-    with a token so :func:`goal_from_state` can hand the original object
-    back within this process.  Dicts pass through unchanged.
+    is additionally kept in a process-local registry and tagged with a
+    token so :func:`goal_from_state` can hand the original object back
+    within this process.  Inside :func:`pinning_goals` the token is pinned.
+    Dicts pass through unchanged.
     """
     if goal is None:
         return None
@@ -207,10 +313,14 @@ def goal_to_state(
         data = goal.to_dict()
         if _goal_has_callables(goal):
             token = uuid.uuid4().hex
+            scope = _PIN_SCOPE.get()
             with _LIVE_LOCK:
+                _apply_deferred_releases()
                 _LIVE_GOALS[token] = goal
-                while len(_LIVE_GOALS) > _LIVE_GOALS_MAX:
-                    _LIVE_GOALS.popitem(last=False)
+                if scope is not None:
+                    _PINNED[token] += 1
+                    scope.append(token)
+                _evict_unpinned()
             data[_LIVE_KEY] = token
         return data
     if isinstance(goal, Mapping):
@@ -220,32 +330,56 @@ def goal_to_state(
     )
 
 
-def goal_from_state(data: Any) -> GoalSpec | MultiGoal | None:
+def goal_from_state(
+    data: Any,
+    *,
+    goals: Iterable[GoalSpec | MultiGoal] = (),
+    strict: bool = False,
+) -> GoalSpec | MultiGoal | None:
     """Rebuild the typed goal from the ``goal`` channel value.
 
     Returns ``None`` for ``None`` and for the empty dict LangGraph uses as
     the channel's initial value.  Typed objects pass through.  When the
-    dict carries a registry token (see :func:`goal_to_state`) and the
-    original object is still reachable in this process, that object is
-    returned so callable ``value`` / ``metrics`` are intact; otherwise the
-    declarative goal is rebuilt and a warning is logged.
+    dict carries a registry token (see :func:`goal_to_state`), the
+    original object is returned so callable ``value`` / ``metrics`` are
+    intact.  On a miss, the first of *goals* (a graph's own goals) with the
+    same declarative form is returned.  Failing that, *strict* raises
+    :class:`GoalUnavailableError`; otherwise the declarative goal is
+    rebuilt (``value=1.0``, no metrics) and a warning is logged.
     """
     if data is None or isinstance(data, (GoalSpec, MultiGoal)):
         return data
     if not data:
         return None
     token = data.get(_LIVE_KEY)
-    if token is not None:
-        with _LIVE_LOCK:
-            live = _LIVE_GOALS.get(token)
+    if token is None:
+        return goal_from_dict(data)
+    with _LIVE_LOCK:
+        _apply_deferred_releases()
+        live = _LIVE_GOALS.get(token)
         if live is not None:
-            return live
-        logger.warning(
-            "Goal callables could not be restored from the checkpoint: metric "
-            "expressions and a callable `value` are Python objects and are not "
-            "persisted. Continuing with the declarative goal only (metrics "
-            "ignored, value=1.0)."
+            _LIVE_GOALS.move_to_end(token)  # read: a run in flight keeps it
+    if live is not None:
+        return live
+    declared = {k: v for k, v in data.items() if k != _LIVE_KEY}
+    for goal in goals:
+        if goal.to_dict() == declared:
+            return goal
+    if strict:
+        raise GoalUnavailableError(
+            "The run's goal has a callable `value` or `metrics`, and this "
+            "process no longer holds the goal object: they are Python objects "
+            "and are not checkpointed. Run the goal through a GoapGraph "
+            "(invoke, or the thread API, which keep it until the run ends), or "
+            "give the graph the same goal as GoapGraph(goal=...) so it can be "
+            "rebound."
         )
+    logger.warning(
+        "Goal callables could not be restored from the checkpoint: metric "
+        "expressions and a callable `value` are Python objects and are not "
+        "persisted. Continuing with the declarative goal only (metrics "
+        "ignored, value=1.0)."
+    )
     return goal_from_dict(data)
 
 
@@ -377,18 +511,25 @@ def state_defaults() -> dict[str, Any]:
     return {key: copy.deepcopy(value) for key, value in STATE_DEFAULTS.items()}
 
 
-def rehydrate_state(state: Mapping[str, Any], actions: ActionsLike = None) -> GoapState:
+def rehydrate_state(
+    state: Mapping[str, Any],
+    actions: ActionsLike = None,
+    *,
+    goals: Iterable[GoalSpec | MultiGoal] = (),
+    strict: bool = False,
+) -> GoapState:
     """Return a copy of *state* with typed ``goal``, ``plan`` and history.
 
     Bookkeeping keys that are absent are filled from
     :data:`STATE_DEFAULTS`; ``goal``, ``world_state``, ``plan`` and
     ``status`` stay absent when absent.  Keys already holding typed objects
     pass through.  *actions* is the live action list (or ``name -> spec``
-    mapping) used to rebind plan actions.
+    mapping) used to rebind plan actions; *goals* and *strict* are passed
+    to :func:`goal_from_state`.
     """
     out: dict[str, Any] = dict(state)
     if "goal" in out:
-        out["goal"] = goal_from_state(out["goal"])
+        out["goal"] = goal_from_state(out["goal"], goals=goals, strict=strict)
     if "plan" in out:
         out["plan"] = plan_from_state(out["plan"], actions)
     if "execution_history" in out:
@@ -713,6 +854,7 @@ __all__ = [
     "GoapResult",
     "GoapState",
     "GoapStateChannels",
+    "GoalUnavailableError",
     "goal_from_state",
     "goal_to_state",
     "history_from_state",

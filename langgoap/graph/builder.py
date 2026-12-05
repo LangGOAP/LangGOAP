@@ -10,6 +10,7 @@ import inspect
 import logging
 import random
 import threading
+import weakref
 from collections import OrderedDict, deque
 from typing import (
     TYPE_CHECKING,
@@ -48,9 +49,12 @@ from langgoap.graph.state import (
     _HISTORY_RESET_SENTINEL,
     GoapResult,
     GoapStateChannels,
+    defer_release_goal_tokens,
     goal_to_state,
     interrupt_payload,
+    pinning_goals,
     rehydrate_state,
+    release_goal_tokens,
     state_defaults,
 )
 from langgoap.guards import ActionGuard, AsyncActionGuard
@@ -70,6 +74,16 @@ logger = logging.getLogger(__name__)
 # Evicted threads remain paused in the checkpointer and are still served
 # transparently by ``waiting()`` / ``notify()`` / ``resume()``.
 _DEFAULT_MAX_KNOWN_THREADS = 1024
+
+
+def _release_all_pins(pinned_by_thread: dict[str, list[str]]) -> None:
+    """Release every goal pin a collected :class:`GoapGraph`'s threads held."""
+    # A finalizer may run inside the goal codec's lock on this very thread
+    # (collection happens at any allocation), so queue instead of taking it.
+    defer_release_goal_tokens(
+        [t for tokens in list(pinned_by_thread.values()) for t in tokens]
+    )
+    pinned_by_thread.clear()
 
 
 class GoapGraph:
@@ -258,6 +272,9 @@ class GoapGraph:
                 MaxActionsPolicy(max_actions),
             ]
         self._goal = goal
+        self._pinned_by_thread: dict[str, list[str]] = {}
+        # A graph that goes away takes its threads' pins with it.
+        weakref.finalize(self, _release_all_pins, self._pinned_by_thread)
         self._checkpointer = checkpointer
         self._on_stop = on_stop
         self._compiled: CompiledStateGraph | None = None
@@ -351,6 +368,7 @@ class GoapGraph:
             record_expansions=self._record_expansions,
             stuck_handlers=self._stuck_handlers,
             max_stuck_iterations=self._max_stuck_iterations,
+            goals=self._own_goals(),
         )
         executor_cls = (
             ParallelGoapExecutor if self._executor_kind == "parallel" else GoapExecutor
@@ -366,12 +384,14 @@ class GoapGraph:
             effects=self._effects,
             always_observe=self._always_observe,
             strict_contracts=self._strict_contracts,
+            goals=self._own_goals(),
         )
         observer = GoapObserver(
             self.actions,
             tracer=self._tracer,
             history=self._history,
             termination_policies=self._termination_policies,
+            goals=self._own_goals(),
         )
         builder.add_node(
             "planner",
@@ -443,7 +463,35 @@ class GoapGraph:
         their callables are restored.  Accepts the dict returned by
         ``compiled.invoke`` or ``compiled.get_state(config).values``.
         """
-        return GoapResult(rehydrate_state(state, self.actions))
+        return GoapResult(rehydrate_state(state, self.actions, goals=self._own_goals()))
+
+    def _own_goals(self) -> tuple[GoalSpec | MultiGoal, ...]:
+        """The goals this graph can rebind by declarative form (#131)."""
+        if isinstance(self._goal, (GoalSpec, MultiGoal)):
+            return (self._goal,)
+        return ()
+
+    # A goal with callables is cached by token and must not be evicted while
+    # a thread still needs it: these pin it from start() until the thread
+    # stops without an interrupt or is restarted fresh (#131).
+
+    def _thread_pins(self, thread_id: str) -> list[str]:
+        with self._lock:
+            return self._pinned_by_thread.setdefault(thread_id, [])
+
+    def _release_thread_pins(self, thread_id: str) -> None:
+        with self._lock:
+            tokens = self._pinned_by_thread.pop(thread_id, [])
+        release_goal_tokens(tokens)
+
+    def _adopt_start_pins(self, thread_id: str, fresh: bool, tokens: list[str]) -> None:
+        if fresh:
+            self._release_thread_pins(thread_id)
+        self._thread_pins(thread_id).extend(tokens)
+
+    def _after_thread_run(self, thread_id: str, state: GoapResult) -> None:
+        if state.interrupt is None:  # stopped, not paused: its goal is done
+            self._release_thread_pins(thread_id)
 
     # ------------------------------------------------------------------
     # Threads: start, wake and answer a run by thread id (issue #96)
@@ -650,12 +698,14 @@ class GoapGraph:
                 f"Thread {thread_id!r} already exists; use resume() or notify() "
                 f"to continue it, or pass fresh=True to start a clean run."
             )
-        graph_input = (
-            self._fresh_initial_state(resolved_goal, world_state)
-            if fresh
-            else self.initial_state(resolved_goal, world_state)
-        )
-        return self._post(thread_id, "start", (graph_input, fresh))
+        tokens: list[str] = []
+        with pinning_goals(tokens):
+            graph_input = (
+                self._fresh_initial_state(resolved_goal, world_state)
+                if fresh
+                else self.initial_state(resolved_goal, world_state)
+            )
+        return self._post(thread_id, "start", (graph_input, fresh, tokens))
 
     def notify(self, thread_id: str, event: Any = None) -> GoapResult | None:
         """Something happened: a thread paused in a wait looks again.
@@ -794,19 +844,21 @@ class GoapGraph:
             while (call := self._next_call()) is not None:
                 thread, call_kind, call_payload, result = call
                 if call_kind == "start":
-                    start_input, fresh = call_payload
+                    start_input, fresh, tokens = call_payload
                     if not fresh and self._checkpoint_id_sync(thread) is not None:
                         msg = (
                             f"Thread {thread!r} already exists; use resume() or "
                             f"notify() to continue it, or pass fresh=True to start "
                             f"a clean run."
                         )
+                        release_goal_tokens(tokens)
                         if result is slot:
                             raise ValueError(msg)
                         logger.warning("Skipping queued start(): %s", msg)
                         continue
                     if fresh:
                         self._forget(thread)
+                    self._adopt_start_pins(thread, fresh, tokens)
                     pending = None
                     call_payload = start_input
                 else:
@@ -828,9 +880,13 @@ class GoapGraph:
                     )
                     if graph_input is None:
                         continue
-                    state = self.rehydrate(
-                        self.compiled.invoke(graph_input, self._thread_config(thread))
-                    )
+                    with pinning_goals(self._thread_pins(thread)):
+                        state = self.rehydrate(
+                            self.compiled.invoke(
+                                graph_input, self._thread_config(thread)
+                            )
+                        )
+                    self._after_thread_run(thread, state)
                     cp_id = (
                         self._checkpoint_id_sync(thread)
                         if state.interrupt is not None
@@ -861,12 +917,14 @@ class GoapGraph:
                 f"Thread {thread_id!r} already exists; use aresume() or anotify() "
                 f"to continue it, or pass fresh=True to start a clean run."
             )
-        graph_input = (
-            self._fresh_initial_state(resolved_goal, world_state)
-            if fresh
-            else self.initial_state(resolved_goal, world_state)
-        )
-        return await self._apost(thread_id, "start", (graph_input, fresh))
+        tokens: list[str] = []
+        with pinning_goals(tokens):
+            graph_input = (
+                self._fresh_initial_state(resolved_goal, world_state)
+                if fresh
+                else self.initial_state(resolved_goal, world_state)
+            )
+        return await self._apost(thread_id, "start", (graph_input, fresh, tokens))
 
     async def anotify(self, thread_id: str, event: Any = None) -> GoapResult | None:
         """Async :meth:`notify`."""
@@ -887,7 +945,7 @@ class GoapGraph:
             while (call := self._next_call()) is not None:
                 thread, call_kind, call_payload, result = call
                 if call_kind == "start":
-                    start_input, fresh = call_payload
+                    start_input, fresh, tokens = call_payload
                     if (
                         not fresh
                         and (await self._checkpoint_id_async(thread)) is not None
@@ -897,12 +955,14 @@ class GoapGraph:
                             f"anotify() to continue it, or pass fresh=True to start "
                             f"a clean run."
                         )
+                        release_goal_tokens(tokens)
                         if result is slot:
                             raise ValueError(msg)
                         logger.warning("Skipping queued astart(): %s", msg)
                         continue
                     if fresh:
                         self._forget(thread)
+                    self._adopt_start_pins(thread, fresh, tokens)
                     pending = None
                     call_payload = start_input
                 else:
@@ -924,11 +984,13 @@ class GoapGraph:
                     )
                     if graph_input is None:
                         continue
-                    state = self.rehydrate(
-                        await self.compiled.ainvoke(
-                            graph_input, self._thread_config(thread)
+                    with pinning_goals(self._thread_pins(thread)):
+                        state = self.rehydrate(
+                            await self.compiled.ainvoke(
+                                graph_input, self._thread_config(thread)
+                            )
                         )
-                    )
+                    self._after_thread_run(thread, state)
                     cp_id = (
                         await self._checkpoint_id_async(thread)
                         if state.interrupt is not None
@@ -975,10 +1037,16 @@ class GoapGraph:
             with ``succeeded``, ``actions`` and ``summary()``.
         """
         compiled = self.compile()
-        result = compiled.invoke(
-            self.initial_state(self._resolve_goal(goal), world_state), config=config
-        )
-        return self.rehydrate(result)
+        tokens: list[str] = []  # the run's goals stay cached until it returns
+        try:
+            with pinning_goals(tokens):
+                result = compiled.invoke(
+                    self.initial_state(self._resolve_goal(goal), world_state),
+                    config=config,
+                )
+                return self.rehydrate(result)
+        finally:
+            release_goal_tokens(tokens)
 
     async def ainvoke(
         self,
@@ -1007,10 +1075,16 @@ class GoapGraph:
             with ``succeeded``, ``actions`` and ``summary()``.
         """
         compiled = self.compile()
-        result = await compiled.ainvoke(
-            self.initial_state(self._resolve_goal(goal), world_state), config=config
-        )
-        return self.rehydrate(result)
+        tokens: list[str] = []  # the run's goals stay cached until it returns
+        try:
+            with pinning_goals(tokens):
+                result = await compiled.ainvoke(
+                    self.initial_state(self._resolve_goal(goal), world_state),
+                    config=config,
+                )
+                return self.rehydrate(result)
+        finally:
+            release_goal_tokens(tokens)
 
     def invoke_nl(
         self,

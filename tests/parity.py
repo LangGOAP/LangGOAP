@@ -47,6 +47,8 @@ class Start:
 
     world_state: dict[str, Any] | None = None
     thread_id: str = "t"
+    goal: Any = None
+    fresh: bool = False
 
 
 @dataclass(frozen=True)
@@ -143,7 +145,9 @@ class Driver:
         if isinstance(step, Invoke):
             result = graph.invoke(_goal(step), _world(step))
         elif isinstance(step, Start):
-            result = graph.start(_world(step), thread_id=step.thread_id)
+            result = graph.start(
+                _world(step), thread_id=step.thread_id, goal=step.goal, fresh=step.fresh
+            )
         elif isinstance(step, Notify):
             result = graph.notify(step.thread_id, step.event)
         elif isinstance(step, Resume):
@@ -162,7 +166,12 @@ class Driver:
             if isinstance(step, Invoke):
                 result = await graph.ainvoke(_goal(step), _world(step))
             elif isinstance(step, Start):
-                result = await graph.astart(_world(step), thread_id=step.thread_id)
+                result = await graph.astart(
+                    _world(step),
+                    thread_id=step.thread_id,
+                    goal=step.goal,
+                    fresh=step.fresh,
+                )
             elif isinstance(step, Notify):
                 result = await graph.anotify(step.thread_id, step.event)
             elif isinstance(step, Resume):

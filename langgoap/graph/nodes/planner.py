@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Sequence
 
 from langgoap.actions import ActionSpec, ensure_unique_action_names
 from langgoap.conditions import (
@@ -333,11 +333,15 @@ class GoapPlanner:
         record_expansions: bool = False,
         stuck_handlers: "list[StuckHandler] | None" = None,
         max_stuck_iterations: int = 3,
+        goals: Sequence[GoalSpec | MultiGoal] = (),
     ) -> None:
         from langgoap.stuck import MulticastStuckHandler
 
         ensure_unique_action_names(actions)
         self.actions = actions
+        # The graph's own goals, rebound by declarative form when a goal's
+        # callables are no longer cached (#131).
+        self._goals = tuple(goals)
 
         self._actions_by_name = {a.name: a for a in self.actions}
         # Resolvers answer questions the actions cannot: precondition keys
@@ -1086,7 +1090,9 @@ class GoapPlanner:
         # Channel values are JSON-native: work with typed objects inside
         # the node and serialise the update on the way out.
         raw_keys = set(state)
-        state = rehydrate_state(state, self._actions_by_name)
+        state = rehydrate_state(
+            state, self._actions_by_name, goals=self._goals, strict=True
+        )
         # Anchor the wall-clock budget on the first planner invocation
         # so MaxWallClockPolicy has a stable start time.  Epoch seconds, not
         # ``time.monotonic()``: the anchor is checkpointed and may be read
@@ -1148,7 +1154,9 @@ class GoapPlanner:
     async def acall(self, state: GoapState) -> dict[str, Any]:
         """Async entry point \u2014 fires async tracer hooks."""
         raw_keys = set(state)
-        state = rehydrate_state(state, self._actions_by_name)
+        state = rehydrate_state(
+            state, self._actions_by_name, goals=self._goals, strict=True
+        )
         new_wall_clock_anchor: float | None = None
         if state.get("wall_clock_started_at") is None:
             new_wall_clock_anchor = time.time()

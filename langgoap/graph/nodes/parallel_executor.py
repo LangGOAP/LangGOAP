@@ -35,6 +35,7 @@ from langgraph.errors import (
 )
 
 from langgoap.actions import ActionContractError, ActionSpec, ensure_unique_action_names
+from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.graph.nodes._execution import (
     HistoryState,
     Observation,
@@ -305,9 +306,12 @@ class ParallelGoapExecutor:
         effects: str = "declared",
         always_observe: Iterable[str] = (),
         strict_contracts: bool = False,
+        goals: Sequence[GoalSpec | MultiGoal] = (),
     ) -> None:
         self._history_state = _validate_history_state(history_state)
         self._strict_contracts = strict_contracts
+        # The graph's own goals, rebound by declarative form (#131).
+        self._goals = tuple(goals)
         # See ``GoapExecutor.__init__`` for the SafeTracerProxy rationale.
         self._tracer: PlanningTracer = SafeTracerProxy(tracer or NullTracer())
         self._observation = Observation(
@@ -359,7 +363,9 @@ class ParallelGoapExecutor:
 
     def __call__(self, state: GoapState) -> dict[str, Any]:
         return serialize_updates(
-            self._call_typed(rehydrate_state(state, self._actions))
+            self._call_typed(
+                rehydrate_state(state, self._actions, goals=self._goals, strict=True)
+            )
         )
 
     def _compact(self, result: dict[str, Any], state: GoapState) -> dict[str, Any]:
@@ -539,7 +545,9 @@ class ParallelGoapExecutor:
 
     async def acall(self, state: GoapState) -> dict[str, Any]:
         return serialize_updates(
-            await self._acall_typed(rehydrate_state(state, self._actions))
+            await self._acall_typed(
+                rehydrate_state(state, self._actions, goals=self._goals, strict=True)
+            )
         )
 
     async def _acall_typed(self, state: GoapState) -> dict[str, Any]:

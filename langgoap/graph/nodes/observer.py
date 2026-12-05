@@ -217,8 +217,11 @@ class GoapObserver:
         tracer: PlanningTracer | None = None,
         history: StoreExecutionHistory | None = None,
         termination_policies: "list[TerminationPolicy] | None" = None,
+        goals: Sequence[GoalSpec | MultiGoal] = (),
     ) -> None:
         self._actions = actions or []
+        # The graph's own goals, rebound by declarative form (#131).
+        self._goals = tuple(goals)
         self._actions_by_name = {a.name: a for a in self._actions}
         # See ``GoapExecutor.__init__`` for the SafeTracerProxy rationale.
         self._tracer: PlanningTracer = SafeTracerProxy(tracer or NullTracer())
@@ -260,7 +263,7 @@ class GoapObserver:
         return None
 
     def __call__(self, state: GoapState) -> Command[str]:
-        state = rehydrate_state(state, self._actions)
+        state = rehydrate_state(state, self._actions, goals=self._goals, strict=True)
         cmd = self._route(state)
         self._fire_sync_tracer(state, cmd)
         self._maybe_record_sync(state, cmd)
@@ -268,7 +271,7 @@ class GoapObserver:
 
     async def acall(self, state: GoapState) -> Command[str]:
         """Async variant \u2014 mirrors :meth:`__call__` but fires async hooks."""
-        state = rehydrate_state(state, self._actions)
+        state = rehydrate_state(state, self._actions, goals=self._goals, strict=True)
         cmd = self._route(state)
         await self._fire_async_tracer(state, cmd)
         await self._maybe_record_async(state, cmd)

@@ -41,6 +41,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compiled graph still returns JSON-native state, so it embeds, streams and
   checkpoints as before. The basics quickstart notebook, which read the
   agent's history as typed objects, is fixed and now runs in the test suite.
+
+- A goal's callable `value` and `metrics` are no longer lost while a run
+  still needs them (#131). The process-wide cache that holds them evicted
+  the oldest goal after 1024 others, and a run in flight then planned on
+  silently with `value=1.0` and no metrics. Now a goal a `GoapGraph` run
+  uses is pinned until the run is done (an `invoke` call; a thread until it
+  stops without an interrupt or is restarted with `fresh=True`), other
+  entries are evicted least recently read first, and the graph rebinds its
+  own `goal=` by declarative form, as it rebinds actions by name, so a
+  thread resumed in another process gets the callables back. The
+  action-key cache (`_ACTION_KEYS`) now holds the list it describes, so a
+  new list at a reused `id()` cannot get stale keys.
+
+  **Behaviour change.** When a node cannot find a goal's callables (a raw
+  compiled graph resumed after its goal was evicted, or in another process
+  without a matching `GoapGraph(goal=...)`), the run raises the new
+  `GoalUnavailableError` instead of continuing with `value=1.0` and no
+  metrics. Readers outside the graph (`GoapGraph.rehydrate`,
+  `rehydrate_state`) still return the declarative goal with a warning.
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
   the A* and pipeline strategies do (#178). It had no `_with_tracer` hook, so
   `GoapGraph(strategy=MCTSStrategy(), tracer=t, record_expansions=True)`
