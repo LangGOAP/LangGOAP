@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Property-based domain fuzzing (#155): `langgoap.testing.fuzz_domain`
+  runs a catalog against a simulated world while Hypothesis schedules
+  raised errors, timeouts, partial effects and stale sensor readings, and
+  checks every run ends truthfully (`check_truthful_run`): `goal_achieved`
+  only when the world satisfies the goal, blamed actions really failed,
+  unreachable keys really are, no exception escapes. A violation raises
+  `FuzzFailure` with the shrunk fault schedule and the run's events.
+  Hypothesis is the optional `fuzz` extra.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as

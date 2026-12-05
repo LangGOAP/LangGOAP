@@ -30,7 +30,22 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 
-__all__ = ["FakeStructuredModel"]
+from langgoap.fuzz import (
+    FAULTS,
+    FuzzFailure,
+    FuzzReport,
+    check_truthful_run,
+    fuzz_domain,
+)
+
+__all__ = [
+    "FAULTS",
+    "FakeStructuredModel",
+    "FuzzFailure",
+    "FuzzReport",
+    "check_truthful_run",
+    "fuzz_domain",
+]
 
 
 class FakeStructuredModel(BaseChatModel):
