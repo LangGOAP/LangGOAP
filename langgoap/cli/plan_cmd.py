@@ -65,6 +65,23 @@ logger = logging.getLogger(__name__)
     type=click.Path(),
     help="Write output to a file instead of stdout.",
 )
+@click.option(
+    "--snapshot",
+    "snapshot_path",
+    default=None,
+    type=click.Path(dir_okay=False),
+    help=(
+        "Compare the plan (actions, cost, strategy) with a JSON snapshot: "
+        "written on the first run, a diff and exit 1 when it changed. "
+        "Prints no plan, so it cannot be combined with -o or -f."
+    ),
+)
+@click.option(
+    "--update",
+    is_flag=True,
+    default=False,
+    help="With --snapshot: accept a changed plan and rewrite the snapshot.",
+)
 def plan(
     actions_ref: str,
     goal_ref: str,
@@ -73,6 +90,8 @@ def plan(
     strategy: str,
     run: bool,
     output_path: str | None,
+    snapshot_path: str | None,
+    update: bool,
 ) -> None:
     """Plan a sequence of actions to achieve a goal.
 
@@ -81,7 +100,14 @@ def plan(
 
     Planning is side-effect free: no action's ``execute`` callable runs
     unless ``--run`` is given.
+
+    With ``--snapshot PATH`` the plan is checked against a recorded
+    snapshot, so CI fails when a catalog change alters it (#154).
     """
+    if update and snapshot_path is None:
+        raise click.UsageError("--update needs --snapshot PATH.")
+    if snapshot_path is not None:
+        _reject_render_options_with_snapshot(output_path)
     try:
         actions_list = load_actions(actions_ref)
         goal = load_goal(goal_ref)
@@ -114,6 +140,10 @@ def plan(
         _auto_explain(actions_list, goal, ws)
         sys.exit(1)
 
+    if snapshot_path is not None:
+        _check_snapshot(result_plan, strategy_name, snapshot_path, update)
+        return
+
     try:
         output = _render_plan(result_plan, fmt, result)
     except ValueError as exc:
@@ -124,6 +154,48 @@ def plan(
         click.echo(f"Plan written to {output_path}")
     else:
         click.echo(output)
+
+
+def _reject_render_options_with_snapshot(output_path: str | None) -> None:
+    """``--snapshot`` prints no plan, so ``-o`` and ``-f`` would be ignored."""
+    ctx = click.get_current_context()
+    explicit_format = ctx.get_parameter_source("fmt") not in (
+        None,
+        click.core.ParameterSource.DEFAULT,
+    )
+    if output_path is not None or explicit_format:
+        raise click.UsageError(
+            "--snapshot checks the plan against a snapshot and renders nothing; "
+            "it cannot be combined with -o/--output or -f/--format."
+        )
+
+
+def _check_snapshot(planned: Plan, strategy_name: str, path: str, update: bool) -> None:
+    from pathlib import Path
+
+    from langgoap.testing import check_plan_snapshot, plan_snapshot
+
+    existed = Path(path).exists()
+    try:
+        diff = check_plan_snapshot(
+            plan_snapshot(planned, strategy=strategy_name), path, update=update
+        )
+    except ValueError as exc:
+        raise click.ClickException(
+            f"the snapshot at {path} is not valid JSON ({exc.__cause__ or exc}); "
+            f"fix or delete it, or re-run with --update to rewrite it."
+        ) from exc
+    if diff is not None:
+        click.echo(f"The plan changed from the snapshot at {path}:", err=True)
+        click.echo(diff, err=True)
+        click.echo("Re-run with --update to accept the change.", err=True)
+        sys.exit(1)
+    if not existed:
+        click.echo(f"Snapshot written to {path}")
+    elif update:
+        click.echo(f"Snapshot updated at {path}")
+    else:
+        click.echo(f"Plan matches the snapshot at {path}")
 
 
 def _effective_strategy_name(name: str, goal: Any) -> str:
