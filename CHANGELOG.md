@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Every published notebook now runs in CI (#136): a `Notebooks` job runs
+  `make test-notebooks` (nbmake, one Python version), and notebooks that
+  call a real model declare their keys in their metadata, which marks them
+  `api` and runs them only when the keys are configured
+  (`make test-notebooks-all` locally). Five notebooks that no longer ran
+  are fixed: the basics quickstart and `deep_research_agent` read a
+  compiled agent's JSON history and plan as typed objects (now through
+  `GoapResult`, #135); `typed_form_hitl` and `scheduled_delivery_confirmer`
+  still described an invalid form as a failed action, where it is now
+  asked again with `validation_errors`; and `flexible_job_shop` expected
+  `INFEASIBLE` where the pipeline reports `NO_FEASIBLE_CANDIDATE` since
+  #126.
+- `GoapResult` is the one way to read a result from any entry point (#135).
+  Its new `history`, `plan` and `goal` properties return `ActionResult`,
+  `Plan` and `GoalSpec` objects whether the result came from
+  `GoapGraph.invoke` (typed) or from a compiled graph such as
+  `create_goap_agent` (JSON-native), so
+  `[r.action_name for r in GoapResult(result).history]` works on both. The
+  compiled graph still returns JSON-native state, so it embeds, streams and
+  checkpoints as before. The basics quickstart notebook, which read the
+  agent's history as typed objects, is fixed and now runs in the test suite.
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
   the A* and pipeline strategies do (#178). It had no `_with_tracer` hook, so
   `GoapGraph(strategy=MCTSStrategy(), tracer=t, record_expansions=True)`

@@ -129,3 +129,6 @@ class TestGoapResult:
         assert GoapResult({}).status is None
         assert GoapResult({}).actions == []
         assert GoapResult({}).world_state == {}
+        assert GoapResult({}).history == []
+        assert GoapResult({}).plan is None
+        assert GoapResult({}).goal is None
