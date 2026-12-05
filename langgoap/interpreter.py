@@ -305,6 +305,11 @@ class GoalInterpreter:
             state at all.  Only planning-relevant keys (those some action
             reads or writes) are ever included.
         max_world_state_chars: Cap on the rendered world state.
+        reject_unknown_keys: Raise ``ValueError`` from :meth:`interpret` when
+            a goal key is set by no action and absent from the world state,
+            so a key the model invented fails here rather than as a
+            ``no_plan`` (#151).  Off by default: ``invoke_nl`` then still
+            returns a ``no_plan`` result with its explanation.
     """
 
     def __init__(
@@ -315,7 +320,9 @@ class GoalInterpreter:
         structured_output_kwargs: dict[str, Any] | None = None,
         include_world_state: bool = True,
         max_world_state_chars: int = 2000,
+        reject_unknown_keys: bool = False,
     ) -> None:
+        self._reject_unknown_keys = reject_unknown_keys
         self._llm = llm
         self._actions = actions
         self._system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
@@ -365,16 +372,40 @@ class GoalInterpreter:
     def interpret(
         self, request: str, world_state: dict[str, Any] | None = None
     ) -> GoalSpec:
-        """Interpret a natural language request and return a GoalSpec."""
+        """Interpret a natural language request and return a GoalSpec.
+
+        Raises:
+            ValueError: As :func:`to_goal_spec`; with ``reject_unknown_keys``,
+                also when a goal key is set by no action and absent from
+                *world_state* (#151).
+        """
         raw = self.interpret_raw(request, world_state=world_state)
-        return to_goal_spec(raw)
+        return self._checked(to_goal_spec(raw), world_state)
 
     async def ainterpret(
         self, request: str, world_state: dict[str, Any] | None = None
     ) -> GoalSpec:
         """Async variant of :meth:`interpret`."""
         raw = await self.ainterpret_raw(request, world_state=world_state)
-        return to_goal_spec(raw)
+        return self._checked(to_goal_spec(raw), world_state)
+
+    def _checked(self, goal: GoalSpec, world_state: dict[str, Any] | None) -> GoalSpec:
+        if not self._reject_unknown_keys:
+            return goal
+        producible = set().union(*(a.effect_key_set() for a in self._actions))
+        unknown = sorted(
+            k
+            for k in goal.conditions
+            if k not in producible and k not in (world_state or {})
+        )
+        if unknown:
+            raise ValueError(
+                f"The interpreted goal uses key(s) {unknown!r}, which no action "
+                f"sets and the world state does not hold (actions set: "
+                f"{sorted(producible)!r}). Ask the user to rephrase, or add an "
+                "action that produces them."
+            )
+        return goal
 
     def interpret_raw(
         self, request: str, world_state: dict[str, Any] | None = None

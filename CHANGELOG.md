@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `validate_domain(actions, goal=None, world_state=None, *, tool_maps=None)`
+  and `langgoap lint` (#151): static checks for duplicate names,
+  unreachable goal keys, unknown per-tool map keys, unproducible
+  preconditions, unprovided tool arguments, dominated actions, callable
+  costs without `cost_keys`, unused effects and dynamic effects. Findings
+  (`LintFinding`, `LintSeverity`) carry a stable code, a severity and the
+  actions and keys involved; the CLI exits 1 on errors (and warnings under
+  `--strict`) and prints text or JSON.
+- `GoalInterpreter(..., reject_unknown_keys=True)` refuses a goal key no
+  action sets and the world state does not hold (#151).
+
+### Changed
+
+- **Behaviour change:** `create_goap_agent` raises `ValueError` for a
+  per-tool map entry (`effects=`, `costs=`, ...) that names no tool (#151).
+  It used to be ignored, so a typo silently dropped the configuration.
+- `goapify_tool` records its `result_key` in the action's metadata, so
+  lint knows the tool produces that key.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
