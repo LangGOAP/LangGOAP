@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Empirical calibration (#161): `langgoap.calibration.CalibrationTracer`
+  records per-attempt cost, latency, success and outcome (optionally per
+  state features); `CalibrationSnapshot` freezes them under a
+  content-addressed version with a parent and a diff, applies observed costs
+  to actions (`apply_costs`, optionally accounting for failures), and gives
+  an `EmpiricalTransitionModel` for MCTS. `langgoap calibrate` builds a
+  snapshot from observation files and diffs it against the previous one.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
