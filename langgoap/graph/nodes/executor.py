@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import functools
 import inspect
 import random
 import time
 from dataclasses import dataclass
-from typing import Any, Iterable, Sequence, TypeVar
+from functools import partial
+from typing import Any, Iterable, Protocol, Sequence, TypeVar
 
 from langgraph.errors import GraphBubbleUp
 from langgraph.types import interrupt
@@ -200,254 +200,19 @@ class GoapExecutor:
             return prep
         world_state, plan_obj, current_step, action = prep
         action = self._rebind(action)
+        _log_step(action, current_step, plan_obj)
         try:
             result = drive_sync(
-                self._act_steps(state, world_state, plan_obj, current_step, action),
-                self._answer_sync,
+                act_steps(
+                    self, state, world_state, current_step, action, at_most_once=True
+                ),
+                partial(answer_sync, self),
             )
         except StillWaiting as still:
             # Nothing the wait watches has changed: no step, no record.  The
             # observer routes back to this step and the wait pauses again.
             return _still_waiting(still)
         return _settle_wait(action, result)
-
-    def _act_steps(
-        self,
-        state: GoapState,
-        world_state: dict[str, Any],
-        plan_obj: Any,
-        current_step: int,
-        action: ActionSpec,
-    ) -> Steps[dict[str, Any]]:
-        """One action step, sans-IO: the sync and async paths both run this.
-
-        Yields a request for everything that calls user code (tracer hooks,
-        guards, the action itself and its ``reconcile``, backoff sleeps,
-        settling the observed effects) and receives its
-        :class:`~langgoap._sansio.Outcome`; see :meth:`_answer_sync` /
-        :meth:`_answer_async`.  LangGraph's ``interrupt()`` (the approval
-        gate, a human reconcile) is the same on both paths, so it stays
-        inline.
-        """
-        logger.debug(
-            "Executing action %r (step %d/%d)",
-            action.name,
-            current_step + 1,
-            len(plan_obj),
-        )
-
-        # on_action_start and the guards run once per attempt, and the
-        # attempt's intent is recorded before execute: a resume replays the
-        # node from the top (#141).  An approval's interrupt() sits between
-        # the two, so a gated action records its intent after the answer.
-        key = _key_for(state, action)
-        gated = bool(action.require_human_approval)
-        fresh: list[bool] = []
-        admit = self._admit_steps(action, world_state, None if gated else fresh)
-        guard_results = _ok((yield _Once("goap_admit", admit)))
-        state_before = dict(world_state)
-
-        if guard_results and has_blocking_failure(guard_results):
-            result = _build_guard_block(
-                action,
-                guard_results,
-                state_before,
-                world_state,
-                failure_counts=state.get("action_failure_counts", {}),
-            )
-            _ok((yield _TraceComplete(result)))
-            return result
-
-        # Human-in-the-loop gate: interrupt() raises GraphInterrupt on
-        # first pass (checkpointer persists state); returns the resume
-        # payload on the second pass.
-        denial = _check_human_approval(
-            action,
-            world_state,
-            state_before,
-            failure_counts=state.get("action_failure_counts", {}),
-        )
-        if denial is not None:
-            _ok((yield _TraceComplete(denial)))
-            return denial
-        # The state the action runs in includes the operator's answer (#75).
-        state_before = dict(world_state)
-        if gated:
-            _ok((yield _Once("goap_intent", _intent_steps(fresh))))
-
-        try:
-            if _is_prepared(state, action):
-                # A wait sent back to its step after a resume: prepared already.
-                outcome: dict[str, Any] = {"outcome": "ran", "raw": None}
-            else:
-                run = self._execute_steps(action, world_state, key, not fresh)
-                if action.is_wait:
-                    # A wait pauses *after* its execute, so a resume replays
-                    # it: record the prepare step's outcome too.
-                    outcome = _ok((yield _Once("goap_execute", run)))
-                else:
-                    outcome = yield from run
-            _apply_changes(world_state, outcome)
-            if outcome["outcome"] == "done":
-                _assume_done(action, world_state, outcome)
-                returned_dict = False
-            else:
-                settle = _Settle(outcome["raw"], action, world_state)
-                returned_dict = _ok((yield settle))
-            result = _build_success(
-                action,
-                current_step,
-                state_before,
-                world_state,
-                check_effects=returned_dict,
-                failure_counts=state.get("action_failure_counts", {}),
-                strict_contracts=self._strict_contracts,
-            )
-        except GraphBubbleUp:  # interrupt() inside an action: LangGraph pauses
-            raise
-        except ActionContractError:
-            raise  # strict_contracts: a modeling error stops the run
-        except StillWaiting:
-            raise  # handled by _run_sync / _run_async
-        except Exception as e:
-            result = _build_failure(action, e, state_before, world_state)
-        _ok((yield _TraceComplete(result)))
-        return result
-
-    # -- at-most-once steps (#141) ---------------------------------------
-
-    def _admit_steps(
-        self,
-        action: ActionSpec,
-        world_state: dict[str, Any],
-        fresh: list[bool] | None,
-    ) -> Steps[Any]:
-        """``on_action_start`` and the guards; with *fresh*, also the intent."""
-        if fresh is not None:
-            _begin(fresh)
-        _ok((yield _TraceStart(action, world_state)))
-        if not self._guards:
-            return []
-        return _ok((yield _RunGuards(action, world_state)))
-
-    def _execute_steps(
-        self,
-        action: ActionSpec,
-        world_state: dict[str, Any],
-        key: str,
-        resumed: bool,
-    ) -> Steps[dict[str, Any]]:
-        """Run the action, or first reconcile an attempt a resume cut short.
-
-        Returns the recorded outcome (see :func:`_ran` / :func:`_done`).
-        Every request is answered with *key* as the current idempotency key.
-        """
-        before = _snapshot(world_state, deep=action.is_wait)
-        attempt = self._attempt_steps(action, world_state, key, resumed)
-        raw_or_done = yield from _in_scope(key, attempt)
-        if isinstance(raw_or_done, _Reconciled):
-            return _done(action, raw_or_done.sensed)
-        return _ran(action, raw_or_done, before, world_state)
-
-    def _attempt_steps(
-        self,
-        action: ActionSpec,
-        world_state: dict[str, Any],
-        key: str,
-        resumed: bool,
-    ) -> Steps[Any]:
-        """The action's raw result, or :class:`_Reconciled` if it had completed."""
-        if resumed and not _may_rerun(action):
-            verdict, sensed = yield from self._reconcile_steps(action, world_state, key)
-            if verdict == "done":
-                return _Reconciled(sensed)
-        _ok((yield _Runnable(action)))
-        return (yield from _retry_steps(action, world_state, self._backoff_rng))
-
-    def _reconcile_steps(
-        self, action: ActionSpec, world_state: dict[str, Any], key: str
-    ) -> Steps[tuple[str, dict[str, Any]]]:
-        sensed: dict[str, Any] = {}
-        if action.reconcile is not None:
-            answer = _ok((yield _Reconcile(action, dict(world_state))))
-            verdict = check_outcome(action.name, answer)
-        elif action.is_wait:
-            verdict = "not_done"  # a wait's prepare step is run again
-        else:
-            if self._observation.sensors:
-                sensed = _ok((yield _Sense(world_state)))
-            verdict = _verdict_from_sensors(action, world_state, sensed)
-        if verdict == "unknown":
-            verdict = _ask_human(action.name, key)
-        return verdict, sensed
-
-    # -- drivers -----------------------------------------------------------
-
-    def _answer_sync(self, request: Any) -> Any:
-        """Answer one :meth:`_act_steps` request on the sync path."""
-        if isinstance(request, _Scoped):
-            with idempotency_scope(request.key):
-                return self._answer_sync(request.request)
-        if isinstance(request, _Once):
-            return run_once(request.name, self._drive_sync, request.steps)
-        if isinstance(request, _TraceStart):
-            return self._tracer.on_action_start(request.action, request.world_state)
-        if isinstance(request, _TraceComplete):
-            return self._tracer.on_action_complete(request.result)
-        if isinstance(request, _RunGuards):
-            return run_guards_sync(self._guards, request.action, request.world_state)
-        if isinstance(request, _Settle):
-            return self._observation.settle_sync(
-                request.raw,
-                request.action,
-                request.world_state,
-                transition_model=self._transition_model,
-                rng=self._rng,
-            )
-        if isinstance(request, _Reconcile):
-            return _reconcile_sync(request.action, request.world_state)
-        if isinstance(request, _Sense):
-            return self._observation._sense_sync(request.world_state)
-        return _answer_retry_sync(request, self._tracer)
-
-    def _drive_sync(self, steps: Steps[Any]) -> Any:
-        """Drive recorded sub-steps (see :class:`_Once`) on the sync path."""
-        return drive_sync(steps, self._answer_sync)
-
-    async def _answer_async(self, request: Any) -> Any:
-        """Answer one :meth:`_act_steps` request on the async path."""
-        if isinstance(request, _Scoped):
-            with idempotency_scope(request.key):
-                return await self._answer_async(request.request)
-        if isinstance(request, _Once):
-            return await arun_once(request.name, self._drive_async, request.steps)
-        if isinstance(request, _TraceStart):
-            return await self._tracer.aon_action_start(
-                request.action, request.world_state
-            )
-        if isinstance(request, _TraceComplete):
-            return await self._tracer.aon_action_complete(request.result)
-        if isinstance(request, _RunGuards):
-            return await run_guards_async(
-                self._guards, request.action, request.world_state
-            )
-        if isinstance(request, _Settle):
-            return await self._observation.settle_async(
-                request.raw,
-                request.action,
-                request.world_state,
-                transition_model=self._transition_model,
-                rng=self._rng,
-            )
-        if isinstance(request, _Reconcile):
-            return await _reconcile_async(request.action, request.world_state)
-        if isinstance(request, _Sense):
-            return await self._observation._sense_async(request.world_state)
-        return await _answer_retry_async(request, self._tracer)
-
-    async def _drive_async(self, steps: Steps[Any]) -> Any:
-        """Drive recorded sub-steps (see :class:`_Once`) on the async path."""
-        return await drive_async(steps, self._answer_async)
 
     async def acall(self, state: GoapState) -> dict[str, Any]:
         """Async variant of the executor node.
@@ -473,19 +238,305 @@ class GoapExecutor:
             return prep
         world_state, plan_obj, current_step, action = prep
         action = self._rebind(action)
+        _log_step(action, current_step, plan_obj)
         try:
             result = await drive_async(
-                self._act_steps(state, world_state, plan_obj, current_step, action),
-                self._answer_async,
+                act_steps(
+                    self, state, world_state, current_step, action, at_most_once=True
+                ),
+                partial(answer_async, self),
             )
         except StillWaiting as still:
             return _still_waiting(still)  # see _run_sync
         return _settle_wait(action, result)
 
 
+def _log_step(action: ActionSpec, current_step: int, plan_obj: Any) -> None:
+    logger.debug(
+        "Executing action %r (step %d/%d)", action.name, current_step + 1, len(plan_obj)
+    )
+
+
+class StepRunner(Protocol):
+    """What :func:`act_steps` and its drivers need from an executor node."""
+
+    _tracer: PlanningTracer
+    _guards: list[ActionGuard | AsyncActionGuard]
+    _observation: Observation
+    _transition_model: TransitionModel | None
+    _rng: random.Random
+    _backoff_rng: random.Random
+    _strict_contracts: bool
+
+
+def act_steps(
+    runner: StepRunner,
+    state: GoapState,
+    world_state: dict[str, Any],
+    current_step: int,
+    action: ActionSpec,
+    *,
+    at_most_once: bool,
+) -> Steps[dict[str, Any]]:
+    """One action step, sans-IO: both executors, sync and async, run this.
+
+    Yields a request for everything that calls user code (tracer hooks,
+    guards, the action itself and its ``reconcile``, backoff sleeps,
+    settling the observed effects) and receives its
+    :class:`~langgoap._sansio.Outcome`; see :func:`answer_sync` /
+    :func:`answer_async`.  LangGraph's ``interrupt()`` (the approval gate, a
+    human reconcile) is the same on both paths, so it stays inline.
+
+    With *at_most_once* (the sequential executor, #141) the side-effecting
+    steps are recorded so a resume replays them, the attempt's intent is
+    recorded before ``execute``, an attempt a resume cut short is
+    reconciled, and ``execute`` runs with its idempotency key.  A parallel
+    wave runs its members concurrently, so it records none of them: a
+    recorded step must never run concurrently with another.
+    """
+    # on_action_start and the guards run once per attempt, and the
+    # attempt's intent is recorded before execute: a resume replays the
+    # node from the top (#141).  An approval's interrupt() sits between
+    # the two, so a gated action records its intent after the answer.
+    key = _key_for(state, action) if at_most_once else None
+    gated = bool(action.require_human_approval)
+    fresh: list[bool] = []
+    admit = _admit_steps(
+        runner, action, world_state, fresh if at_most_once and not gated else None
+    )
+    guard_results = yield from _recorded(at_most_once, "goap_admit", admit)
+    state_before = dict(world_state)
+
+    if guard_results and has_blocking_failure(guard_results):
+        result = _build_guard_block(
+            action,
+            guard_results,
+            state_before,
+            world_state,
+            failure_counts=state.get("action_failure_counts", {}),
+        )
+        _ok((yield _TraceComplete(result)))
+        return result
+
+    # Human-in-the-loop gate: interrupt() raises GraphInterrupt on
+    # first pass (checkpointer persists state); returns the resume
+    # payload on the second pass.
+    denial = _check_human_approval(
+        action,
+        world_state,
+        state_before,
+        failure_counts=state.get("action_failure_counts", {}),
+    )
+    if denial is not None:
+        _ok((yield _TraceComplete(denial)))
+        return denial
+    # The state the action runs in includes the operator's answer (#75).
+    state_before = dict(world_state)
+    if at_most_once and gated:
+        yield from _recorded(True, "goap_intent", _intent_steps(fresh))
+
+    try:
+        if _is_prepared(state, action):
+            # A wait sent back to its step after a resume: prepared already.
+            outcome: dict[str, Any] = {"outcome": "ran", "raw": None}
+        else:
+            run = _execute_steps(runner, action, world_state, key, not fresh)
+            # A wait pauses *after* its execute, so a resume replays it:
+            # record the prepare step's outcome too.
+            outcome = yield from _recorded(
+                at_most_once and action.is_wait, "goap_execute", run
+            )
+        _apply_changes(world_state, outcome)
+        if outcome["outcome"] == "done":
+            _assume_done(action, world_state, outcome)
+            returned_dict = False
+        else:
+            returned_dict = _ok((yield _Settle(outcome["raw"], action, world_state)))
+        result = _build_success(
+            action,
+            current_step,
+            state_before,
+            world_state,
+            check_effects=returned_dict,
+            failure_counts=state.get("action_failure_counts", {}),
+            strict_contracts=runner._strict_contracts,
+        )
+    except GraphBubbleUp:  # interrupt() inside an action: LangGraph pauses
+        raise
+    except ActionContractError:
+        raise  # strict_contracts: a modeling error stops the run
+    except StillWaiting:
+        raise  # the node turns it into a step that changes nothing
+    except Exception as e:
+        result = _build_failure(action, e, state_before, world_state)
+    _ok((yield _TraceComplete(result)))
+    return result
+
+
+def _recorded(record: bool, name: str, steps: Steps[R]) -> Steps[R]:
+    """*steps* as one recorded step (:class:`_Once`) if *record*, else inline."""
+    if record:
+        result: R = _ok((yield _Once(name, steps)))
+        return result
+    return (yield from steps)
+
+
+# -- at-most-once steps (#141) ---------------------------------------------
+
+
+def _admit_steps(
+    runner: StepRunner,
+    action: ActionSpec,
+    world_state: dict[str, Any],
+    fresh: list[bool] | None,
+) -> Steps[Any]:
+    """``on_action_start`` and the guards; with *fresh*, also the intent."""
+    if fresh is not None:
+        _begin(fresh)
+    _ok((yield _TraceStart(action, world_state)))
+    if not runner._guards:
+        return []
+    return _ok((yield _RunGuards(action, world_state)))
+
+
+def _execute_steps(
+    runner: StepRunner,
+    action: ActionSpec,
+    world_state: dict[str, Any],
+    key: str | None,
+    resumed: bool,
+) -> Steps[dict[str, Any]]:
+    """Run the action, or first reconcile an attempt a resume cut short.
+
+    Returns the outcome to apply (see :func:`_ran` / :func:`_done`).  With a
+    *key* every request is answered with it as the current idempotency key;
+    without one (a parallel wave member) the action simply runs.
+    """
+    if key is None:
+        raw = yield from _run_steps(runner, action, world_state)
+        return {"outcome": "ran", "raw": raw}
+    before = _snapshot(world_state, deep=action.is_wait)
+    attempt = _attempt_steps(runner, action, world_state, key, resumed)
+    raw_or_done = yield from _in_scope(key, attempt)
+    if isinstance(raw_or_done, _Reconciled):
+        return _done(action, raw_or_done.sensed)
+    return _ran(action, raw_or_done, before, world_state)
+
+
+def _attempt_steps(
+    runner: StepRunner,
+    action: ActionSpec,
+    world_state: dict[str, Any],
+    key: str,
+    resumed: bool,
+) -> Steps[Any]:
+    """The action's raw result, or :class:`_Reconciled` if it had completed."""
+    if resumed and not _may_rerun(action):
+        verdict, sensed = yield from _reconcile_steps(runner, action, world_state, key)
+        if verdict == "done":
+            return _Reconciled(sensed)
+    return (yield from _run_steps(runner, action, world_state))
+
+
+def _run_steps(
+    runner: StepRunner, action: ActionSpec, world_state: dict[str, Any]
+) -> Steps[Any]:
+    """Run the action with its QoS retries; the raw result."""
+    _ok((yield _Runnable(action)))
+    return (yield from _retry_steps(action, world_state, runner._backoff_rng))
+
+
+def _reconcile_steps(
+    runner: StepRunner, action: ActionSpec, world_state: dict[str, Any], key: str
+) -> Steps[tuple[str, dict[str, Any]]]:
+    sensed: dict[str, Any] = {}
+    if action.reconcile is not None:
+        answer = _ok((yield _Reconcile(action, dict(world_state))))
+        verdict = check_outcome(action.name, answer)
+    elif action.is_wait:
+        verdict = "not_done"  # a wait's prepare step is run again
+    else:
+        if runner._observation.sensors:
+            sensed = _ok((yield _Sense(world_state)))
+        verdict = _verdict_from_sensors(action, world_state, sensed)
+    if verdict == "unknown":
+        verdict = _ask_human(action.name, key)
+    return verdict, sensed
+
+
+# -- drivers -------------------------------------------------------------------
+
+
+def answer_sync(runner: StepRunner, request: Any) -> Any:
+    """Answer one :func:`act_steps` request on the sync path."""
+    if isinstance(request, _Scoped):
+        with idempotency_scope(request.key):
+            return answer_sync(runner, request.request)
+    if isinstance(request, _Once):
+        # A fresh callable: LangGraph's task renames the function it wraps.
+        drive = partial(drive_sync)
+        return run_once(
+            request.name, drive, request.steps, partial(answer_sync, runner)
+        )
+    if isinstance(request, _TraceStart):
+        return runner._tracer.on_action_start(request.action, request.world_state)
+    if isinstance(request, _TraceComplete):
+        return runner._tracer.on_action_complete(request.result)
+    if isinstance(request, _RunGuards):
+        return run_guards_sync(runner._guards, request.action, request.world_state)
+    if isinstance(request, _Settle):
+        return runner._observation.settle_sync(
+            request.raw,
+            request.action,
+            request.world_state,
+            transition_model=runner._transition_model,
+            rng=runner._rng,
+        )
+    if isinstance(request, _Reconcile):
+        return _reconcile_sync(request.action, request.world_state)
+    if isinstance(request, _Sense):
+        return runner._observation._sense_sync(request.world_state)
+    return _answer_retry_sync(request, runner._tracer)
+
+
+async def answer_async(runner: StepRunner, request: Any) -> Any:
+    """Answer one :func:`act_steps` request on the async path."""
+    if isinstance(request, _Scoped):
+        with idempotency_scope(request.key):
+            return await answer_async(runner, request.request)
+    if isinstance(request, _Once):
+        drive = partial(drive_async)  # a fresh callable, as in answer_sync
+        return await arun_once(
+            request.name, drive, request.steps, partial(answer_async, runner)
+        )
+    if isinstance(request, _TraceStart):
+        return await runner._tracer.aon_action_start(
+            request.action, request.world_state
+        )
+    if isinstance(request, _TraceComplete):
+        return await runner._tracer.aon_action_complete(request.result)
+    if isinstance(request, _RunGuards):
+        return await run_guards_async(
+            runner._guards, request.action, request.world_state
+        )
+    if isinstance(request, _Settle):
+        return await runner._observation.settle_async(
+            request.raw,
+            request.action,
+            request.world_state,
+            transition_model=runner._transition_model,
+            rng=runner._rng,
+        )
+    if isinstance(request, _Reconcile):
+        return await _reconcile_async(request.action, request.world_state)
+    if isinstance(request, _Sense):
+        return await runner._observation._sense_async(request.world_state)
+    return await _answer_retry_async(request, runner._tracer)
+
+
 # --------------------------------------------------------------------------- requests
 #
-# What :meth:`GoapExecutor._act_steps` and :func:`_retry_steps` ask a driver
+# What :func:`act_steps` and :func:`_retry_steps` ask a driver
 # to do.  Each is answered with an Outcome; see langgoap._sansio.
 
 
@@ -694,39 +745,6 @@ async def _answer_retry_async(request: Any, tracer: PlanningTracer) -> Any:
     raise TypeError(f"unknown executor request: {request!r}")
 
 
-def _execute_with_retries_sync(
-    action: ActionSpec,
-    world_state: dict[str, Any],
-    *,
-    tracer: PlanningTracer,
-    rng: random.Random | None,
-) -> Any:
-    """Run ``action`` with its QoS retry loop on the sync path.
-
-    Raises ``RuntimeError`` (without retrying) for an action only the async
-    path can run.  See :func:`_retry_steps`.
-    """
-    _check_sync_runnable(action)
-    return drive_sync(
-        _retry_steps(action, world_state, rng),
-        lambda request: _answer_retry_sync(request, tracer),
-    )
-
-
-async def _execute_with_retries_async(
-    action: ActionSpec,
-    world_state: dict[str, Any],
-    *,
-    tracer: PlanningTracer,
-    rng: random.Random | None,
-) -> Any:
-    """Async sibling of :func:`_execute_with_retries_sync`."""
-    return await drive_async(
-        _retry_steps(action, world_state, rng),
-        lambda request: _answer_retry_async(request, tracer),
-    )
-
-
 def _reconcile_sync(action: ActionSpec, world_state: dict[str, Any]) -> Any:
     """What ``action.reconcile`` answers, on the sync path."""
     reconcile = action.reconcile
@@ -914,9 +932,7 @@ async def async_execute_action(action: ActionSpec, world_state: dict[str, Any]) 
             return await call_with_injections(action.execute, world_state)
         # Read the runtime here, in the run's context, not in the worker.
         injected = injections_for(action.execute)
-        return await run_in_worker(
-            functools.partial(action.execute, **injected), world_state
-        )
+        return await run_in_worker(partial(action.execute, **injected), world_state)
     return None
 
 
