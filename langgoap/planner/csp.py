@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import ConstraintSpec, GoalSpec
+from langgoap.predicates import satisfied_by
 from langgoap.types import ObjectiveDirection
 
 logger = logging.getLogger(__name__)
@@ -322,7 +323,8 @@ def build_dependency_graph(
                 produces = (
                     key in (prev.effect_keys or frozenset())
                     if prev.has_dynamic_effects
-                    else prev.effects.get(key) == value  # type: ignore[union-attr]
+                    else key in prev.effects  # type: ignore[operator]
+                    and satisfied_by(value, prev.effects[key])  # type: ignore[index]
                 )
                 if produces:
                     if i not in deps[j]:

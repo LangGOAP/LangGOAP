@@ -53,6 +53,11 @@ from typing import Any, Callable, Mapping
 from langgraph.store.base import BaseStore
 
 from langgoap.goals import GoalSpec
+from langgoap.predicates import (
+    canonical_condition,
+    decode_conditions,
+    encode_conditions,
+)
 
 _EXECUTIONS_NS = ("langgoap", "executions")
 _GOAL_INDEX_NS = ("langgoap", "goal_index")
@@ -73,7 +78,7 @@ def compute_goal_hash(goal: GoalSpec) -> str:
         history = StoreExecutionHistory(store)
         records = history.query_by_goal(compute_goal_hash(goal))
     """
-    items = sorted((str(k), v) for k, v in goal.conditions.items())
+    items = sorted((str(k), canonical_condition(v)) for k, v in goal.conditions.items())
     canonical = json.dumps(items, default=str, sort_keys=True)
     return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
@@ -123,7 +128,7 @@ class ExecutionRecord:
         """Serialise to a plain ``dict`` suitable for ``BaseStore.put``."""
         return {
             "goal_hash": self.goal_hash,
-            "goal_conditions": dict(self.goal_conditions),
+            "goal_conditions": encode_conditions(self.goal_conditions),
             "plan_actions": list(self.plan_actions),
             "expected_cost": self.expected_cost,
             "actual_cost": self.actual_cost,
@@ -144,7 +149,7 @@ class ExecutionRecord:
             failed_actions = _failed_actions_from_metadata(metadata)
         return cls(
             goal_hash=data["goal_hash"],
-            goal_conditions=dict(data.get("goal_conditions", {})),
+            goal_conditions=decode_conditions(data.get("goal_conditions", {})),
             plan_actions=tuple(data.get("plan_actions", ())),
             expected_cost=float(data["expected_cost"]),
             actual_cost=float(data["actual_cost"]),

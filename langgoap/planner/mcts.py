@@ -34,6 +34,7 @@ from langgoap.planner.transitions import (
     TransitionModel,
 )
 from langgoap.planner.types import Plan, PlanMetadata
+from langgoap.predicates import condition_met
 from langgoap.score import SimpleScore
 from langgoap.state import PlanningState
 
@@ -141,12 +142,12 @@ def _heuristic(state: PlanningState, goal: GoalSpec) -> int:
     local to avoid a cross-module import cycle.  The two
     implementations must agree so A* and MCTS share one heuristic.
     """
-    unsatisfied = 0
-    sd = state.to_dict()
-    for key, required in goal.conditions.items():
-        if sd.get(key) != required:
-            unsatisfied += 1
-    return unsatisfied
+    sd = state.as_context()
+    return sum(
+        1
+        for key, required in goal.conditions.items()
+        if not condition_met(sd, key, required)
+    )
 
 
 def _applicable_actions(

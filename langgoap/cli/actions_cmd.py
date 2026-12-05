@@ -8,6 +8,7 @@ from typing import Any
 import click
 
 from langgoap.cli._loader import load_actions
+from langgoap.predicates import encode_conditions
 
 
 @click.command("actions")
@@ -91,7 +92,7 @@ def _render_json(actions_list: list[Any], verbose: bool) -> str:
         entry: dict[str, Any] = {
             "name": a.name,
             "cost": "dyn" if callable(a.cost) else a.cost,
-            "preconditions": dict(a.preconditions) if a.preconditions else {},
+            "preconditions": encode_conditions(a.preconditions),
             "effects": dict(a.effects) if a.effects else {},
         }
         if verbose:
