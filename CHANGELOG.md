@@ -214,6 +214,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   guide, the examples index and each symbol's module, signature and
   docstring. `docs/generate_llms_txt.py` writes them in `make docs`.
 
+- Plan snapshots (#154): `langgoap plan ... --snapshot PATH` records the
+  plan's actions, total cost and strategy, then exits 1 with a unified
+  diff when a later run plans differently; `--update` accepts the change.
+  `langgoap.testing.assert_plan_snapshot(plan, path)` and `plan_snapshot`
+  do the same in pytest (`update=True` or `LANGGOAP_UPDATE_SNAPSHOTS=1`
+  accepts a change). Costs are rounded to nine decimals so float noise is
+  not a change. A snapshot file that is not valid JSON raises `ValueError`
+  (a CLI error, not a traceback), and `--snapshot` is a usage error with
+  `-o/--output` or `-f/--format`, since it renders no plan.
+
 ### Fixed
 
 - Every published notebook now runs in CI (#136): a `Notebooks` job runs
