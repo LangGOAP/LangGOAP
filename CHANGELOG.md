@@ -67,6 +67,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   front matter and size and runs every code block with deprecation
   warnings as errors.
 
+- Empirical calibration (#161): `CalibrationTracer` records per-attempt
+  latency, success and outcome (optionally per state features) and a
+  measured cost: `cost="duration_ms"` (wall-clock time), a world-state key
+  such as `"total_cost_usd"` or `"total_tokens"` (its growth over the
+  attempt), or a callable `(record, state_before) -> float | None`. Without
+  `cost=` no cost is recorded; the declared cost is never fed back. A
+  guard or operator denial is not an attempt and is not recorded.
+  `CalibrationSnapshot` freezes the observations under a content-addressed
+  version (the cost metric included) with a parent and a diff covering
+  per-context changes, applies the mean measured cost per attempt to
+  actions (`apply_costs`; `account_for_failures=True` divides it by the
+  success rate, the expected cost per success, and refuses a snapshot with
+  no cost metric), and gives an `EmpiricalTransitionModel` for MCTS. The
+  tracer is thread-safe and can be shared by concurrent runs and the
+  parallel executor. `langgoap calibrate [--cost-metric NAME]` builds a
+  snapshot from observation files and diffs it against the previous one.
+  All names are exported from `langgoap`.
+
 ### Changed
 
 - Thread API: one mailbox per `thread_id` instead of one per graph (#145).
@@ -262,6 +280,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repair strategy never patches the abandoned plan).
   New `ReplanKind.COMPENSATION`, which does not count against `max_replans`;
   new `state["compensation"]`.
+
 ### Deprecated
 
 - `GoapGraph(effects=...)` is now `effect_mode=` (same values);
