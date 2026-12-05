@@ -32,7 +32,7 @@ from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.astar import PartialOrderReduction
 from langgoap.planner.astar import plan as astar_plan
-from langgoap.planner.heuristics import VALID_HEURISTICS, HeuristicName
+from langgoap.planner.heuristics import HeuristicSpec, validate_heuristic
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.planner.rcsp import DEFAULT_MAX_LABELS
 from langgoap.planner.types import Plan
@@ -125,6 +125,9 @@ class AStarStrategy:
             ``"auto"`` runs the classic goal-count search and escalates to
             partial-order reduction (and ``h_ff`` when weighted) only after
             :data:`~langgoap.planner.astar.AUTO_ESCALATE_AFTER` expansions.
+            Or a domain heuristic (#164): a callable
+            ``(world_state, goal_conditions) -> float`` or a
+            :class:`~langgoap.DomainHeuristic`.
         partial_order_reduction: Strong Stubborn Set pruning of commuting
             actions (#156): ``"auto"`` (default) applies it when ``"auto"``
             escalates (always, for an explicit heuristic), ``True`` always,
@@ -139,21 +142,17 @@ class AStarStrategy:
         time_budget_ms: float | None = None,
         tracer: Any = None,
         record_expansions: bool = False,
-        heuristic: HeuristicName = "auto",
+        heuristic: HeuristicSpec = "auto",
         partial_order_reduction: PartialOrderReduction = "auto",
         weight: float = 1.0,
     ) -> None:
-        if heuristic not in VALID_HEURISTICS:
-            raise ValueError(
-                f"Unknown heuristic {heuristic!r}; expected one of "
-                f"{sorted(VALID_HEURISTICS)}"
-            )
+        validate_heuristic(heuristic)
         if weight < 1.0:
             raise ValueError(f"weight must be >= 1.0, got {weight!r}")
         self._time_budget_ms = time_budget_ms
         self._tracer = tracer
         self._record_expansions = record_expansions
-        self._heuristic: HeuristicName = heuristic
+        self._heuristic: HeuristicSpec = heuristic
         self._partial_order_reduction = partial_order_reduction
         self._weight = weight
 
@@ -441,7 +440,7 @@ class AnytimePlanningStrategy:
         time_budget_ms: float,
         *,
         inner: PlanningStrategy | None = None,
-        heuristic: HeuristicName | None = None,
+        heuristic: HeuristicSpec | None = None,
         partial_order_reduction: PartialOrderReduction | None = None,
     ) -> None:
         if inner is not None and (

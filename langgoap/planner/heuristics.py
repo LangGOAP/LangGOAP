@@ -16,6 +16,10 @@ Provides four classical planning heuristics operating over LangGOAP's
 All four compile the action catalog once into an integer-indexed
 :class:`RelaxedTask` per planning call so per-state evaluations run in
 tight loops without dict allocations.
+
+:class:`DomainHeuristic` is the extension point for a heuristic written for
+one domain (#164), by hand or drafted by an LLM and checked with
+:func:`langgoap.planner.heuristic_eval.evaluate_heuristic`.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ import heapq
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Any, Literal, Union, cast
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
@@ -39,6 +43,84 @@ VALID_HEURISTICS: frozenset[str] = frozenset(
 
 _INF = math.inf
 _EPS = 1e-12
+
+#: A domain heuristic's signature: the world state (planning keys over the
+#: start's other keys) and the goal conditions, to an estimate of the
+#: remaining cost.
+DomainHeuristicFn = Callable[[dict[str, Any], Mapping[str, Any]], float]
+
+
+@dataclass(frozen=True)
+class DomainHeuristic:
+    """A heuristic written for one domain, for ``plan(heuristic=...)`` (#164).
+
+    Args:
+        fn: ``(world_state, goal_conditions) -> float``, the estimated cost
+            still to pay.  ``math.inf`` declares a dead end and prunes the
+            state, so return it only when the goal truly cannot be reached.
+            Negative or ``nan`` estimates raise ``ValueError``.
+        admissible: ``True`` claims ``fn`` never overestimates.  A* then
+            combines it with the goal count by ``max`` and the plan stays
+            optimal *if the claim holds*; check it with
+            :func:`~langgoap.planner.heuristic_eval.evaluate_heuristic`.
+            ``False`` (the default, and what a bare callable means) makes no
+            claim: the search is guided by ``fn`` alone and the plan may
+            cost more than optimal.
+        name: Shown in errors and reports.
+    """
+
+    fn: DomainHeuristicFn
+    admissible: bool = False
+    name: str = "domain"
+
+    def __post_init__(self) -> None:
+        if not callable(self.fn):
+            raise TypeError(f"DomainHeuristic.fn must be callable, got {self.fn!r}")
+
+    def __call__(self, state: dict[str, Any], goal: Mapping[str, Any]) -> float:
+        return self.fn(state, goal)
+
+    def estimate(self, state: dict[str, Any], goal: Mapping[str, Any]) -> float:
+        """``fn``'s value as a float, refusing ``nan`` and negative estimates."""
+        value = float(self.fn(state, goal))
+        if math.isnan(value):
+            raise ValueError(f"heuristic {self.name!r} returned nan")
+        if value < 0.0:
+            raise ValueError(
+                f"heuristic {self.name!r} returned a negative estimate ({value})"
+            )
+        return value
+
+
+#: What ``plan(heuristic=...)`` accepts: a name, a :class:`DomainHeuristic`
+#: or a bare ``(world_state, goal_conditions) -> float`` callable.
+HeuristicSpec = Union[HeuristicName, DomainHeuristic, DomainHeuristicFn]
+
+
+def as_domain_heuristic(heuristic: HeuristicSpec) -> DomainHeuristic | None:
+    """The :class:`DomainHeuristic` for a callable, ``None`` for a name."""
+    if isinstance(heuristic, DomainHeuristic):
+        return heuristic
+    if isinstance(heuristic, str):
+        return None
+    return DomainHeuristic(heuristic, name=getattr(heuristic, "__name__", "domain"))
+
+
+def validate_heuristic(heuristic: HeuristicSpec) -> HeuristicSpec:
+    """Return ``heuristic`` when ``plan`` accepts it, else raise ``ValueError``."""
+    if isinstance(heuristic, str):
+        if heuristic not in VALID_HEURISTICS:
+            raise ValueError(
+                f"Unknown heuristic {heuristic!r}; expected one of "
+                f"{sorted(VALID_HEURISTICS)}"
+            )
+        return heuristic
+    if callable(heuristic):
+        return heuristic
+    raise ValueError(
+        f"heuristic must be one of {sorted(VALID_HEURISTICS)}, a DomainHeuristic "
+        f"or a callable (world_state, goal_conditions) -> float, got {heuristic!r}"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -565,12 +647,17 @@ def build_heuristic(
 
 
 __all__ = [
+    "DomainHeuristic",
+    "DomainHeuristicFn",
     "HeuristicName",
+    "HeuristicSpec",
     "RelaxedTask",
     "VALID_HEURISTICS",
+    "as_domain_heuristic",
     "build_heuristic",
     "h_add",
     "h_ff",
     "h_max",
     "lm_cut",
+    "validate_heuristic",
 ]

@@ -25,9 +25,12 @@ from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.costs import CostMemo
 from langgoap.planner.heuristics import (
-    VALID_HEURISTICS,
+    DomainHeuristic,
     HeuristicName,
+    HeuristicSpec,
+    as_domain_heuristic,
     build_heuristic,
+    validate_heuristic,
 )
 from langgoap.planner.por import StubbornSetPruner
 from langgoap.planner.types import Plan, PlanMetadata
@@ -468,6 +471,30 @@ def _changes_strictly(state: Mapping[str, Any], effects: Mapping[str, Any]) -> b
 # ---------------------------------------------------------------------------
 
 
+def _domain_estimate(
+    domain: DomainHeuristic,
+    goal_conditions: Mapping[str, Any],
+    goal_count: Callable[[PlanningState], float],
+) -> Callable[[PlanningState], float]:
+    """A* estimate for a domain heuristic (#164): checked, combined if admissible.
+
+    An ``admissible=True`` heuristic is combined with the goal count by
+    ``max``, which is admissible when both are; otherwise ``fn`` guides the
+    search alone.
+    """
+
+    def estimate(state: PlanningState) -> float:
+        return domain.estimate(state.as_context(), goal_conditions)
+
+    if not domain.admissible:
+        return estimate
+
+    def combined(state: PlanningState) -> float:
+        return max(goal_count(state), estimate(state))
+
+    return combined
+
+
 def _search(
     start: PlanningState,
     goal_conditions: Mapping[str, Any],
@@ -480,12 +507,13 @@ def _search(
     attempt: int = 1,
     weight: float = 1.0,
     memo: CostMemo | None = None,
-    heuristic: HeuristicName = "auto",
+    heuristic: HeuristicSpec = "auto",
     partial_order_reduction: PartialOrderReduction = "auto",
 ) -> tuple[Plan | None, int]:
     """One A* search, choosing its heuristic and pruning (#156).
 
-    An explicit ``heuristic`` runs once, with partial-order reduction unless
+    An explicit ``heuristic`` (a name other than ``"auto"``, or a domain
+    heuristic, #164) runs once, with partial-order reduction unless
     ``partial_order_reduction=False``.  ``"auto"`` runs the classic search
     (goal count; reduction only if ``partial_order_reduction=True``) for up
     to :data:`AUTO_ESCALATE_AFTER` expansions, then, if it has not finished,
@@ -566,7 +594,7 @@ def _search_once(
     attempt: int = 1,
     weight: float = 1.0,
     memo: CostMemo | None = None,
-    heuristic: HeuristicName = "goal_count",
+    heuristic: HeuristicSpec = "goal_count",
     prune: bool = False,
     node_budget: int | None = None,
 ) -> tuple[Plan | None, int]:
@@ -598,9 +626,10 @@ def _search_once(
         ``weight`` > 1 runs weighted A* (``f = g + weight * h``): complete
         and faster, which is what the anytime schedule in :func:`plan`
         relies on.  The cost is within ``weight`` times optimal only with an
-        admissible heuristic (``goal_count``, ``h_max``, ``lm_cut``), not
-        with ``h_ff`` / ``h_add``, which a weighted ``"auto"`` search
-        escalates to.
+        admissible heuristic (``goal_count``, ``h_max``, ``lm_cut``, or a
+        domain heuristic whose ``admissible=True`` claim holds), not with
+        ``h_ff`` / ``h_add``, which a weighted ``"auto"`` search escalates
+        to.
         ``nodes_explored`` is always the number of nodes popped during
         this attempt and feeds the aggregate reported by :func:`plan`.
 
@@ -653,11 +682,15 @@ def _search_once(
             st, goal_conditions, per_action=per_action, min_cost=min_cost
         )
 
-    if heuristic == "goal_count":
+    domain = as_domain_heuristic(heuristic)
+    heuristic_fn: Callable[[PlanningState], float]
+    if domain is not None:
+        heuristic_fn = _domain_estimate(domain, goal_conditions, _make_goal_count())
+    elif heuristic == "goal_count":
         heuristic_fn = _make_goal_count()
     else:
         heuristic_fn = build_heuristic(
-            heuristic,
+            cast(HeuristicName, heuristic),
             goal_conditions,
             sorted_actions,
             start=start,
@@ -937,7 +970,7 @@ def _run_search(
     record_expansions: bool,
     attempt: int,
     memo: CostMemo | None = None,
-    heuristic: HeuristicName = "auto",
+    heuristic: HeuristicSpec = "auto",
     partial_order_reduction: PartialOrderReduction = "auto",
     weight: float = 1.0,
 ) -> tuple[Plan | None, int]:
@@ -1006,7 +1039,7 @@ def plan(
     tracer: Any = None,
     record_expansions: bool = False,
     blacklist_fallback: bool | None = None,
-    heuristic: HeuristicName = "auto",
+    heuristic: HeuristicSpec = "auto",
     partial_order_reduction: PartialOrderReduction = "auto",
     weight: float = 1.0,
 ) -> Plan | None:
@@ -1042,7 +1075,12 @@ def plan(
             expansions restarts it with partial-order reduction (and
             ``h_ff`` when weighted).  Or one of ``"goal_count"``,
             ``"h_max"`` / ``"lm_cut"`` (admissible; fewer nodes but costly
-            per node), ``"h_ff"`` / ``"h_add"`` (inadmissible).
+            per node), ``"h_ff"`` / ``"h_add"`` (inadmissible).  A callable
+            ``(world_state, goal_conditions) -> float`` or a
+            :class:`~langgoap.planner.heuristics.DomainHeuristic` plugs in a
+            heuristic written for the domain (#164); a bare callable makes
+            no admissibility claim, and ``DomainHeuristic(admissible=True)``
+            is combined with the goal count by ``max``.
         partial_order_reduction: Strong Stubborn Set pruning of commuting
             actions (#156): ``"auto"`` (default) applies it when ``"auto"``
             escalates (always, with an explicit heuristic), ``True`` always,
@@ -1055,10 +1093,7 @@ def plan(
     Returns:
         A Plan if a path exists, None if the goal is unreachable.
     """
-    if heuristic not in VALID_HEURISTICS:
-        raise ValueError(
-            f"Unknown heuristic {heuristic!r}; expected one of {sorted(VALID_HEURISTICS)}"
-        )
+    validate_heuristic(heuristic)
     if weight < 1.0:
         raise ValueError(f"weight must be >= 1.0, got {weight!r}")
     if isinstance(start, dict):

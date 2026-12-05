@@ -401,6 +401,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | Gripper 4 balls (cost 11) | 241 nodes | 99 nodes | 14 nodes |
   | Logistics 2c 2p (cost 18) | 363 nodes | 71 nodes | 22 nodes |
 
+- Domain heuristics (#164): `heuristic=` on `plan()`, `AStarStrategy` and
+  `AnytimePlanningStrategy` also takes a callable `(world_state,
+  goal_conditions) -> float` or a `DomainHeuristic(fn, admissible=...,
+  name=...)`, for a heuristic written for one catalog (by hand or drafted by
+  an LLM). It runs as an explicit heuristic (once, with partial-order
+  reduction unless `partial_order_reduction=False`); `admissible=True`
+  combines it with the goal count by `max`. `inf` prunes a state; `nan` or a
+  negative estimate raises. `evaluate_heuristic(h, actions, tasks)` returns
+  a `HeuristicReport`: overestimates against optimal (`lm_cut`) remaining
+  cost on every state of each optimal plan, time per call, nodes and plan
+  cost against a baseline.
+
 ### Fixed
 
 - Passing a plain function as a sensor no longer raises a `DeprecationWarning` on Python 3.14: the async check uses `inspect.iscoroutinefunction` instead of the deprecated `asyncio.iscoroutinefunction`.
