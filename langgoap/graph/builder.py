@@ -154,9 +154,11 @@ class GoapGraph:
             changed, with their prior values; ``"planning"`` stores only the
             keys preconditions, effects and the goal read.  Use a compact mode
             when the world state carries large non-planning data (documents,
-            LLM output), so checkpoints stop growing with every step
-            (issue #74).  Realised costs are recorded per action and do not
-            depend on the snapshots.
+            LLM output), so each entry stays small (issue #74).  Either way
+            a checkpoint stores only the entries its step appended
+            (``execution_history`` is a LangGraph ``DeltaChannel``, issue
+            #142), so storage grows linearly with the run.  Realised costs
+            are recorded per action and do not depend on the snapshots.
         goal: Default goal for :meth:`start`, :meth:`invoke` and
             :meth:`ainvoke`: a
             :class:`~langgoap.goals.GoalSpec`, a

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `execution_history` is a LangGraph `DeltaChannel` on LangGraph >= 1.2
+  (#142): a checkpoint stores only the entries its step appended, plus a
+  snapshot every 50 updates, so checkpoint storage grows linearly with the
+  run instead of quadratically. A 40-step run carrying a 10 kB document
+  under `InMemorySaver` stores 1.86 MB instead of 18.42 MB with
+  `history_state="full"` (1.05 MB instead of 1.11 MB with `"delta"`);
+  run time is unchanged (`tests/benchmarks/test_checkpoint_size_bench.py`,
+  `tests/benchmarks/test_thread_bench.py`). Threads checkpointed before
+  keep working. On LangGraph 1.0 / 1.1 the plain append reducer is used.
+
 ### Fixed
 
 - `MCTSStrategy` now receives the graph's tracer and `record_expansions`, as
