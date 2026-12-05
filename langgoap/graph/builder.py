@@ -730,8 +730,13 @@ class GoapGraph:
         is_wait = pending.get("type") == WAIT_INTERRUPT
         if (kind == "notify") != is_wait:
             return None
-        # LangGraph treats ``Command(resume=None)`` as "no resume value".
-        return Command(resume=True if payload is None and is_wait else payload)
+        if is_wait:
+            # Waits ignore the event (they ask the sensors), so it is not
+            # sent: LangGraph treats ``Command(resume=None)`` as "no resume
+            # value", and a dict whose keys all look like interrupt ids
+            # (vacuously, ``{}``) as a map of them, resuming nothing.
+            return Command(resume=True)
+        return Command(resume=payload)
 
     def start(
         self,
