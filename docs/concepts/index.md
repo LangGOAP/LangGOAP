@@ -856,6 +856,13 @@ raise `ThreadCancelled` (from `langgoap.graph.builder`), and
 cancelled or times out lets its goal go. `astart`, `anotify`, `aresume` and `awaiting` are the async forms. The initial world state only needs what no
 sensor can derive, since sensors run before the first plan too.
 
+The thread methods delegate to the graph's thread runtime in
+`langgoap.graph.threads`: `GoapThreads` decides what a call does to a
+thread, written once as a sans-IO step function that a sync and an async
+driver run, so `start` and `astart` cannot drift apart; `ThreadDispatcher`
+runs calls through the mailboxes, `ThreadPins` holds the goals threads
+need, and `KnownThreads` caches what paused threads wait for.
+
 `invoke`, `ainvoke` and the thread calls return a `GoapResult`: the state
 dict with `status`, `succeeded`, `actions` (the names of the actions that
 succeeded), `interrupt` and `summary()`. A goal may be written as a plain

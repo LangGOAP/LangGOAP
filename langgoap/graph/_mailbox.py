@@ -14,8 +14,8 @@ run: it is queued without a future and the holder runs it after the current
 call, in order; for another thread's idle mailbox, after its own mailbox.
 
 :class:`ThreadMailboxes` is the state machine only: it decides who runs
-what and when.  Running a call is the graph's job
-(:class:`~langgoap.graph.builder.GoapGraph`).
+what and when.  Running a call is the job of
+:class:`~langgoap.graph.threads.ThreadDispatcher`.
 """
 
 from __future__ import annotations

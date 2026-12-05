@@ -269,6 +269,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   update and ends the run unless it routes, while compensation already
   starts from the observer on every lost goal. See *Retries and
   `ActionQos`* in the concepts guide.
+- The thread runtime moved out of `GoapGraph` into `langgoap.graph.threads`
+  (#234): `GoapThreads` (the thread semantics, now one sans-IO step
+  function per call that the sync and async methods both drive),
+  `ThreadDispatcher` (the per-thread mailboxes and `on_stop`),
+  `ThreadPins` and `KnownThreads`, with `ThreadIO` doing the checkpointer,
+  graph and sensor I/O. `GoapGraph`'s thread methods delegate to it, so the
+  public API and behaviour are unchanged; `ThreadCancelled` is still
+  importable from `langgoap.graph.builder`. The largest response-for-a-class
+  falls from 135 (`GoapGraph`) to 56 (`OpenTelemetryTracer`; `GoapGraph`
+  43, `GoapThreads` 48), and the package MFCQI score rises from 0.773 to
+  0.882.
 - **Behaviour change:** `GoapGraph(checkpointer=...)` is the graph's
   checkpointer, not only the thread API's (#235). `compile()` uses it when
   given none (an explicit `compile(checkpointer=...)` wins,

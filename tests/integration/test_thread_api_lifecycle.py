@@ -383,7 +383,7 @@ class TestKnownCacheBoundsAndEviction:
         for i in range(10):
             r = _start(g, driver, {"done": False}, thread_id=f"done-{i}")
             assert r.status == "goal_achieved"
-        assert len(g._known) == 0
+        assert len(g._threads.known) == 0
 
     @pytest.mark.parametrize("driver", DRIVERS)
     def test_known_cache_is_bounded_and_evicted_threads_remain_resumable(
@@ -397,14 +397,14 @@ class TestKnownCacheBoundsAndEviction:
         )
         g = GoapGraph([ship], goal={"shipped": True})
         # Use a small cap on this instance to exercise LRU eviction quickly.
-        g._max_known_threads = 5
+        g._threads.known.max_threads = 5
         for i in range(12):
             _start(g, driver, {"shipped": False}, thread_id=f"paused-{i}")
-            assert len(g._known) <= 5
+            assert len(g._threads.known) <= 5
 
-        assert len(g._known) == 5
-        assert "paused-0" not in g._known
-        assert "paused-11" in g._known
+        assert len(g._threads.known) == 5
+        assert "paused-0" not in g._threads.known
+        assert "paused-11" in g._threads.known
 
         # Evicted thread is still paused in the checkpointer and resumable.
         assert _waiting(g, driver, "paused-0")["action"] == "ship"  # type: ignore[index]
