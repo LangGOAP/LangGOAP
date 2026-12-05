@@ -26,6 +26,16 @@ from typing import Any
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec, MultiGoal
+from langgoap.predicates import (
+    Predicate,
+    condition_implies,
+    condition_met,
+    describe_condition,
+    is_satisfiable,
+    is_satisfiable_when_present,
+    satisfied_by,
+    strict_key,
+)
 
 __all__ = ["LintFinding", "LintSeverity", "validate_domain"]
 
@@ -97,7 +107,8 @@ def validate_domain(
             (``{"effects": {...}, "costs": {...}}``); a key that names no
             action is an error.
 
-    Finding codes: ``duplicate-action``, ``unknown-tool-key`` (errors);
+    Finding codes: ``duplicate-action``, ``unknown-tool-key``,
+    ``unsatisfiable-predicate`` (errors);
     ``unreachable-goal`` (an error with a start state, else a warning);
     ``unproducible-precondition``, ``unprovided-tool-argument`` (warnings
     with a start state, else info); ``dominated-action``,
@@ -124,13 +135,38 @@ def validate_domain(
                 )
             )
 
-    def holds(key: str, value: Any) -> bool:
-        return (key in start and start[key] == value) or _can_produce(
-            produced, key, value
-        )
+    def holds(key: str, cond: Any) -> bool:
+        if known:
+            if condition_met(start, key, cond):
+                return True
+        elif isinstance(cond, Predicate) and cond.holds(False, None):
+            # Holds when the key is unset (e.g. Absent(), Not(True),
+            # closed-world None); no action can produce absence.
+            return True
+        return _can_produce(produced, key, cond)
 
     for action in catalog:
-        missing = [k for k, v in action.preconditions.items() if not holds(k, v)]
+        unsat = [k for k, v in action.preconditions.items() if not is_satisfiable(v)]
+        if unsat:
+            desc = ", ".join(
+                describe_condition(k, action.preconditions[k]) for k in unsat
+            )
+            findings.append(
+                LintFinding(
+                    "unsatisfiable-predicate",
+                    LintSeverity.ERROR,
+                    f"Action {action.name!r} has unsatisfiable precondition(s) "
+                    f"({desc}) that can never hold for any state.",
+                    (action.name,),
+                    tuple(unsat),
+                )
+            )
+        unsat_set = set(unsat)
+        missing = [
+            k
+            for k, v in action.preconditions.items()
+            if k not in unsat_set and not holds(k, v)
+        ]
         if missing:
             findings.append(
                 LintFinding(
@@ -152,7 +188,25 @@ def validate_domain(
     goal_keys: set[str] = set()
     for sub in _sub_goals(goal):
         goal_keys.update(sub.conditions)
-        unreachable = [k for k, v in sub.conditions.items() if not holds(k, v)]
+        unsat = [k for k, v in sub.conditions.items() if not is_satisfiable(v)]
+        if unsat:
+            desc = ", ".join(describe_condition(k, sub.conditions[k]) for k in unsat)
+            findings.append(
+                LintFinding(
+                    "unsatisfiable-predicate",
+                    LintSeverity.ERROR,
+                    f"Goal has unsatisfiable condition(s) ({desc}) that can "
+                    "never hold for any state.",
+                    (),
+                    tuple(unsat),
+                )
+            )
+        unsat_set = set(unsat)
+        unreachable = [
+            k
+            for k, v in sub.conditions.items()
+            if k not in unsat_set and not holds(k, v)
+        ]
         if unreachable:
             findings.append(
                 LintFinding(
@@ -285,8 +339,17 @@ def _result_keys(catalog: list[ActionSpec]) -> set[str]:
     return {k for k in keys if isinstance(k, str)}
 
 
-def _can_produce(produced: Mapping[str, list[Any]], key: str, value: Any) -> bool:
-    return any(v is _ANY or v == value for v in produced.get(key, ()))
+def _can_produce(produced: Mapping[str, list[Any]], key: str, cond: Any) -> bool:
+    can_present: bool | None = None
+    for v in produced.get(key, ()):
+        if v is _ANY:
+            if can_present is None:
+                can_present = is_satisfiable_when_present(cond)
+            if can_present:
+                return True
+        elif satisfied_by(cond, v):
+            return True
+    return False
 
 
 def _sub_goals(goal: GoalSpec | MultiGoal | None) -> list[GoalSpec]:
@@ -325,6 +388,28 @@ _RUNTIME_FIELDS = (
 )
 
 
+def _preconditions_weaker_or_equal(
+    winner_pre: Mapping[str, Any], loser_pre: Mapping[str, Any]
+) -> bool:
+    """True when every state satisfying *loser_pre* also satisfies *winner_pre*."""
+    for key, w_cond in winner_pre.items():
+        if key not in loser_pre:
+            return False
+        if not condition_implies(loser_pre[key], w_cond):
+            return False
+    return True
+
+
+def _effects_equal(
+    a_eff: Mapping[str, Any], b_eff: Mapping[str, Any], *, strict: bool
+) -> bool:
+    if len(a_eff) != len(b_eff) or a_eff.keys() != b_eff.keys():
+        return False
+    if strict:
+        return all(strict_key(a_eff[k]) == strict_key(b_eff[k]) for k in a_eff)
+    return dict(a_eff) == dict(b_eff)
+
+
 def _dominated(catalog: list[ActionSpec]) -> list[LintFinding]:
     """Actions another one beats outright: same effects, fewer needs, cheaper.
 
@@ -335,6 +420,7 @@ def _dominated(catalog: list[ActionSpec]) -> list[LintFinding]:
     out, and every field in :data:`_RUNTIME_FIELDS` must match.  Guards are
     configured on the graph, not the action, so lint cannot see them.
     """
+    strict_effects = any(a._has_predicates for a in catalog)
     plain = [
         a
         for a in catalog
@@ -355,8 +441,12 @@ def _dominated(catalog: list[ActionSpec]) -> list[LintFinding]:
             if winner is not loser
             and winner.name != loser.name
             and float(winner.cost) < float(loser.cost)  # type: ignore[arg-type]
-            and dict(winner.effects) == loser_effects  # type: ignore[arg-type]
-            and dict(winner.preconditions).items() <= dict(loser.preconditions).items()
+            and _effects_equal(
+                winner.effects, loser_effects, strict=strict_effects  # type: ignore[arg-type]
+            )
+            and _preconditions_weaker_or_equal(
+                winner.preconditions, loser.preconditions
+            )
             and all(getattr(winner, f) == getattr(loser, f) for f in _RUNTIME_FIELDS)
         ]
         if winners:
