@@ -103,7 +103,7 @@ class CostAccumulator(BaseCallbackHandler):
     Wire it on the LLM you call from your action's ``execute`` /
     ``aexecute``::
 
-        from langgoap import CostAccumulator
+        from langgoap.callbacks import CostAccumulator
         from langchain_openai import ChatOpenAI
 
         def research(world_state: dict) -> dict:

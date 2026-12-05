@@ -218,10 +218,12 @@ class TestRefineWithCsp:
         assert refined.metadata.csp is not None
 
     def test_exported_from_the_package(self) -> None:
+        # Moved out of the top level by #159; still resolves, with a warning.
         import langgoap
+        from langgoap.planner.strategy import refine_with_csp
 
-        assert "refine_with_csp" in langgoap.__all__
-        assert callable(langgoap.refine_with_csp)
+        with pytest.warns(DeprecationWarning, match="langgoap.planner.strategy"):
+            assert langgoap.refine_with_csp is refine_with_csp
 
 
 class TestExplicitStrategiesKeepTracing:

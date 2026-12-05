@@ -27,14 +27,8 @@ from typing import Any
 
 import pytest
 
-from langgoap import (
-    ActionSpec,
-    GoalPolicy,
-    GoalSpec,
-    GoapGraph,
-    MultiGoal,
-    NullTracer,
-)
+from langgoap import ActionSpec, GoalPolicy, GoalSpec, GoapGraph, MultiGoal
+from langgoap.tracing import NullTracer
 
 # ---------------------------------------------------------------------------
 # Deterministic stubs for GOAP mechanics tests.

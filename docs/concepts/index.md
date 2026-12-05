@@ -208,7 +208,7 @@ requires human approval always runs in a wave of its own so the
 
 When a goal carries `constraints`, `objectives`, `soft_goals` or
 `metrics` (`pipeline.needs_csp`), `GoapPlanner` routes through a
-two-phase pipeline (`langgoap.pipeline_plan`):
+two-phase pipeline (`langgoap.planner.pipeline.plan`):
 
 1. A\* produces a candidate plan ignoring constraints — the
    *construction heuristic*.
@@ -456,7 +456,9 @@ optimal) and `"h_ff"` / `"h_add"` (inadmissible: fewest expansions), or a
 heuristic written for the domain:
 
 ```python
-from langgoap import AStarStrategy, DomainHeuristic, evaluate_heuristic
+from langgoap import AStarStrategy
+from langgoap.planner.heuristic_eval import evaluate_heuristic
+from langgoap.planner.heuristics import DomainHeuristic
 
 def jobs_left(world_state, goal_conditions):
     return float(sum(1 for k, v in goal_conditions.items() if world_state.get(k) != v))

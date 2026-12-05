@@ -42,14 +42,14 @@ from tutorial_examples.task_assigning import (
     task_assigning_start,
 )
 
-from langgoap import (
-    CSPStatus,
+from langgoap import GoapGraph
+from langgoap.interpreter import (
     GoalInterpreter,
-    GoapGraph,
     InterpretedConstraint,
     InterpretedGoal,
     InterpretedObjective,
 )
+from langgoap.planner.csp import CSPStatus
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.score import HardSoftScore
 from langgoap.state import PlanningState

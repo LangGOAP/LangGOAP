@@ -38,11 +38,8 @@ from tutorial_examples.sql_query_agent import (
     sql_query_agent_start,
 )
 
-from langgoap import (
-    GoalInterpreter,
-    GoapGraph,
-    InterpretedGoal,
-)
+from langgoap import GoapGraph
+from langgoap.interpreter import GoalInterpreter, InterpretedGoal
 from langgoap.planner.astar import plan as astar_plan
 from langgoap.state import PlanningState
 from tests.conftest import FakeStructuredModel

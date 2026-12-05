@@ -417,7 +417,7 @@ class TestStateHelpers:
         assert isinstance(restored, GoalSpec) and restored.value == 1.0
 
     def test_strict_reading_raises_on_a_miss(self) -> None:
-        from langgoap import GoalUnavailableError
+        from langgoap.graph.state import GoalUnavailableError
 
         data = goal_to_state(GoalSpec(conditions={"p": True}, value=_nine))
         assert data is not None

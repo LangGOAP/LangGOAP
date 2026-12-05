@@ -15,9 +15,13 @@ from pathlib import Path
 import pytest
 
 import langgoap
+from docs.generate_api_index import module_groups
 from docs.generate_llms_txt import BASE_URL, build
+from langgoap.tracing import NullTracer
 
 PUBLIC = sorted(set(langgoap.__all__) - {"__version__"})
+#: ``(module, attribute)`` for every name documented under its module.
+BY_MODULE = [(module, a) for module, entries in module_groups() for _, a in entries]
 
 
 @pytest.fixture(scope="module")
@@ -47,6 +51,8 @@ def test_the_index_names_every_public_symbol_with_a_description(out: Path) -> No
 
     for name in PUBLIC:
         assert re.search(rf"^- \[{name}\]\(.*\)", text, re.M), name
+    for module, name in BY_MODULE:
+        assert re.search(rf"^- \[{re.escape(module)}\.{name}\]\(.*\)", text, re.M)
 
 
 def test_the_full_text_documents_every_public_symbol(out: Path) -> None:
@@ -54,6 +60,8 @@ def test_the_full_text_documents_every_public_symbol(out: Path) -> None:
 
     for name in PUBLIC:
         assert f"### langgoap.{name}" in text, name
+    for module, name in BY_MODULE:
+        assert f"### {module}.{name}\n" in text, name
 
 
 def test_the_full_text_mentions_every_public_module(out: Path) -> None:
@@ -105,7 +113,7 @@ def _generated_pages() -> set[str]:
     for block in re.findall(r"\.\. autosummary::\n(.*?)```", api_index, re.S):
         pages.update(
             f"api/generated/{name}.html"
-            for name in re.findall(r"^\s+(langgoap\.\w+)$", block, re.M)
+            for name in re.findall(r"^\s+(langgoap(?:\.\w+)+)$", block, re.M)
         )
     return pages
 
@@ -115,7 +123,7 @@ def test_every_link_in_the_index_points_at_a_generated_page(out: Path) -> None:
     links = re.findall(r"\]\(([^)]+)\)", text)
     pages = _generated_pages() | {"llms-full.txt"}  # written next to llms.txt
 
-    assert len(links) > len(PUBLIC)
+    assert len(links) > len(PUBLIC) + len(BY_MODULE)
     for link in links:
         assert link.startswith(BASE_URL), link
         assert link[len(BASE_URL) :] in pages, link
@@ -124,25 +132,39 @@ def test_every_link_in_the_index_points_at_a_generated_page(out: Path) -> None:
 def test_constants_link_to_the_api_index_with_their_own_description(
     out: Path,
 ) -> None:
+    import importlib
+
     text = (out / "llms.txt").read_text(encoding="utf-8")
-    constants = [name for name in PUBLIC if name.upper() == name]
+    constants = [(module, name) for module, name in BY_MODULE if name.upper() == name]
 
     assert constants
-    for name in constants:
-        line = next(l for l in text.splitlines() if l.startswith(f"- [{name}]"))
+    for module, name in constants:
+        label = f"{module}.{name}"
+        line = next(l for l in text.splitlines() if l.startswith(f"- [{label}]"))
         assert f"({BASE_URL}api/index.html)" in line, line
-        type_doc = inspect.getdoc(type(getattr(langgoap, name))) or ""
+        value = getattr(importlib.import_module(module), name)
+        type_doc = inspect.getdoc(type(value)) or ""
         if type_doc:
             assert type_doc.splitlines()[0] not in line, line
 
 
 @pytest.mark.parametrize(
-    "name", ["PlanningTracer", "ConditionResolver", "GoapState", "EffectFunction"]
+    "path",
+    [
+        "langgoap.PlanningTracer",
+        "langgoap.conditions.ConditionResolver",
+        "langgoap.GoapState",
+        "langgoap.actions.EffectFunction",
+    ],
 )
-def test_no_signature_claims_args_and_kwargs_that_do_not_exist(name: str) -> None:
+def test_no_signature_claims_args_and_kwargs_that_do_not_exist(path: str) -> None:
+    import importlib
+
     from docs.generate_llms_txt import _signature
 
-    assert "*args, **kwargs" not in _signature(name, getattr(langgoap, name))
+    module, _, name = path.rpartition(".")
+    obj = getattr(importlib.import_module(module), name)
+    assert "*args, **kwargs" not in _signature(name, obj)
 
 
 def test_protocols_print_as_protocol_classes() -> None:
@@ -165,8 +187,9 @@ def test_typed_dicts_print_their_fields() -> None:
 
 def test_callable_aliases_print_their_definition() -> None:
     from docs.generate_llms_txt import _signature
+    from langgoap.actions import EffectFunction
 
-    assert _signature("EffectFunction", langgoap.EffectFunction).startswith(
+    assert _signature("EffectFunction", EffectFunction).startswith(
         "EffectFunction = Callable["
     )
 
@@ -174,7 +197,7 @@ def test_callable_aliases_print_their_definition() -> None:
 def test_classes_without_an_init_print_an_empty_call() -> None:
     from docs.generate_llms_txt import _signature
 
-    assert _signature("NullTracer", langgoap.NullTracer) == "NullTracer()"
+    assert _signature("NullTracer", NullTracer) == "NullTracer()"
 
 
 def test_positional_only_parameters_keep_their_slash() -> None:

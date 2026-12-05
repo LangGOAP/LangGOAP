@@ -24,8 +24,9 @@ from tutorial_examples.cloud_balancing import (
 )
 from tutorial_examples.data.cloud_balancing_instance import PROCESSES, SERVERS
 
-from langgoap import ConstraintSpec, CSPStatus, GoalSpec, GoapGraph
+from langgoap import ConstraintSpec, GoalSpec, GoapGraph
 from langgoap.goals import ObjectiveDirection
+from langgoap.planner.csp import CSPStatus
 from langgoap.planner.pipeline import plan as pipeline_plan
 from langgoap.state import PlanningState
 from tests.parity import Driver

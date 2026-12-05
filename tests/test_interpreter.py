@@ -6,17 +6,16 @@ from types import MappingProxyType
 
 import pytest
 
-from langgoap import (
-    ActionSpec,
-    ConstraintSpec,
+from langgoap import ActionSpec, ConstraintSpec, GoalSpec
+from langgoap.interpreter import (
     GoalInterpreter,
-    GoalSpec,
     InterpretedConstraint,
     InterpretedGoal,
     InterpretedObjective,
-    ObjectiveDirection,
+    build_action_catalog,
+    to_goal_spec,
 )
-from langgoap.interpreter import build_action_catalog, to_goal_spec
+from langgoap.types import ObjectiveDirection
 from tests.conftest import FakeStructuredModel
 
 # ---------------------------------------------------------------------------

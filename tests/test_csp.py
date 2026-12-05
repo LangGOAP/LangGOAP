@@ -8,19 +8,12 @@ from typing import Any
 
 import pytest
 
-from langgoap import (
-    ActionSpec,
-    ConstraintSpec,
+from langgoap import ActionSpec, ConstraintSpec, GoalSpec, Maximize, Minimize
+from langgoap.planner.csp import (
     CSPMetadata,
     CSPStatus,
-    GoalSpec,
-    Maximize,
-    Minimize,
-    ObjectiveDirection,
     ResourceUsage,
     ScheduleEntry,
-)
-from langgoap.planner.csp import (
     build_dependency_graph,
     compute_resource_totals,
     optimize_plans,
@@ -28,6 +21,7 @@ from langgoap.planner.csp import (
     validate_plan,
 )
 from langgoap.planner.types import Plan
+from langgoap.types import ObjectiveDirection
 from tests.conftest import make_action, make_plan
 
 # ---------------------------------------------------------------------------

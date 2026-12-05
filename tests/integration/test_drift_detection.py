@@ -15,14 +15,8 @@ from typing import Any
 
 import pytest
 
-from langgoap import (
-    ActionSpec,
-    DriftTracer,
-    FunctionalSensor,
-    GoalSpec,
-    GoapGraph,
-    detect_drift,
-)
+from langgoap import ActionSpec, FunctionalSensor, GoalSpec, GoapGraph
+from langgoap.drift import DriftTracer, detect_drift
 
 WEATHER = ["storm", "clear"] * 5  # ten runs
 GOAL = GoalSpec({"driver_assigned": True})

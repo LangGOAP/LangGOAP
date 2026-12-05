@@ -234,8 +234,8 @@ Requires Python 3.10+.
   optimization, and the LangGraph-native execution model.
 - **[Examples](examples/index.md)** — 22 tutorial notebooks and
   12 basics notebooks.
-- **[API reference](api/index.md)** — every symbol in the public
-  `langgoap.__all__`.
+- **[API reference](api/index.md)** — the core API in `langgoap.__all__`,
+  then every other public name under its module.
 
 ```{toctree}
 :maxdepth: 2

@@ -27,15 +27,10 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from langgoap import (
-    ActionSpec,
-    FunctionalSensor,
-    GoalSpec,
-    GoapGraph,
-    NullTracer,
-    current_idempotency_key,
-)
+from langgoap import ActionSpec, FunctionalSensor, GoalSpec, GoapGraph
 from langgoap.guards import GuardResult
+from langgoap.idempotency import current_idempotency_key
+from langgoap.tracing import NullTracer
 from tests.parity import Do, Notify, Resume, Start
 
 

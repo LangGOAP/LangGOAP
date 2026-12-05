@@ -258,7 +258,7 @@ class GoapGraph:
         on_stop: ``(thread_id, state) -> None`` called whenever a run made
             through the thread API stops: at the goal, at a wait, at a
             question for a person, or on failure.
-        strict_contracts: Raise :class:`~langgoap.ActionContractError` when an
+        strict_contracts: Raise :class:`~langgoap.actions.ActionContractError` when an
             action breaks its declared contract (#137): under
             ``effect_mode="declared"``, a returned dict that does not set a
             declared effect key.  Without it the action is recorded with

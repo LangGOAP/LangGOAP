@@ -161,7 +161,7 @@ class ActionSpec:
             whose event it does not listen to runs no sensor and no graph.
             ``None`` (the default) looks at every event.  See :meth:`wait`.
         idempotent: ``True`` when running the action twice has the effect of
-            running it once (it passes :func:`~langgoap.current_idempotency_key`
+            running it once (it passes :func:`~langgoap.idempotency.current_idempotency_key`
             to a provider that dedupes, say).  A run resumed into the action
             after a crash or an interrupt re-runs it without reconciling.
             An ``ActionQos(idempotent=True)`` counts too.

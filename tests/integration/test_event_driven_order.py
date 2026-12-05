@@ -18,8 +18,8 @@ from typing import Any
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel
 
-from langgoap import ActionSpec, GoapGraph, NullTracer
-from langgoap.tracing import current_thread_id
+from langgoap import ActionSpec, GoapGraph
+from langgoap.tracing import NullTracer, current_thread_id
 from tests.parity import Do, Notify, Resume, Start
 
 

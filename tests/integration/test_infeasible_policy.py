@@ -20,9 +20,9 @@ from langgoap import (
     GoalPolicy,
     GoalSpec,
     GoapGraph,
-    StuckHandlerResult,
 )
 from langgoap.planner.csp import CSPStatus
+from langgoap.stuck import StuckHandlerResult
 
 CAP = 2.0
 

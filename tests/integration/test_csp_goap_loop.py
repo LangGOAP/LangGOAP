@@ -9,8 +9,9 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
-from langgoap import ConstraintSpec, CSPStatus, GoalSpec, Maximize, Minimize
+from langgoap import ConstraintSpec, GoalSpec, Maximize, Minimize
 from langgoap.graph.builder import GoapGraph
+from langgoap.planner.csp import CSPStatus
 from tests.conftest import make_action
 from tests.parity import Driver
 

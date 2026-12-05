@@ -1,7 +1,18 @@
-"""LangGOAP: Goal-Oriented Action Planning framework for LangGraph."""
+"""LangGOAP: Goal-Oriented Action Planning framework for LangGraph.
 
+The top-level package exports the core API (``__all__``).  Everything else
+lives in its module (``langgoap.planner``, ``langgoap.termination``,
+``langgoap.tracing``, ...).  Names that used to be exported here keep
+working for one minor release with a ``DeprecationWarning`` that gives the
+new import path (#159); see :data:`langgoap._moved.MOVED`.
+"""
+
+import importlib
 import logging
+import warnings
+from typing import Any
 
+from langgoap._moved import MOVED
 from langgoap._version import __version__
 
 
@@ -25,458 +36,125 @@ def set_log_level(level: str | int) -> None:
     logging.getLogger("langgoap").setLevel(level)
 
 
-from langgoap.actions import (
-    ActionContractError,
-    ActionSpec,
-    EffectFunction,
-    GoapAction,
-    goap_action,
-)
-from langgoap.calibration import (
-    DURATION_MS,
-    ActionStats,
-    CalibrationDiff,
-    CalibrationSnapshot,
-    CalibrationTracer,
-    CostMetric,
-    EmpiricalTransitionModel,
-    build_snapshot,
-)
-from langgoap.callbacks import (
-    DEFAULT_COST_PER_1K_TOKENS,
-    CostAccumulator,
-    current_llm_role,
-    llm_role,
-)
-from langgoap.conditions import (
-    AsyncConditionResolver,
-    ConditionResolver,
-    ConditionStatus,
-    FunctionalConditionResolver,
-    PromptConditionResolver,
-    aresolve_conditions,
-    resolve_conditions,
-)
-from langgoap.constraints import (
-    BuilderOutput,
-    ChainOutput,
-    ConstraintBuilder,
-    ConstraintChain,
-)
-from langgoap.drift import DriftFinding, DriftReport, DriftTracer, detect_drift
-from langgoap.goals import (
-    ConstraintSpec,
-    Goal,
-    GoalPolicy,
-    GoalSpec,
-    MultiGoal,
-    SoftGoal,
-)
+from langgoap.actions import ActionSpec, GoapAction, goap_action
+from langgoap.goals import ConstraintSpec, GoalPolicy, GoalSpec, MultiGoal, SoftGoal
 from langgoap.graph.builder import GoapGraph
-from langgoap.graph.nodes import (
-    GoapExecutor,
-    GoapObserver,
-    GoapPlanner,
-    ParallelGoapExecutor,
-    async_execute_action,
-)
 from langgoap.graph.options import GoapOptions
 from langgoap.graph.state import (
     ActionResult,
-    GoalUnavailableError,
     GoapResult,
     GoapState,
-    GoapStateChannels,
     rehydrate_state,
     successful_action_names,
 )
-from langgoap.graph.stream_events import STREAM_EVENTS, GoapStreamEvent
-from langgoap.guards import (
-    ActionGuard,
-    AsyncActionGuard,
-    FunctionalGuard,
-    GuardResult,
-    GuardSeverity,
-    has_blocking_failure,
-    run_guards_async,
-    run_guards_sync,
-)
-from langgoap.history import (
-    ExecutionRecord,
-    StoreExecutionHistory,
-    compute_goal_hash,
-)
-from langgoap.idempotency import current_idempotency_key
-from langgoap.integrations import (
-    ActionOverrides,
-    EffectValidator,
-    GoapSubgraph,
-    add_goap_subgraph,
-    create_goap_agent,
-    create_goap_subagent,
-    create_goap_tool,
-    format_goap_result,
-    goapify_tool,
-    scaffold_deployment,
-)
-from langgoap.interpreter import (
-    GoalInterpreter,
-    InterpretedConstraint,
-    InterpretedGoal,
-    InterpretedObjective,
-)
-from langgoap.lint import LintFinding, LintSeverity, validate_domain
-from langgoap.planner.agents import AgentModel, UniformRandomAgentModel
+from langgoap.guards import FunctionalGuard, GuardResult, GuardSeverity
+from langgoap.history import StoreExecutionHistory
+from langgoap.integrations.prebuilt import create_goap_agent
+from langgoap.integrations.subgraph import GoapSubgraph, add_goap_subgraph
+from langgoap.integrations.tools import ActionOverrides, goapify_tool
 from langgoap.planner.astar import plan
-from langgoap.planner.costs import NondeterministicCostError
-from langgoap.planner.csp import (
-    CSPMetadata,
-    CSPStatus,
-    ResourceUsage,
-    ScheduleEntry,
-    pareto_plans,
-)
-from langgoap.planner.explain import (
-    InfeasibilityExplanation,
-    NoPlanExplanation,
-    ResourceShortfall,
-    explain_infeasibility,
-    explain_no_plan,
-)
-from langgoap.planner.heuristic_eval import HeuristicReport, evaluate_heuristic
-from langgoap.planner.heuristics import DomainHeuristic
-from langgoap.planner.mcts import (
-    HeuristicRollout,
-    MCTSExploration,
-    MCTSReuseConfig,
-    MCTSStrategy,
-    MCTSTracingConfig,
-    RandomRollout,
-    RolloutPolicy,
-    ScalarHeuristic,
-    StochasticRollout,
-)
-from langgoap.planner.metrics import (
-    MinimizeFinalStateExpression,
-    MinimizeTrajectoryMax,
-    MinimizeTrajectorySum,
-    PlanQualityMetric,
-)
-from langgoap.planner.pipeline import plan as pipeline_plan
-from langgoap.planner.repair import RepairResult, RepairStrategy, repair_plan
-from langgoap.planner.router import (
-    ProblemFeatures,
-    RuleBasedClassifier,
-    StrategyClassifier,
-    StrategyRouter,
-    extract_features,
-)
+from langgoap.planner.explain import explain_no_plan
+from langgoap.planner.mcts import MCTSStrategy
+from langgoap.planner.router import StrategyRouter
 from langgoap.planner.strategy import (
     AnytimePlanningStrategy,
     AStarStrategy,
-    CSPRefinementStrategy,
-    LazyDecompositionStrategy,
     PlanningStrategy,
     TwoPhasePipelineStrategy,
-    refine_with_csp,
 )
-from langgoap.planner.transitions import (
-    DeterministicTransitionModel,
-    DivergencePolicy,
-    TransitionModel,
-    assert_expected_matches_declared,
-)
-from langgoap.planner.types import Plan, PlanMetadata
-from langgoap.planner.utility import (
-    NIRVANA_NAME,
-    NirvanaGoal,
-    UtilityStrategy,
-    is_nirvana,
-)
-from langgoap.qos import DEFAULT_RETRY_POLICY, FIRE_ONCE, ActionQos
-from langgoap.reflexion import Reflection, ReflexionTracer
-from langgoap.score import BendableScore, HardSoftScore, Score, SimpleScore
-from langgoap.sensors import (
-    AsyncSensor,
-    FunctionalSensor,
-    Sensor,
-    run_sensors_async,
-    run_sensors_sync,
-)
-from langgoap.state import PlanningState, infer_start_state
-from langgoap.stuck import (
-    AsyncStuckHandler,
-    FunctionalStuckHandler,
-    MulticastStuckHandler,
-    StuckHandler,
-    StuckHandlerResult,
-    StuckHandlingResultCode,
-)
-from langgoap.termination import (
-    AllOfPolicy,
-    EarlyTermination,
-    FirstOfPolicy,
-    MaxActionsPolicy,
-    MaxCostPolicy,
-    MaxLLMCallsPolicy,
-    MaxTokensPolicy,
-    MaxWallClockPolicy,
-    OnStuckPolicy,
-    TerminationPolicy,
-)
-from langgoap.tracing import (
-    DecisionLogTracer,
-    LangSmithTracer,
-    LoggingTracer,
-    MultiTracer,
-    NullTracer,
-    OpenTelemetryTracer,
-    PlanningTracer,
-    SafeTracerProxy,
-    current_thread_id,
-)
-from langgoap.types import (
-    CostFunction,
-    FailureKind,
-    Maximize,
-    Minimize,
-    ObjectiveDirection,
-    ReplanKind,
-    ReplanStrategy,
-)
-from langgoap.viz import (
-    render_ascii,
-    render_ascii_gantt,
-    render_dot,
-    render_mermaid,
-    render_mermaid_gantt,
-    visualize,
-)
+from langgoap.planner.types import Plan
+from langgoap.qos import ActionQos
+from langgoap.score import BendableScore, HardSoftScore, SimpleScore
+from langgoap.sensors import FunctionalSensor
+from langgoap.state import PlanningState
+from langgoap.stuck import FunctionalStuckHandler
+from langgoap.tracing import LangSmithTracer, LoggingTracer, PlanningTracer
+from langgoap.types import FailureKind, Maximize, Minimize
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve a name moved out of the top level, with a deprecation warning."""
+    home = MOVED.get(name)
+    if home is None:
+        raise AttributeError(f"module 'langgoap' has no attribute {name!r}")
+    module, _, attribute = home.partition(":")
+    attribute = attribute or name
+    hint = (
+        f"from {module} import {attribute}"
+        if attribute == name
+        else f"from {module} import {attribute} as {name}"
+    )
+    warnings.warn(
+        f"Importing {name!r} from 'langgoap' is deprecated and will stop "
+        f"working in the next minor release; use `{hint}` (#159).",
+        DeprecationWarning,
+        # warnings skips importlib's frames, so ``from langgoap import X``
+        # (which asks twice) points both warnings at the caller's line.
+        stacklevel=2,
+    )
+    return getattr(importlib.import_module(module), attribute)
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
 
 __all__ = [
+    # Package
     "__version__",
     "set_log_level",
     # Actions
-    "ActionContractError",
     "ActionSpec",
-    "EffectFunction",
-    "GoapAction",
     "goap_action",
-    # Conditions (three-valued logic + LLM-evaluated conditions)
-    "AsyncConditionResolver",
-    "ConditionResolver",
-    "ConditionStatus",
-    "FunctionalConditionResolver",
-    "PromptConditionResolver",
-    "aresolve_conditions",
-    "resolve_conditions",
+    "GoapAction",
+    "ActionQos",
     # Goals
-    "ConstraintSpec",
-    "Goal",
     "GoalSpec",
     "GoalPolicy",
     "MultiGoal",
+    "ConstraintSpec",
     "SoftGoal",
-    # Constraint builder
-    "BuilderOutput",
-    "ChainOutput",
-    "ConstraintBuilder",
-    "ConstraintChain",
-    # Integrations (low-code LangGraph on-ramp)
-    "EffectValidator",
-    "create_goap_agent",
-    "ActionOverrides",
-    "GoapOptions",
-    "create_goap_tool",
-    "create_goap_subagent",
-    "format_goap_result",
-    "goapify_tool",
-    "GoapSubgraph",
-    "add_goap_subgraph",
-    "scaffold_deployment",
-    # Interpreter
-    "GoalInterpreter",
-    "InterpretedConstraint",
-    "InterpretedGoal",
-    "InterpretedObjective",
-    # Domain lint
-    "LintFinding",
-    "LintSeverity",
-    "validate_domain",
-    # Graph
-    "async_execute_action",
+    "Minimize",
+    "Maximize",
+    # Graph and state
     "GoapGraph",
-    "GoapPlanner",
-    "GoapExecutor",
-    "GoapObserver",
-    "ParallelGoapExecutor",
+    "GoapOptions",
     "GoapState",
     "GoapResult",
-    "GoapStateChannels",
-    "GoalUnavailableError",
     "ActionResult",
+    "FailureKind",
+    "PlanningState",
     "rehydrate_state",
     "successful_action_names",
     # Planning
-    "PlanQualityMetric",
-    "MinimizeFinalStateExpression",
-    "MinimizeTrajectorySum",
-    "MinimizeTrajectoryMax",
     "plan",
-    "DomainHeuristic",
-    "HeuristicReport",
-    "evaluate_heuristic",
-    "pipeline_plan",
     "Plan",
-    "PlanMetadata",
-    "PlanningState",
-    "infer_start_state",
-    # Planning strategies
     "PlanningStrategy",
     "AStarStrategy",
-    "AnytimePlanningStrategy",
-    "CSPRefinementStrategy",
-    "refine_with_csp",
-    "LazyDecompositionStrategy",
-    "MCTSStrategy",
-    "MCTSExploration",
-    "MCTSReuseConfig",
-    "MCTSTracingConfig",
-    "RepairStrategy",
-    "RepairResult",
-    "repair_plan",
     "TwoPhasePipelineStrategy",
-    "AgentModel",
-    "UniformRandomAgentModel",
-    "ScalarHeuristic",
-    "RolloutPolicy",
-    "RandomRollout",
-    "HeuristicRollout",
-    "StochasticRollout",
-    # Utility (greedy) planner
-    "NIRVANA_NAME",
-    "NirvanaGoal",
-    "UtilityStrategy",
-    "is_nirvana",
-    # Router
-    "ProblemFeatures",
-    "RuleBasedClassifier",
-    "StrategyClassifier",
+    "AnytimePlanningStrategy",
+    "MCTSStrategy",
     "StrategyRouter",
-    "extract_features",
-    # Transition models
-    "DeterministicTransitionModel",
-    "DivergencePolicy",
-    "TransitionModel",
-    "assert_expected_matches_declared",
-    # Guards
-    "ActionGuard",
-    "AsyncActionGuard",
-    "FunctionalGuard",
-    "GuardResult",
-    "GuardSeverity",
-    "has_blocking_failure",
-    "run_guards_async",
-    "run_guards_sync",
-    # LLM cost / token accounting
-    "CostAccumulator",
-    "llm_role",
-    "current_llm_role",
-    "DEFAULT_COST_PER_1K_TOKENS",
-    # Action QoS / retry policy
-    "ActionQos",
-    "DEFAULT_RETRY_POLICY",
-    "FIRE_ONCE",
-    # Stuck-handler protocol
-    "FunctionalStuckHandler",
-    "MulticastStuckHandler",
-    "StuckHandler",
-    "AsyncStuckHandler",
-    "StuckHandlerResult",
-    "StuckHandlingResultCode",
-    # Early-termination policies
-    "AllOfPolicy",
-    "EarlyTermination",
-    "FirstOfPolicy",
-    "MaxActionsPolicy",
-    "MaxCostPolicy",
-    "MaxLLMCallsPolicy",
-    "MaxTokensPolicy",
-    "MaxWallClockPolicy",
-    "OnStuckPolicy",
-    "TerminationPolicy",
+    "explain_no_plan",
     # Scores
-    "Score",
     "SimpleScore",
     "HardSoftScore",
     "BendableScore",
-    # CSP
-    "CSPMetadata",
-    "CSPStatus",
-    "ResourceUsage",
-    "ScheduleEntry",
-    "pareto_plans",
-    # Plan explanation
-    "InfeasibilityExplanation",
-    "NoPlanExplanation",
-    "NondeterministicCostError",
-    "ResourceShortfall",
-    "explain_infeasibility",
-    "explain_no_plan",
-    # Types
-    "CostFunction",
-    "Maximize",
-    "Minimize",
-    "ObjectiveDirection",
-    "FailureKind",
-    "ReplanKind",
-    "ReplanStrategy",
-    # Visualization
-    "render_mermaid",
-    "render_mermaid_gantt",
-    "render_dot",
-    "render_ascii",
-    "render_ascii_gantt",
-    "visualize",
-    # Tracing
-    "SafeTracerProxy",
-    "PlanningTracer",
-    "NullTracer",
-    "LoggingTracer",
-    "MultiTracer",
-    "LangSmithTracer",
-    "OpenTelemetryTracer",
-    "DecisionLogTracer",
-    "current_thread_id",
-    # Stream events
-    "GoapStreamEvent",
-    "STREAM_EVENTS",
-    "current_idempotency_key",
-    # Calibration (measured costs and outcomes from real runs)
-    "ActionStats",
-    "CalibrationDiff",
-    "CalibrationSnapshot",
-    "CalibrationTracer",
-    "CostMetric",
-    "DURATION_MS",
-    "EmpiricalTransitionModel",
-    "build_snapshot",
-    # Execution history
-    "ExecutionRecord",
-    "StoreExecutionHistory",
-    "compute_goal_hash",
-    # Drift detection
-    "DriftFinding",
-    "DriftReport",
-    "DriftTracer",
-    "detect_drift",
-    # Sensors
-    "Sensor",
-    "AsyncSensor",
+    # On-ramps
+    "create_goap_agent",
+    "ActionOverrides",
+    "goapify_tool",
+    "GoapSubgraph",
+    "add_goap_subgraph",
+    # Runtime
     "FunctionalSensor",
-    "run_sensors_sync",
-    "run_sensors_async",
-    # Reflexion
-    "Reflection",
-    "ReflexionTracer",
+    "FunctionalGuard",
+    "GuardResult",
+    "GuardSeverity",
+    "FunctionalStuckHandler",
+    "StoreExecutionHistory",
+    # Tracing
+    "PlanningTracer",
+    "LoggingTracer",
+    "LangSmithTracer",
 ]
