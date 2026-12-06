@@ -700,6 +700,15 @@ such bound: a goal it cannot reach is given up after
 `UNBOUNDED_NUMERIC_NODE_LIMIT` expansions, with a warning. Floats add with
 rounding error, so count in integers or `Fraction`s.
 
+When actions assign many numbers to a key that its conditions only compare
+with a few constants (setpoints, timeouts, scores), `plan(...,
+fold_intervals=True)` or `AStarStrategy(fold_intervals=True)` lets the
+search treat two numbers in the same interval between those constants as
+one state: `x = 21` and `x = 37` are the same under `x >= 20`. The plan is
+still optimal and keeps the real values. It is off by default because it
+costs a little per node where there is nothing to fold; a key a cost reads,
+or any key while a dynamic effect is in play, is never folded.
+
 See `docs/design/condition-predicates.md` for the design.
 
 ## Sensors, guards and condition resolvers

@@ -17,8 +17,10 @@ import heapq
 import logging
 import math
 import time
+from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from typing import Any, Literal, cast
 
 from langgoap.actions import ActionSpec
@@ -261,6 +263,8 @@ def _conditions_key(state: PlanningState) -> Any:
 #: The number key a state is folded to, beyond the conditions' last bound.
 _ABOVE = "__above__"
 _BELOW = "__below__"
+#: Marks an interval index in a folded state key (phase 6).
+_INTERVAL = "__interval__"
 
 
 #: Expansions after which a search over a numeric key that both grows and
@@ -290,21 +294,44 @@ class _NumericStateKey:
     are listed in :attr:`unbounded`, and the search gives up after
     :data:`UNBOUNDED_NUMERIC_NODE_LIMIT` expansions.  Other values are keyed
     by type, as for predicates.
+
+    With ``intervals=True`` (``plan(..., fold_intervals=True)``, phase 6) a
+    key that actions only *assign* numbers to is folded too: two numbers in
+    the same interval between the constants its conditions mention (each
+    constant its own interval) meet the same conditions, now and after any
+    action, since an assignment does not read the old value.  That is exact
+    as well.  A counted key keeps the fold above: between two bounds, the
+    number of increments left to the next one still matters, so folding it
+    there would merge states that are not equivalent.
     """
 
-    __slots__ = ("_folds", "unbounded")
+    __slots__ = ("_folds", "_intervals", "raw", "unbounded")
 
     def __init__(
-        self, folds: dict[str, tuple[str, Any]], unbounded: frozenset[str]
+        self,
+        folds: dict[str, tuple[str, Any]],
+        unbounded: frozenset[str],
+        intervals: dict[str, list[Any]] | None = None,
     ) -> None:
         self._folds = folds
+        self._intervals = intervals or {}
         self.unbounded = unbounded
+        #: Set when membership is exact (:func:`_membership_is_exact`): values
+        #: then key states as they are, with no type tag.
+        self.raw = False
+
+    @property
+    def folds_anything(self) -> bool:
+        """Whether this key differs from the state itself."""
+        return bool(self._folds or self._intervals)
 
     @classmethod
     def build(
         cls,
         goal_conditions: Mapping[str, Any],
         actions: list[ActionSpec],
+        *,
+        intervals: bool = False,
     ) -> _NumericStateKey:
         steps: dict[str, list[NumericEffect]] = {}
         conditions: dict[str, list[Any]] = {}
@@ -313,6 +340,7 @@ class _NumericStateKey:
         # A dynamic effect may read any number raw, or count it either way.
         raw_reader = False
         cost_keys: set[str] = set()
+        assigned: set[str] = set()
         for a in actions:
             for k, v in a.preconditions.items():
                 conditions.setdefault(k, []).append(v)
@@ -327,6 +355,8 @@ class _NumericStateKey:
             for k, v in cast(Mapping[str, Any], a.effects).items():
                 if isinstance(v, NumericEffect):
                     steps.setdefault(k, []).append(v)
+                elif _finite_number(v):
+                    assigned.add(k)
         folds: dict[str, tuple[str, Any]] = {}
         unbounded: set[str] = set()
         for k, effects in steps.items():
@@ -341,11 +371,20 @@ class _NumericStateKey:
                 folds[k] = (_ABOVE, max(consts))
             else:
                 folds[k] = (_BELOW, min(consts))
-        return cls(folds, frozenset(unbounded))
+        cuts: dict[str, list[Any]] = {}
+        if intervals and not raw_reader:
+            for k in assigned - steps.keys() - cost_keys:
+                cuts[k] = sorted(
+                    {_as_float(c) for c in numeric_constants(conditions.get(k, ()))}
+                )
+        return cls(folds, frozenset(unbounded), cuts)
 
     def __call__(self, state: PlanningState) -> Any:
         folds = self._folds
-        out = []
+        cuts = self._intervals
+        if self.raw and not folds:
+            return self._intervals_only(state)
+        out: list[tuple[str, Any]] = []
         for k, v in state.conditions:
             fold = folds.get(k)
             if fold is not None and _finite_number(v):
@@ -353,8 +392,37 @@ class _NumericStateKey:
                 if bound is None or (v > bound if side == _ABOVE else v < bound):
                     out.append((k, side))
                     continue
+            points = cuts.get(k)
+            if points is not None and _finite_number(v):
+                # Interval 2i lies below points[i]; 2i + 1 is points[i] itself.
+                i = bisect_left(points, v)
+                on = i < len(points) and points[i] == v
+                out.append((k, (_INTERVAL, 2 * i + on)))
+                continue
             out.append((k, strict_key(v)))
         return frozenset(out)
+
+    def _intervals_only(self, state: PlanningState) -> Any:
+        """:meth:`__call__` when membership is exact: unfolded pairs as they are."""
+        cuts = self._intervals
+        out: list[tuple[str, Any]] = []
+        append = out.append
+        for kv in state.conditions:
+            points = cuts.get(kv[0])
+            v = kv[1]
+            if points is not None and type(v) in (int, float) and math.isfinite(v):
+                i = bisect_left(points, v)
+                on = i < len(points) and points[i] == v
+                append((kv[0], (_INTERVAL, 2 * i + on)))
+            else:
+                append(kv)
+        return frozenset(out)
+
+
+def _as_float(value: Fraction) -> Any:
+    """``value`` as a float when that is exact (faster to compare), else as is."""
+    as_float = float(value)
+    return as_float if as_float == value else value
 
 
 def _finite_number(value: Any) -> bool:
@@ -717,6 +785,7 @@ def _search(
     memo: CostMemo | None = None,
     heuristic: HeuristicSpec = "auto",
     partial_order_reduction: PartialOrderReduction = "auto",
+    fold_intervals: bool = False,
 ) -> tuple[Plan | None, int]:
     """One A* search, choosing its heuristic and pruning (#156).
 
@@ -736,6 +805,7 @@ def _search(
         attempt=attempt,
         weight=weight,
         memo=memo,
+        fold_intervals=fold_intervals,
     )
     if heuristic != "auto":
         return _search_once(
@@ -805,6 +875,7 @@ def _search_once(
     heuristic: HeuristicSpec = "goal_count",
     prune: bool = False,
     node_budget: int | None = None,
+    fold_intervals: bool = False,
 ) -> tuple[Plan | None, int]:
     """Core A* search loop.
 
@@ -949,9 +1020,13 @@ def _search_once(
     )
     node_limit: int | None = None
     unbounded: list[str] = []
-    if any(a._has_numeric_effects for a in sorted_actions):
-        numeric_key = _NumericStateKey.build(goal_conditions, sorted_actions)
-        state_key = numeric_key
+    if fold_intervals or any(a._has_numeric_effects for a in sorted_actions):
+        numeric_key = _NumericStateKey.build(
+            goal_conditions, sorted_actions, intervals=fold_intervals
+        )
+        numeric_key.raw = exact
+        if numeric_key.folds_anything:
+            state_key = numeric_key
         unbounded = sorted(numeric_key.unbounded)
         if unbounded:
             node_limit = UNBOUNDED_NUMERIC_NODE_LIMIT
@@ -1207,6 +1282,7 @@ def _run_search(
     memo: CostMemo | None = None,
     heuristic: HeuristicSpec = "auto",
     partial_order_reduction: PartialOrderReduction = "auto",
+    fold_intervals: bool = False,
     weight: float = 1.0,
 ) -> tuple[Plan | None, int]:
     """One logical search: plain/weighted A* without a deadline, anytime A* with one.
@@ -1233,6 +1309,7 @@ def _run_search(
             memo=memo,
             heuristic=heuristic,
             partial_order_reduction=partial_order_reduction,
+            fold_intervals=fold_intervals,
         )
     best: Plan | None = None
     total = 0
@@ -1252,6 +1329,7 @@ def _run_search(
             memo=memo,
             heuristic=heuristic,
             partial_order_reduction=partial_order_reduction,
+            fold_intervals=fold_intervals,
         )
         total += n
         if result is None:
@@ -1276,6 +1354,7 @@ def plan(
     blacklist_fallback: bool | None = None,
     heuristic: HeuristicSpec = "auto",
     partial_order_reduction: PartialOrderReduction = "auto",
+    fold_intervals: bool = False,
     weight: float = 1.0,
 ) -> Plan | None:
     """Find an optimal (or weighted/anytime) action sequence from start to goal using A*.
@@ -1324,6 +1403,16 @@ def plan(
             for the rest of a search that it prunes almost nothing of.
         weight: Heuristic inflation factor ``f = g + weight * h`` when
             ``time_budget_ms`` is ``None`` (default ``1.0`` = optimal).
+        fold_intervals: Treat two numbers that actions assign to a key as
+            one search state when they fall in the same interval between
+            the constants that key's conditions mention (``x = 21`` and
+            ``x = 37`` under ``x >= 20``; #157).  Exact, so plans stay
+            optimal; the plan keeps the real values.  Pays when actions
+            assign many numbers no condition tells apart, and costs a
+            little per node otherwise (see
+            ``tests/benchmarks/test_interval_folding_bench.py``).  Not
+            applied to a key a cost reads, nor with dynamic effects or a
+            callable cost without ``cost_keys``.  Default ``False``.
 
     Returns:
         A Plan if a path exists, None if the goal is unreachable.
@@ -1385,6 +1474,7 @@ def plan(
             memo=memo,
             heuristic=heuristic,
             partial_order_reduction=partial_order_reduction,
+            fold_intervals=fold_intervals,
             weight=weight,
         )
         if result is not None or not blacklist_fallback:
@@ -1405,6 +1495,7 @@ def plan(
             memo=memo,
             heuristic=heuristic,
             partial_order_reduction=partial_order_reduction,
+            fold_intervals=fold_intervals,
             weight=weight,
         )
         _emit_complete(result is not None, n1 + n2)
@@ -1424,6 +1515,7 @@ def plan(
         memo=memo,
         heuristic=heuristic,
         partial_order_reduction=partial_order_reduction,
+        fold_intervals=fold_intervals,
         weight=weight,
     )
     _emit_complete(result is not None, n)

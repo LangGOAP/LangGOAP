@@ -1,7 +1,7 @@
 # Design: condition predicates, numeric effects and closed-world goals
 
-Status: phases 1 to 5 are implemented (issue #157); see "Phasing". This
-document fixes the semantics and the order of work.
+Status: implemented (issue #157, phases 1 to 6); see "Phasing". This
+document fixes the semantics and records the order of work.
 
 ## Problem
 
@@ -170,10 +170,23 @@ the frozenset membership test, so the default path costs nothing extra.
 `PlanningState` stays a `frozenset` of `(key, value)` pairs. For a numeric
 key used by threshold predicates, the planner may fold values into the
 intervals the thresholds define. For example, with `Ge(20)` and `Lt(5)` on
-`wait_minutes`, the intervals are `<5`, `5..19` and `>=20`. Folding happens
-in the search's duplicate detection only; the expected states recorded in
-a `Plan` keep real values. Folding is an optimization behind a flag in the
-first release, measured by a benchmark before it is enabled by default.
+`wait_minutes`, the intervals are `<5`, `5`, `5..20`, `20` and `>20` (each
+constant is its own interval, so a plain `{"x": 5}` condition still tells `5`
+from `6`). Folding happens in the search's duplicate detection only; the
+expected states recorded in a `Plan` keep real values. It is behind
+`plan(..., fold_intervals=True)` (and `AStarStrategy(fold_intervals=True)`),
+off by default: `tests/benchmarks/test_interval_folding_bench.py` shows it
+pays when actions assign many numbers no condition tells apart and costs a
+little per node otherwise.
+
+Folding is exact only for keys that actions *assign*: an assignment does not
+read the old value, so two numbers in one interval meet the same conditions
+now and after any action. It is not applied to a key a cost function reads
+(`cost_keys`, or a callable cost without them), nor when a dynamic effect is
+in play. A key changed by `Inc`/`Dec` keeps phase 4's fold beyond its last
+bound and is not folded between bounds: `x = 1` and `x = 2` lie in one
+interval of `x >= 3`, but one `Inc(1)` takes only the second across, so
+merging them would lose plans.
 
 A `frozenset` compares `0 == False` and `1 == True`, so `{k: 0}` and
 `{k: False}` would be one state. Since phase 5 `PlanningState.__eq__`
@@ -217,7 +230,8 @@ Each phase is one PR with its own integration tests, written first, and
    executor's conflict check, the thread runtime's resume diff). Done in
    phase 5, in one release.
 6. **Interval folding** behind a flag, with a benchmark in
-   `tests/benchmarks/`.
+   `tests/benchmarks/`. Done in phase 6: `fold_intervals=True` on `plan()`
+   and `AStarStrategy`, for assignment-only numeric keys; off by default.
 
 ## Alternatives considered
 
