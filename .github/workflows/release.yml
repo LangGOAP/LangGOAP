@@ -258,7 +258,7 @@ jobs:
                   pkg, ver = match.groups()
                   # Skip packages with complex constraints, or whose lower bound
                   # is not a published exact version (e.g. ortools releases as
-                  # 9.X.YYYY, never as plain 9.8).
+                  # 9.X.YYYY, never as plain 9.9).
                   if pkg not in ['langgraph', 'ortools']:
                       min_versions.append(f'{pkg}=={ver}')
 

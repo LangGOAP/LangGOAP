@@ -32,17 +32,17 @@ classifiers = [
 
 dependencies = [
     "click>=8.1.7",
-    "langchain-core>=1.0.0,<2.0.0",
+    "langchain-core>=1.5.5,<2.0.0",
     "langgraph>=1.2.18,<2.0.0",
     "langgraph-checkpoint>=4.3.0,<5.0.0",
-    "ortools>=9.8",
+    "ortools>=9.9",
     "pydantic>=2.0,<3.0",
     "typing-extensions>=4.5",
 ]
 
 [project.optional-dependencies]
-checkpoint-postgres = ["langgraph-checkpoint-postgres>=3.0.0,<4.0.0"]
-checkpoint-redis = ["langgraph-checkpoint-redis>=0.4.0,<1.0.0"]
+checkpoint-postgres = ["langgraph-checkpoint-postgres>=3.0.3,<4.0.0"]
+checkpoint-redis = ["langgraph-checkpoint-redis>=0.6.0,<1.0.0"]
 deepagents = ["deepagents>=0.5.0; python_version>='3.11'"]
 fuzz = [
     "hypothesis>=6.100",
@@ -86,7 +86,7 @@ docs = [
     "sphinx-copybutton>=0.5",
     "sphinx-favicon>=1.0",
     "sphinxcontrib-mermaid>=1.0",
-    "pyyaml>=6.0",
+    "pyyaml>=6.0.1",
 ]
 dev = [
     "mcp>=1.10,<2",
@@ -106,8 +106,8 @@ dev = [
     "langchain-anthropic>=1.4.0",
     "pytest-benchmark>=5.1",
     "click>=8.1.7",
-    "langgraph-checkpoint-postgres>=3.0.0,<4.0.0",
-    "langgraph-checkpoint-redis>=0.4.0,<1.0.0",
+    "langgraph-checkpoint-postgres>=3.0.3,<4.0.0",
+    "langgraph-checkpoint-redis>=0.6.0,<1.0.0",
     "mfcqi>=0.0.4",
     # psycopg[binary] ships a prebuilt libpq so the postgres
     # checkpointer + testcontainers integration tests can actually
@@ -123,7 +123,7 @@ dev = [
     "nbmake>=1.5.5",
     "opentelemetry-sdk>=1.27",
     "hypothesis>=6.100",
-    "langgraph-checkpoint-sqlite>=3.0.0,<4.0.0",
+    "langgraph-checkpoint-sqlite>=3.0.3,<4.0.0",
 ]
 
 [tool.pytest.ini_options]
