@@ -15,7 +15,9 @@ from __future__ import annotations
 import json
 import sys
 import textwrap
+from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -24,8 +26,6 @@ from click.testing import CliRunner
 
 pytest.importorskip("mcp")
 
-from mcp.shared.memory import create_connected_server_and_client_session
-
 from langgoap.cli.main import cli
 from langgoap.integrations.mcp import (
     create_mcp_server,
@@ -33,6 +33,36 @@ from langgoap.integrations.mcp import (
     lint_catalog,
     plan_dry_run,
 )
+
+
+@asynccontextmanager
+async def connected(server: Any) -> AsyncIterator[Any]:
+    """An in-process client session on ``server``, on mcp 1.x or 2.x."""
+    try:  # mcp 1.x
+        from mcp.shared.memory import create_connected_server_and_client_session
+    except ImportError:
+        from mcp import Client
+
+        async with Client(server) as client:
+            yield client
+    else:
+        async with create_connected_server_and_client_session(
+            server._mcp_server
+        ) as session:
+            yield session
+
+
+def is_error(result: Any) -> bool:
+    """mcp 2 renamed the result fields to snake_case."""
+    return bool(getattr(result, "is_error", None) or getattr(result, "isError", None))
+
+
+def payload(result: Any) -> Any:
+    structured = getattr(result, "structured_content", None) or getattr(
+        result, "structuredContent", None
+    )
+    return structured or json.loads(result.content[0].text)
+
 
 CATALOG = """
 from langgoap import ActionSpec, GoalSpec
@@ -215,9 +245,7 @@ class TestTools:
 class TestProtocol:
     async def test_tools_are_listed_and_callable(self, catalog: Path) -> None:
         server = create_mcp_server()
-        async with create_connected_server_and_client_session(
-            server._mcp_server
-        ) as client:
+        async with connected(server) as client:
             tools = await client.list_tools()
             names = {t.name for t in tools.tools}
             assert names == {
@@ -229,18 +257,13 @@ class TestProtocol:
                 "langgoap_plan_dry_run",
                 {"actions": "mcp_catalog:ACTIONS", "goal": {"has_draft": True}},
             )
-            assert not result.isError
-            payload: dict[str, Any] = result.structuredContent or json.loads(
-                result.content[0].text  # type: ignore[union-attr]
-            )
-            assert payload["actions"] == ["research", "draft"]
+            assert not is_error(result)
+            assert payload(result)["actions"] == ["research", "draft"]
 
     async def test_world_state_can_be_a_reference(self, catalog: Path) -> None:
         catalog.write_text(textwrap.dedent(CATALOG) + "START = {'approved': True}\n")
         server = create_mcp_server()
-        async with create_connected_server_and_client_session(
-            server._mcp_server
-        ) as client:
+        async with connected(server) as client:
             result = await client.call_tool(
                 "langgoap_plan_dry_run",
                 {
@@ -249,21 +272,16 @@ class TestProtocol:
                     "world_state": "mcp_catalog:START",
                 },
             )
-            assert not result.isError, result.content
-            payload: dict[str, Any] = result.structuredContent or json.loads(
-                result.content[0].text  # type: ignore[union-attr]
-            )
-            assert payload["actions"] == ["research", "draft", "publish"]
+            assert not is_error(result), result.content
+            assert payload(result)["actions"] == ["research", "draft", "publish"]
 
     async def test_a_bad_reference_is_a_tool_error(self, catalog: Path) -> None:
         server = create_mcp_server()
-        async with create_connected_server_and_client_session(
-            server._mcp_server
-        ) as client:
+        async with connected(server) as client:
             result = await client.call_tool(
                 "langgoap_lint", {"actions": "no_such_module:ACTIONS"}
             )
-            assert result.isError
+            assert is_error(result)
 
 
 def test_cli_command_is_registered() -> None:
@@ -287,8 +305,5 @@ async def test_langgoap_mcp_serves_over_stdio(catalog: Path) -> None:
             result = await session.call_tool(
                 "langgoap_lint", {"actions": "mcp_catalog:ACTIONS"}
             )
-            assert not result.isError
-            payload = result.structuredContent or json.loads(
-                result.content[0].text  # type: ignore[union-attr]
-            )
-            assert payload["ok"] is True
+            assert not is_error(result)
+            assert payload(result)["ok"] is True

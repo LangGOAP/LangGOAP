@@ -27,4 +27,7 @@ def mcp(transport: str) -> None:
         server = create_mcp_server()
     except ImportError as exc:
         raise click.ClickException(str(exc)) from exc
-    server.run(transport=transport)  # type: ignore[arg-type]
+    if transport == "stdio":
+        server.run(transport="stdio")
+    else:
+        server.run(transport="streamable-http")

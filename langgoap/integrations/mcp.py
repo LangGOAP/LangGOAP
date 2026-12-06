@@ -39,7 +39,7 @@ from langgoap.planner.explain import explain_no_plan
 from langgoap.state import PlanningState
 
 if TYPE_CHECKING:
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.mcpserver import MCPServer
 
 #: A goal: a ``module:variable`` reference to a ``GoalSpec``, or conditions.
 GoalInput = Union[str, Mapping[str, Any]]
@@ -254,16 +254,31 @@ def explain_goal(
 # ---------------------------------------------------------------------------
 
 
-def create_mcp_server(name: str = "langgoap") -> FastMCP:
-    """A FastMCP server exposing the three tools.  Needs ``langgoap[mcp]``."""
+def _server_class() -> type[MCPServer]:
     try:
-        from mcp.server.fastmcp import FastMCP
+        from mcp.server.mcpserver import MCPServer
+    except ImportError:
+        pass
+    else:
+        return MCPServer
+    try:  # mcp 1.x names the same server FastMCP
+        from mcp.server.fastmcp import (  # type: ignore[attr-defined, unused-ignore]
+            FastMCP,
+        )
     except ImportError as exc:  # pragma: no cover - exercised without the extra
         raise ImportError(
             "The MCP server needs the 'mcp' extra: pip install 'langgoap[mcp]'"
         ) from exc
+    return FastMCP  # type: ignore[no-any-return, unused-ignore]
 
-    server = FastMCP(name, instructions=_INSTRUCTIONS)
+
+def create_mcp_server(name: str = "langgoap") -> MCPServer:
+    """An MCP server exposing the three tools.  Needs ``langgoap[mcp]``.
+
+    It is mcp 2's ``MCPServer``, or under mcp 1 the same server under its
+    old name, ``FastMCP``; both register tools and ``run`` the same way.
+    """
+    server = _server_class()(name, instructions=_INSTRUCTIONS)
 
     @server.tool(
         name="langgoap_lint",
