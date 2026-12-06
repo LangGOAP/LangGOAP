@@ -5,10 +5,12 @@ Uses Click's ``CliRunner`` for in-process testing — no process spawning.
 
 from __future__ import annotations
 
+import inspect
 import json
 import sys
 import textwrap
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -19,6 +21,19 @@ from langgoap.goals import GoalSpec
 # ---------------------------------------------------------------------------
 # Helpers — write fixture modules to tmp_path
 # ---------------------------------------------------------------------------
+
+
+def _split_streams_runner() -> CliRunner:
+    """A ``CliRunner`` whose ``result.stdout`` holds stdout alone.
+
+    Click 8.2 always captures the two streams apart.  Click 8.1 (the
+    ``click>=8.1.7`` floor) mixes stderr into ``result.stdout`` unless the
+    runner is built with ``mix_stderr=False``, a flag 8.2 removed.
+    """
+    kwargs: dict[str, Any] = {}
+    if "mix_stderr" in inspect.signature(CliRunner).parameters:
+        kwargs["mix_stderr"] = False
+    return CliRunner(**kwargs)
 
 
 def _write_fixture_module(tmp_path: Path) -> Path:
@@ -458,7 +473,7 @@ class TestPlanCmdPlansOnly:
         from langgoap.cli.main import cli
 
         _write_side_effect_module(cli_env)
-        result = CliRunner().invoke(
+        result = _split_streams_runner().invoke(
             cli,
             ["plan", "cli_fixture:ACTIONS", "cli_fixture:GOAL", "--run", "-f", "json"],
             catch_exceptions=False,

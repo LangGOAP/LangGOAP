@@ -30,6 +30,9 @@ Check this list first; the full entries follow under Added, Changed, Fixed and R
 | `ActionSpec.is_async_execute()` | `spec.aexecute is not None` |
 | `MulticastStuckHandler.has_async_handlers` | Nothing: the async path always awaits `ahandle_stuck` |
 | `langgraph` 1.0–1.2.17 | `langgraph>=1.2.18,<2`, `langgraph-checkpoint>=4.3,<5` |
+| `langchain-core` 1.0–1.5.4 | `langchain-core>=1.5.5,<2` |
+| `ortools` 9.8 | `ortools>=9.9` |
+| `langgoap[checkpoint-redis]` with `langgraph-checkpoint-redis` 0.4–0.5 | `langgraph-checkpoint-redis>=0.6.0,<1` |
 
 **Code that runs but behaves differently**
 
@@ -344,6 +347,30 @@ Check this list first; the full entries follow under Added, Changed, Fixed and R
   `DeltaChannel` (#142). 1.2.18 rather than 1.2.0: on 1.2.0–1.2.17 a node
   run that fails is not recorded in a way trace distillation can read
   (`test_trace_distillation.py::TestReviewFollowUps::test_a_failed_node_run_is_recorded_not_lost`).
+- **Breaking:** `ortools>=9.9` (was `>=9.8`). `langgoap.planner.csp` uses
+  CP-SAT's snake_case API (`CpModel.new_int_var`, `new_bool_var`,
+  `new_interval_var`, `add_exactly_one`, `CpSolver.solve`, `value`), which
+  9.8 does not have; 9.9.3963 is the first release with all of it.
+- **Breaking:** `langchain-core>=1.5.5` (was `>=1.0.0`; LangGraph 1.2.18
+  already needs 1.4.7). Before 1.5.5, `StructuredTool` drops a Pydantic
+  argument passed by its alias, so a `goapify_tool` tool with an aliased
+  field (#38) was called without that argument
+  (`test_goapify_tool_contracts.py::TestInputFiltering`).
+- **Breaking:** the `checkpoint-redis` extra requires
+  `langgraph-checkpoint-redis>=0.6.0` (was `>=0.4.0`). 0.4.0–0.5.1 store
+  LangGraph's `_DeltaSnapshot` as a plain list, so `execution_history` read
+  back from `RedisSaver` is a list of lists; 0.5.2 reads it back, but the
+  sync saver can lose a checkpoint's writes when `put()` lands after
+  `put_writes()`, so a long run read back with `get_state` is missing
+  actions. 0.6.0 is the
+  first release that passes
+  `test_history_channel_backends.py::TestRedis` (sync and async).
+- The `checkpoint-postgres` extra declares `langgraph-checkpoint-postgres>=3.0.3`
+  (was `>=3.0.0`). Nothing installs differently: 3.0.0–3.0.2 cap
+  `langgraph-checkpoint<4`, which `langgraph-checkpoint>=4.3` already
+  excludes. The dev group needs `langgraph-checkpoint-sqlite>=3.0.3`
+  (3.0.2 calls `Connection.is_alive()`, which aiosqlite 0.22 removed) and
+  `pyyaml>=6.0.1` (6.0 does not build on Python 3.12).
 - **Breaking:** `history_state` defaults to `"delta"` instead of `"full"`
   (`GoapGraph`, `GoapOptions`, `GoapExecutor`, `ParallelGoapExecutor`)
   (#142): each `ActionResult` keeps only the keys its action changed, with
