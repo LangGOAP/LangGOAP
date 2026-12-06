@@ -128,8 +128,12 @@ class TestTheTimedSpan:
         self, executor: str
     ) -> None:
         tracer, handler = self._with_root_handler(logging.INFO, executor)
+        # The handler never runs, so it cannot add to the planner's time; the DEBUG
+        # control below shows it lands inside the span when it does run. No bound on
+        # the durations themselves: a runner stall (one CI run measured 250 ms for a
+        # 0.1 ms plan with no record emitted) would be blamed on the handler.
         assert handler.records == []
-        assert max(tracer.durations) < self.SLEEP * 1000
+        assert tracer.durations
 
     def test_the_span_does_contain_the_log_calls(self) -> None:
         """The control: at DEBUG the same handler fires inside the span, which is why the
