@@ -26,8 +26,8 @@ resolvers remain the escape hatch for anything else.
 =====================  ==========================================
 Predicate              Holds when the key ...
 =====================  ==========================================
-plain value ``v``      is set and ``== v`` (unchanged)
-``Eq(v)``              is set and equals ``v``, same type
+plain value ``v``      is set and equals ``v``, same type
+``Eq(v)``              the same, spelled out (and usable in ``In``)
 ``Gt / Ge / Lt / Le``  is set to a number that compares
 ``In(v1, v2, ...)``    is set and equals one of the values
 ``Not(p)``             does not satisfy ``p`` (unset satisfies ``Not(v)``)
@@ -35,8 +35,9 @@ plain value ``v``      is set and ``== v`` (unchanged)
 ``AnyOf(p1, p2, ...)`` satisfies at least one option
 =====================  ==========================================
 
-Inside a predicate equality is strict: ``True`` does not equal ``1``;
-``int`` and ``float`` count as one numeric type, and ``bool`` is not a
+Equality is strict, for plain values and inside predicates alike
+(:func:`strict_equal`): ``True`` does not equal ``1``; ``int`` and
+``float`` count as one numeric type (``1 == 1.0``), and ``bool`` is not a
 number.  A plain value inside ``Not``, ``In`` or ``AnyOf`` means
 ``Eq(value)``.  Predicates are conditions only: an effect sets a value.
 
@@ -96,10 +97,12 @@ __all__ = [
     "is_number",
     "is_satisfiable",
     "is_satisfiable_when_present",
+    "may_equal_loosely",
     "number_may_satisfy",
     "numeric_constants",
     "resolve_effects",
     "satisfied_by",
+    "strict_equal",
     "strict_key",
 ]
 
@@ -115,15 +118,39 @@ def is_number(value: typing.Any) -> bool:
 _is_number = is_number
 
 
-def _strict_eq(a: typing.Any, b: typing.Any) -> bool:
-    """Equality where ``True != 1`` but ``2 == 2.0``, also inside tuples."""
-    if isinstance(a, bool) or isinstance(b, bool):
-        return isinstance(a, bool) and isinstance(b, bool) and a == b
-    if _is_number(a) and _is_number(b):
+_EXACT_TYPES = (str, bool, type(None))
+
+
+def may_equal_loosely(value: typing.Any) -> bool:
+    """Whether ``==`` may hold between ``value`` and a value of another type.
+
+    ``False`` for a ``str``, a ``bool``, ``None`` and a predicate: no value
+    of another type is ``==`` to them except a ``str`` subclass, a number
+    or another predicate, each of which answers ``True`` here itself.  The
+    planner uses this to find the keys where frozenset membership could
+    take ``1`` for ``True`` (#157).  Predicates compare strictly already
+    (``Eq(1) != Eq(True)``).
+    """
+    return type(value) not in _EXACT_TYPES and not isinstance(value, Predicate)
+
+
+def strict_equal(a: typing.Any, b: typing.Any) -> bool:
+    """The planner's equality (#157): ``True != 1`` but ``2 == 2.0``.
+
+    Values match when they have the same type and are equal, with every
+    number (``int``, ``float``, ``Fraction``, ``Decimal``, numpy scalars)
+    one type and ``bool`` not a number; tuples compare item by item.  So
+    ``"ready"`` does not match a ``StrEnum`` member whose value is
+    ``"ready"``: compare enum members with their value.
+    """
+    ta = type(a)
+    if ta is type(b):
+        if ta is tuple:
+            return len(a) == len(b) and all(map(strict_equal, a, b))
         return bool(a == b)
-    if type(a) is tuple and type(b) is tuple:
-        return len(a) == len(b) and all(map(_strict_eq, a, b))
-    return type(a) is type(b) and bool(a == b)
+    if ta is bool or type(b) is bool:
+        return False
+    return _is_number(a) and _is_number(b) and bool(a == b)
 
 
 def strict_key(value: typing.Any) -> typing.Any:
@@ -237,7 +264,7 @@ class Eq(Predicate):
         return hash((Eq, _key(self.value)))
 
     def holds(self, present: bool, value: typing.Any) -> bool:
-        return present and _strict_eq(value, self.value)
+        return present and strict_equal(value, self.value)
 
     def describe(self, key: str) -> str:
         return f"{key} == {self.value!r}"
@@ -338,12 +365,12 @@ class In(Predicate):
                 raise TypeError("In takes values; use AnyOf for predicates")
             _require_hashable("In", value)
             _reject_nan("In", value)
-            if not any(_strict_eq(value, seen) for seen in unique):
+            if not any(strict_equal(value, seen) for seen in unique):
                 unique.append(value)
         object.__setattr__(self, "values", tuple(unique))
 
     def holds(self, present: bool, value: typing.Any) -> bool:
-        return present and any(_strict_eq(value, v) for v in self.values)
+        return present and any(strict_equal(value, v) for v in self.values)
 
     def describe(self, key: str) -> str:
         return f"{key} in {self.values!r}"
@@ -581,13 +608,13 @@ def condition_met(
 ) -> bool:
     """Whether ``state`` meets ``condition`` on ``key``.
 
-    A plain ``condition`` holds when the key is set and equal to it; a
-    :class:`Predicate` decides for itself.
+    A plain ``condition`` holds when the key is set and strictly equal to
+    it (:func:`strict_equal`); a :class:`Predicate` decides for itself.
     """
     value = state.get(key, _MISSING)
     if isinstance(condition, Predicate):
         return condition.holds(value is not _MISSING, value)
-    return value is not _MISSING and bool(value == condition)
+    return value is not _MISSING and strict_equal(value, condition)
 
 
 def satisfied_by(condition: typing.Any, value: typing.Any) -> bool:
@@ -598,7 +625,7 @@ def satisfied_by(condition: typing.Any, value: typing.Any) -> bool:
     """
     if isinstance(condition, Predicate):
         return condition.holds(True, value)
-    return bool(value == condition)
+    return strict_equal(value, condition)
 
 
 def describe_condition(key: str, condition: typing.Any) -> str:
@@ -672,7 +699,7 @@ def _present_witnesses(*conditions: typing.Any) -> list[typing.Any]:
 def _holds_raw(condition: typing.Any, present: bool, value: typing.Any) -> bool:
     if isinstance(condition, Predicate):
         return condition.holds(present, value)
-    return present and bool(value == condition)
+    return present and strict_equal(value, condition)
 
 
 def is_satisfiable(condition: typing.Any) -> bool:
@@ -703,7 +730,7 @@ def is_satisfiable_when_present(condition: typing.Any) -> bool:
 def condition_implies(stronger: typing.Any, weaker: typing.Any) -> bool:
     """Whether every key state (present or absent) meeting *stronger* meets *weaker*."""
     if not isinstance(stronger, Predicate) and not isinstance(weaker, Predicate):
-        return bool(stronger == weaker)
+        return strict_equal(stronger, weaker)
     if _holds_raw(stronger, False, None) and not _holds_raw(weaker, False, None):
         return False
     for w in _present_witnesses(stronger, weaker):

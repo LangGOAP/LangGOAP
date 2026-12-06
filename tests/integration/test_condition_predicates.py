@@ -68,7 +68,7 @@ def reference(cond: Any, value: Any) -> bool:
     """What ``cond`` means for a key holding ``value`` (MISSING if unset)."""
     present = value is not MISSING
     if not isinstance(cond, Predicate):
-        return present and value == cond  # plain values: unchanged
+        return present and _strict_eq(value, cond)  # plain values: strict (phase 5)
     kind = type(cond).__name__
     if kind == "Eq":
         return present and _strict_eq(value, cond.value)
@@ -141,9 +141,10 @@ def test_predicates_are_hashable_values_with_structural_equality() -> None:
     assert {Ge(1): "ok"}[Ge(1)] == "ok"
 
 
-def test_strict_equality_inside_predicates_but_not_for_plain_values() -> None:
-    assert condition_met({"done": 1}, "done", True)  # plain: legacy equality
+def test_strict_equality_for_plain_values_and_inside_predicates() -> None:
+    assert not condition_met({"done": 1}, "done", True)  # strict since phase 5
     assert not condition_met({"done": 1}, "done", Eq(True))
+    assert condition_met({"n": 2.0}, "n", 2)
     assert not condition_met({"n": True}, "n", Ge(1))  # bool is not a number
     assert condition_met({"n": 2.0}, "n", Eq(2))  # int and float are one type
 

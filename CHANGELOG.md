@@ -318,6 +318,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GoapSubgraph` does (their runs nest in the caller's and use its
   checkpointer). `fuzz_domain` runs each case on a thread of its own, so a
   `checkpointer` in `graph_kwargs` works.
+- **Breaking:** plain condition values compare type-strictly (#157,
+  phase 5), as `Eq` always did: `1` no longer meets `True` and `0` no
+  longer meets `False`; `int` and `float` are one numeric type (`1` meets
+  `1.0`), tuples compare element by element, and a `StrEnum` member does
+  not meet its string. There is no flag and no warning release. This
+  applies to goals, preconditions, `PlanningState` equality (`{k: 1}` and
+  `{k: True}` are two states; the hash is unchanged), A*'s duplicate
+  detection, the relaxed heuristics, partial-order reduction, the CSP
+  ordering, lint, `explain_no_plan`, and run-time change detection (sensors,
+  the observer's deviation check, history deltas, the parallel executor's
+  conflict check, the thread runtime's resume diff). New helpers `strict_equal` and `may_equal_loosely` in
+  `langgoap.predicates`, and `PlanningState.meets`. A* keeps its frozenset
+  fast path whenever no key can hold two values that are `==` but not
+  strictly equal (checked once per search), so the default search
+  benchmarks stay within noise: `test_astar_bench.py` geomean 0.98x,
+  `test_classical_domains_bench.py` 0.97x to 1.04x per domain (phase 4 vs
+  phase 5, best of two alternating runs, same machine). A direct
+  `PlanningState.satisfies()` call that hits now looks up the stored value
+  to check its type: `test_bench_satisfies_hit` goes from 1.6us to 3.2us
+  for 50 conditions.
 - Thread API: one mailbox per `thread_id` instead of one per graph (#145).
   Independent threads run concurrently, so `asyncio.gather` over `astart`
   calls on different threads returns every result instead of `None` for
@@ -686,8 +706,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`()` when the goal already holds), and `langgoap explain` prints it. It
   also accepts the plain `dict` start state that `plan()` accepts.
 - Docs that said something untrue (#138): the concepts guide now states
-  that a missing key is not `False` and that `1 == True` satisfies a
-  condition (type-strict conditions are #157); the README no longer claims
+  that a missing key is not `False` and that `1` does not meet `True`
+  (type-strict equality, #157, under Changed); the README no longer claims
   every on-ramp accepts every `GoapGraph` option, and names the ones
   `create_goap_agent` and the sub-graph helpers do not forward (#148); the
   screencast README shows its dashes instead of `\u2014` escapes and lists

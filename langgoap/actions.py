@@ -20,7 +20,9 @@ from langgoap.predicates import (
     encode_conditions,
     encode_effects,
     has_numeric_effects,
+    may_equal_loosely,
     resolve_effects,
+    strict_equal,
 )
 from langgoap.qos import ActionQos
 from langgoap.state import require_hashable_values
@@ -228,6 +230,12 @@ class ActionSpec:
     _has_numeric_effects: bool = field(
         init=False, default=False, repr=False, compare=False
     )
+    # Keys whose plain precondition or static effect value ``==`` may match
+    # loosely (not a str, bool or None): the planner's strict-equality check
+    # (#157, phase 5) looks only at these.
+    _loose_keys: frozenset[str] = field(
+        init=False, default=frozenset(), repr=False, compare=False
+    )
     # At-most-once execution (issue #141)
     idempotent: bool = False
     reconcile: Callable[..., Any] | None = None
@@ -373,6 +381,19 @@ class ActionSpec:
             object.__setattr__(
                 self, "_has_numeric_effects", has_numeric_effects(self.effects)
             )
+        object.__setattr__(
+            self,
+            "_loose_keys",
+            frozenset(
+                k
+                for items in (
+                    self.preconditions.items(),
+                    () if callable(self.effects) else self.effects.items(),
+                )
+                for k, v in items
+                if may_equal_loosely(v)
+            ),
+        )
         for attr in ("resources", "metadata", "wait_payload"):
             val = getattr(self, attr)
             if val is not None and not isinstance(val, MappingProxyType):
@@ -647,7 +668,7 @@ class ActionSpec:
         # For dynamic effects, resolve against pre_state to obtain the
         # expected post-condition values.
         expected = self.get_effects(pre_state)
-        return all(post_state.get(k) == v for k, v in expected.items())
+        return all(strict_equal(post_state.get(k), v) for k, v in expected.items())
 
 
 def ensure_unique_action_names(actions: Iterable[ActionSpec]) -> None:
@@ -917,7 +938,7 @@ class GoapAction:
                 else self.effects
             ),
         )
-        return all(post_state.get(k) == v for k, v in declared.items())
+        return all(strict_equal(post_state.get(k), v) for k, v in declared.items())
 
     def to_spec(self) -> ActionSpec:
         """Convert this action instance to an ActionSpec.

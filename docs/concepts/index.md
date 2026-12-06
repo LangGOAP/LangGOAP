@@ -76,18 +76,25 @@ values must be hashable (scalars, tuples, frozensets); a list or dict
 is rejected at construction with the offending key named.
 
 A condition is met when the world state holds the key with an *equal*
-value, compared with Python's `==`. Two consequences are easy to miss:
+value. Equality is type-strict (`langgoap.predicates.strict_equal`): the
+values must have the same type and compare equal, with every number (`int`,
+`float`, `Fraction`, `Decimal`) one type, so `{"n": 1}` meets `{"n": 1.0}`.
+Two consequences are easy to miss:
 
 - **A missing key is not `False`.** `{"locked": False}` is met only when
   `locked` is in the world state and is `False`; a world without the key
   meets neither `{"locked": False}` nor `{"locked": True}`. Seed the start
   state, or have an action or sensor write the key.
-- **`1 == True` and `0 == False`.** Python treats them as equal, and so does
-  the planner: a world with `{"g": 1}` meets the goal `{"g": True}`. Keep
-  flags boolean and counts numeric, and do not mix them on one key.
+- **`1` is not `True`, and `0` is not `False`.** Python treats them as
+  equal; the planner does not: a world with `{"g": 1}` does not meet the
+  goal `{"g": True}`, and states that differ only that way are different
+  states. The same holds for a `str` and a `StrEnum` member with that value:
+  use the member's `.value` in conditions (a JSON checkpoint stores the
+  value anyway). Sensors that report `1` where the state holds `True` report a
+  change.
 
-Richer conditions (ranges, set membership, absence, type-strict equality)
-are tracked in issue #157.
+Richer conditions (ranges, set membership, absence) are predicates; see
+"Predicates in conditions" below.
 
 The planner only hashes and compares *planning keys* (those that appear
 in some precondition, effect or goal condition), but the rest of the
@@ -635,8 +642,9 @@ resume in another process.
 ## Predicates in conditions
 
 A precondition or goal condition maps a key to a value and holds when the
-key is set to that value. For thresholds, membership and "anything but",
-put a predicate from `langgoap.predicates` in place of the value:
+key is set to an equal value (type-strict, see above). For thresholds,
+membership and "anything but", put a predicate from `langgoap.predicates`
+in place of the value:
 
 ```python
 from langgoap.predicates import Absent, AnyOf, Ge, In, Not
@@ -656,8 +664,8 @@ GoalSpec({"approved": AnyOf(True, Absent())})
 The algebra is closed (`Eq`, `Gt` / `Ge` / `Lt` / `Le`, `In`, `Not`,
 `Absent`, `AnyOf`, each over one key), so the planner can still prune by
 key, estimate distances and explain a missing plan in terms of the
-predicate (`wait_minutes >= 20`). Inside a predicate equality is strict:
-`Eq(True)` does not match `1`. Effects still set values. Conditions over
+predicate (`wait_minutes >= 20`). Equality is strict here as for plain
+values: `Eq(True)` does not match `1`. Effects still set values. Conditions over
 several keys, or anything an equality-and-comparison algebra cannot say,
 still belong in a sensor or a condition resolver.
 
@@ -692,8 +700,7 @@ such bound: a goal it cannot reach is given up after
 `UNBOUNDED_NUMERIC_NODE_LIMIT` expansions, with a warning. Floats add with
 rounding error, so count in integers or `Fraction`s.
 
-See `docs/design/condition-predicates.md` for the design and the remaining
-phase (strict plain equality).
+See `docs/design/condition-predicates.md` for the design.
 
 ## Sensors, guards and condition resolvers
 

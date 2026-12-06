@@ -38,6 +38,7 @@ from langgoap.predicates import (
     condition_met,
     effect_may_satisfy,
     is_satisfiable_when_present,
+    strict_equal,
 )
 from langgoap.state import PlanningState
 
@@ -172,16 +173,27 @@ def _resolve_op_cost(
 
 def _collect_facts(
     goal_conditions: Mapping[str, Any], actions: list[ActionSpec]
-) -> tuple[dict[tuple[str, Any], int], dict[str, list[int]]]:
-    """Index every relevant ``(key, value)`` atom appearing in the task."""
+) -> tuple[dict[tuple[str, Any], int], dict[str, list[int]]] | None:
+    """Index every relevant ``(key, value)`` atom appearing in the task.
+
+    ``None`` when two of the values are equal under ``==`` but not strictly
+    (``1`` and ``True`` for one key): one dict entry cannot hold both, so
+    the caller compiles condition facts instead.
+    """
     fact_to_id: dict[tuple[str, Any], int] = {}
+    fact_value: dict[tuple[str, Any], Any] = {}
     key_to_facts: dict[str, list[int]] = {}
+    collision = False
 
     def _intern(kv: tuple[str, Any]) -> None:
+        nonlocal collision
         if kv not in fact_to_id:
             fid = len(fact_to_id)
             fact_to_id[kv] = fid
+            fact_value[kv] = kv[1]
             key_to_facts.setdefault(kv[0], []).append(fid)
+        elif not strict_equal(fact_value[kv], kv[1]):
+            collision = True
 
     for kv in goal_conditions.items():
         _intern(kv)
@@ -191,18 +203,22 @@ def _collect_facts(
         if not action.has_dynamic_effects:
             for kv in cast(Mapping[str, Any], action.effects).items():
                 _intern(kv)
-    return fact_to_id, key_to_facts
+    return None if collision else (fact_to_id, key_to_facts)
 
 
 def _state_fact_ids(
-    state: PlanningState, fact_to_id: Mapping[tuple[str, Any], int]
+    state: PlanningState,
+    fact_to_id: Mapping[tuple[str, Any], int],
+    fact_values: tuple[Any, ...],
 ) -> set[int]:
-    """Fact IDs that hold in *state*."""
+    """Fact IDs that hold in *state*, compared strictly (``1`` is not ``True``)."""
     out: set[int] = set()
     for kv in state.conditions:
         fid = fact_to_id.get(kv)
         if fid is not None:
-            out.add(fid)
+            fact = fact_values[fid]
+            if fact is kv[1] or strict_equal(fact, kv[1]):
+                out.add(fid)
     return out
 
 
@@ -249,6 +265,7 @@ class RelaxedTask:
 
     __slots__ = (
         "_fact_to_id",
+        "_fact_values",
         "_cond_facts",
         "_num_facts",
         "_goal_ids",
@@ -270,6 +287,10 @@ class RelaxedTask:
         cond_facts: tuple[tuple[str, Any, int], ...] | None = None,
     ) -> None:
         self._fact_to_id = fact_to_id
+        values: list[Any] = [None] * len(fact_to_id)
+        for (_, value), fid in fact_to_id.items():
+            values[fid] = value
+        self._fact_values = tuple(values)
         self._cond_facts = cond_facts
         self._num_facts = len(cond_facts) if cond_facts is not None else len(fact_to_id)
         self._goal_ids = goal_ids
@@ -280,7 +301,7 @@ class RelaxedTask:
 
     def _state_facts(self, state: PlanningState) -> set[int]:
         if self._cond_facts is None:
-            return _state_fact_ids(state, self._fact_to_id)
+            return _state_fact_ids(state, self._fact_to_id, self._fact_values)
         sd = state.as_context()
         return {
             fid for key, cond, fid in self._cond_facts if condition_met(sd, key, cond)
@@ -298,8 +319,10 @@ class RelaxedTask:
     ) -> RelaxedTask:
         """Compile *goal_conditions* and *actions* into a :class:`RelaxedTask`."""
         use_predicates = _has_predicate_conditions(goal_conditions, actions)
+        plain = None if use_predicates else _collect_facts(goal_conditions, actions)
+        use_predicates = plain is None
         cond_facts: tuple[tuple[str, Any, int], ...] | None
-        if use_predicates:
+        if plain is None:
             cond_to_id, cond_facts, key_to_conds = _collect_predicate_facts(
                 goal_conditions, actions
             )
@@ -311,7 +334,7 @@ class RelaxedTask:
             )
             num_facts = len(cond_facts)
         else:
-            fact_to_id, key_to_facts = _collect_facts(goal_conditions, actions)
+            fact_to_id, key_to_facts = plain
             cond_to_id = {}
             cond_facts = None
             key_to_conds = {}

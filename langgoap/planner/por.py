@@ -30,48 +30,39 @@ from langgoap.predicates import (
     condition_met,
     effect_may_break,
     effect_may_satisfy,
+    strict_equal,
     strict_key,
 )
 from langgoap.state import PlanningState
 
 
-def _actions_interfere(a: ActionSpec, b: ActionSpec, *, strict: bool = False) -> bool:
-    """True when static actions *a* and *b* do not safely commute."""
+def _actions_interfere(a: ActionSpec, b: ActionSpec) -> bool:
+    """True when static actions *a* and *b* do not safely commute.
+
+    Values compare strictly (``1`` is not ``True``), as everywhere (#157).
+    """
     eff_a = cast(Mapping[str, Any], a.effects)
     eff_b = cast(Mapping[str, Any], b.effects)
 
     # 1. Effect-effect conflict on a shared key with differing values.
     # Two numeric effects commute (addition does); a numeric effect and an
     # assignment to the same key do not.
-    if strict:
-        for k, va in eff_a.items():
-            if k not in eff_b:
-                continue
-            vb = eff_b[k]
-            if isinstance(va, NumericEffect) and isinstance(vb, NumericEffect):
-                continue
-            if strict_key(vb) != strict_key(va):
-                return True
-    else:
-        for k, va in eff_a.items():
-            if k in eff_b and eff_b[k] != va:
-                return True
+    for k, va in eff_a.items():
+        if k not in eff_b:
+            continue
+        vb = eff_b[k]
+        if isinstance(va, NumericEffect) and isinstance(vb, NumericEffect):
+            continue
+        if not strict_equal(va, vb):
+            return True
 
-    # 2. Disabling conflict: a's effect contradicts b's precondition or vice versa.
-    if strict:
-        for k, va in eff_a.items():
-            if k in b.preconditions and effect_may_break(b.preconditions[k], va):
-                return True
-        for k, vb in eff_b.items():
-            if k in a.preconditions and effect_may_break(a.preconditions[k], vb):
-                return True
-    else:
-        for k, va in eff_a.items():
-            if k in b.preconditions and b.preconditions[k] != va:
-                return True
-        for k, vb in eff_b.items():
-            if k in a.preconditions and a.preconditions[k] != vb:
-                return True
+    # 2. Disabling conflict: a's effect may break b's precondition or vice versa.
+    for k, va in eff_a.items():
+        if k in b.preconditions and effect_may_break(b.preconditions[k], va):
+            return True
+    for k, vb in eff_b.items():
+        if k in a.preconditions and effect_may_break(a.preconditions[k], vb):
+            return True
 
     # 3. Cost interaction: one writes a key that affects the other's cost.
     if b.cost_keys and any(k in b.cost_keys for k in eff_a):
@@ -151,10 +142,11 @@ class StubbornSetPruner:
                     )
                 )
         else:
+            # Keyed by strict value: an action setting 1 does not achieve True.
             achiever_lists: dict[tuple[str, Any], list[int]] = {}
             for idx, action in enumerate(act_tuple):
-                for kv in cast(Mapping[str, Any], action.effects).items():
-                    achiever_lists.setdefault(kv, []).append(idx)
+                for k, v in cast(Mapping[str, Any], action.effects).items():
+                    achiever_lists.setdefault((k, strict_key(v)), []).append(idx)
             achievers = {kv: tuple(lst) for kv, lst in achiever_lists.items()}
 
         n = len(act_tuple)
@@ -162,7 +154,7 @@ class StubbornSetPruner:
         for i in range(n):
             ai = act_tuple[i]
             for j in range(i + 1, n):
-                if _actions_interfere(ai, act_tuple[j], strict=has_predicates):
+                if _actions_interfere(ai, act_tuple[j]):
                     adj[i].append(j)
                     adj[j].append(i)
 
@@ -196,8 +188,10 @@ class StubbornSetPruner:
                 if not condition_met(state_dict, k, cond)
             ]
         else:
-            conditions = state.conditions
-            unsat_goal_keys = [kv for kv in self._goal_items if kv not in conditions]
+            meets = state.meets
+            unsat_goal_keys = [
+                (k, strict_key(v)) for k, v in self._goal_items if not meets(k, v)
+            ]
         if not unsat_goal_keys:
             return applicable
 
@@ -236,9 +230,9 @@ class StubbornSetPruner:
                                 if not best_nes:
                                     break
                 else:
-                    for kv in act.preconditions.items():
-                        if kv not in conditions:
-                            nes = achievers.get(kv, ())
+                    for k, v in act.preconditions.items():
+                        if not meets(k, v):
+                            nes = achievers.get((k, strict_key(v)), ())
                             if best_nes is None or len(nes) < len(best_nes):
                                 best_nes = nes
                                 if not best_nes:

@@ -34,6 +34,7 @@ from langgoap.goals import GoalSpec
 from langgoap.graph.nodes._helpers import _planning_keys
 from langgoap.planner.astar import plan as astar_plan
 from langgoap.planner.types import Plan
+from langgoap.predicates import condition_met
 from langgoap.state import PlanningState
 
 __all__ = [
@@ -288,8 +289,7 @@ def compare_trajectory(
     goal_reached = None
     if final_world_state is not None:
         goal_reached = all(
-            k in final_world_state and final_world_state[k] == v
-            for k, v in goal.conditions.items()
+            condition_met(final_world_state, k, v) for k, v in goal.conditions.items()
         )
     return ShadowReport(
         steps=trajectory,

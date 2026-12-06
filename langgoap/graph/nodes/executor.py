@@ -66,6 +66,7 @@ from langgoap.idempotency import (
     reconcile_payload,
 )
 from langgoap.planner.transitions import TransitionModel
+from langgoap.predicates import strict_equal
 from langgoap.sensors import AsyncSensor, Sensor
 from langgoap.tracing import NullTracer, PlanningTracer, SafeTracerProxy
 from langgoap.tracing._context import current_thread_id
@@ -778,7 +779,7 @@ def _verdict_from_sensors(
     # post-action state would give a dynamic effect's *next* transition.
     declared = dict(action.get_effects(world_state))
     if declared and all(key in sensed for key in declared):
-        if all(sensed[key] == value for key, value in declared.items()):
+        if all(strict_equal(sensed[key], value) for key, value in declared.items()):
             logger.info(
                 "Action %r completed before the run stopped (its effects hold); "
                 "not running it again",
@@ -864,7 +865,7 @@ def _differs(old: Any, new: Any) -> bool:
     if old is new:
         return False
     try:
-        return bool(old != new)
+        return not strict_equal(old, new)
     except Exception:
         return True
 

@@ -62,6 +62,7 @@ from langgoap.guards import (
 )
 from langgoap.planner.transitions import TransitionModel
 from langgoap.planner.types import Plan
+from langgoap.predicates import strict_equal
 from langgoap.sensors import AsyncSensor, Sensor
 from langgoap.tracing import NullTracer, PlanningTracer, SafeTracerProxy
 
@@ -159,7 +160,11 @@ def _abort_wave(
 
 def _delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     """Keys ``after`` added or changed relative to ``before``."""
-    return {k: v for k, v in after.items() if k not in before or before[k] != v}
+    return {
+        k: v
+        for k, v in after.items()
+        if k not in before or not strict_equal(before[k], v)
+    }
 
 
 def _merge_wave(
@@ -205,7 +210,7 @@ def _merge_wave(
                     merged[key] = value
                 continue
             earlier = writers.get(key)
-            if earlier is not None and earlier[1] != value:
+            if earlier is not None and not strict_equal(earlier[1], value):
                 raise InvalidUpdateError(
                     create_error_message(
                         message=(

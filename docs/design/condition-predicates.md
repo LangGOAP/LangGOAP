@@ -1,6 +1,6 @@
 # Design: condition predicates, numeric effects and closed-world goals
 
-Status: phases 1 to 4 are implemented (issue #157); see "Phasing". This
+Status: phases 1 to 5 are implemented (issue #157); see "Phasing". This
 document fixes the semantics and the order of work.
 
 ## Problem
@@ -81,7 +81,7 @@ equality, so they can live in `MappingProxyType` conditions and in
 
 | Predicate | Holds when the key... | Notes |
 |---|---|---|
-| `v` (plain value) | is present and equals `v` | unchanged; strictness below |
+| `v` (plain value) | is present and equals `v`, same type | strict since phase 5 |
 | `Eq(v)` | is present and equals `v`, same type | explicit strict equality |
 | `Gt(n)`, `Ge(n)`, `Lt(n)`, `Le(n)` | is present, numeric, and compares | `bool` is not numeric here |
 | `In(v1, v2, ...)` | is present and equals one of the values | strict per value |
@@ -135,12 +135,14 @@ another key needs), so it was dropped.
   goal's conditions, so `{"error": None}` and `Absent()` hold when
   `error` was never set. It is per goal and opt-in. Preconditions stay
   open-world unless the action opts in with the same flag.
-- Strict equality: under `Eq` and inside `In`, values match only when
-  `type(a) is type(b) and a == b`, with `int`/`float` treated as one
-  numeric type. Plain values keep today's behaviour until a later
-  release switches them to strict equality outright, with no
-  deprecation period (the project has none before adoption); the
-  CHANGELOG lists it under breaking changes.
+- Strict equality: values match only when `type(a) is type(b) and
+  a == b`, with `int` and `float` treated as one numeric type (`1` meets
+  `1.0`), `bool` not a number (`1` does not meet `True`), and tuples
+  compared element by element. Phase 1 applied this under `Eq` and inside
+  `In`; phase 5 applies it to plain values too, in one release with no
+  flag and no deprecation period (the project has none before adoption);
+  the CHANGELOG lists it under breaking changes. A `str` and a `StrEnum`
+  member with the same value are different types, so they do not match.
 
 ## What changes inside the planner
 
@@ -174,11 +176,14 @@ a `Plan` keep real values. Folding is an optimization behind a flag in the
 first release, measured by a benchmark before it is enabled by default.
 
 A `frozenset` compares `0 == False` and `1 == True`, so `{k: 0}` and
-`{k: False}` are one state, which strict predicates tell apart (`Eq(False)`
-does not hold for `0`). When a catalog or goal has a predicate, A* keys its
-duplicate detection and no-op checks by `(key, type, value)`; the forward
-shortener compares typed values and replays each kept action's
-preconditions. Plain catalogs keep the untyped keys (phase 1, #227).
+`{k: False}` would be one state. Since phase 5 `PlanningState.__eq__`
+also compares each value's type class (bool, number, other), with the hash
+unchanged, so they are two states. A* still checks conditions by frozenset
+membership and keys duplicate detection by the frozenset when no key can
+hold, or be compared with, two values that are `==` without being strictly
+equal (checked once per search over the start, the conditions and the
+static effects); otherwise it compares values strictly. The default
+benchmarks stay within noise.
 
 ## Phasing
 
@@ -204,7 +209,13 @@ Each phase is one PR with its own integration tests, written first, and
    simulation and execution (`effect_mode` declared, merged and observed,
    and values an `execute` or a dynamic effect returns) share one rule. Lint
    adds `unset-numeric-key` and `numeric-effect-on-non-number`.
-5. **Strict equality** for plain values, in one release.
+5. **Strict equality** for plain values, everywhere conditions or values
+   are compared: goals, preconditions, `PlanningState` equality, A*'s
+   keys, the relaxed heuristics' facts, partial-order reduction, the CSP
+   ordering, lint, `explain_no_plan`, and run-time change detection
+   (sensors, the observer's deviation check, history deltas, the parallel
+   executor's conflict check, the thread runtime's resume diff). Done in
+   phase 5, in one release.
 6. **Interval folding** behind a flag, with a benchmark in
    `tests/benchmarks/`.
 
