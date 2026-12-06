@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-05
+
+### Breaking changes
+
+0.5.0 removes and renames APIs without a deprecation period: an old
+spelling fails with a plain `TypeError`, `AttributeError` or `ImportError`.
+Check this list first; the full entries follow under Added, Changed, Fixed and Removed.
+
+**Code that stops working**
+
+| 0.4 | 0.5 |
+|---|---|
+| `from langgoap import MaxCostPolicy` (and about 118 other non-core names) | Import from the module: `from langgoap.termination import MaxCostPolicy`. The top-level `langgoap` keeps 47 core names (`ActionSpec`, `GoalSpec`, `GoapGraph`, `plan`, …). The API reference lists each name's module. |
+| `from langgoap import pipeline_plan` | `from langgoap.planner.pipeline import plan` |
+| `GoapGraph(..., effects="observed")` (also `GoapOptions`, `GoapSubgraph`, `add_goap_subgraph`, `create_goap_agent`, the DeepAgents bridges) | `effect_mode="observed"` (same values) |
+| `create_goap_agent(tools, goal, preconditions={...}, effects={...}, costs={...}, ...)` | `create_goap_agent(tools, goal, actions={"search": ActionOverrides(preconditions=..., effects=..., cost=...)})`; field names are singular (`cost`, `result_key`, `duration`, …) |
+| `validate_domain(..., tool_maps=...)` | `validate_domain(..., overrides=...)` (the `actions=` mapping above) |
+| `create_goap_tool(..., graph_kwargs={...})`, `create_goap_subagent(..., graph_kwargs={...})` | `options=GoapOptions(...)` or the options as keywords |
+| `install_langgoap_serde(...)`, `LangGOAPSerializer`, `langgoap.serde` | Delete the call; `GoapState` has been JSON-native since 0.2.0 |
+| `CSPRefinementStrategy` | `from langgoap.planner.strategy import refine_with_csp`, then `refine_with_csp(plan, goal)` |
+| `ActionSpec.is_async_execute()` | `spec.aexecute is not None` |
+| `MulticastStuckHandler.has_async_handlers` | Nothing: the async path always awaits `ahandle_stuck` |
+| `langgraph` 1.0–1.2.17 | `langgraph>=1.2.18,<2`, `langgraph-checkpoint>=4.3,<5` |
+
+**Code that runs but behaves differently**
+
+- **Conditions compare type-strictly.** `1` no longer meets `True`, and `0`
+  no longer meets `False`; `1` still meets `1.0`. A sensor that writes
+  `0`/`1` for a flag must write `False`/`True`. Use `langgoap.predicates`
+  (`Ge`, `In`, `AnyOf`, …) for anything other than an exact value.
+- **`GoapGraph(checkpointer=...)` now applies to `compile()` and `invoke()`**,
+  not only to the thread API. Such an `invoke()` needs
+  `config={"configurable": {"thread_id": ...}}`, or LangGraph raises
+  `ValueError`. Pass `compile(checkpointer=False)` to run unpersisted.
+  `create_goap_tool`, `create_goap_subagent` and `GoapSubgraph` refuse a
+  checkpointer of their own: they run in the caller's.
+- **`history_state` defaults to `"delta"`**: each `ActionResult` keeps only
+  the keys its action changed. Pass `history_state="full"` if you read
+  unchanged keys from the history afterwards.
+- **`start()` on an existing `thread_id` raises.** Pass `fresh=True` to
+  restart a thread, or continue it with `resume()` / `notify()`.
+- **Async-only guards, sensors and resolvers under `invoke` raise
+  `TypeError`** instead of being skipped. Use `ainvoke` / `astart`, or give
+  them a sync method.
+- **Declared effects are a contract.** Under `effect_mode="declared"`, an
+  `execute` that returns a dict missing a declared effect key is a
+  `contract_violation` and is blacklisted at once instead of retried.
+  Return the declared effects, return `None`, or use `effect_mode="merged"`.
+- **Parallel waves** no longer let an action read a sibling's write from the
+  same wave under `invoke`, and two members writing different values to one
+  key raise `InvalidUpdateError`.
+- **A goal whose callables cannot be found** (for example a thread resumed
+  in another process without `GoapGraph(goal=...)`) raises
+  `GoalUnavailableError` instead of running with `value=1.0`.
+- **Under `ainvoke`**, a strategy wrapped in a router, lazy decomposition,
+  repair, anytime or MCTS strategy has its `aplan` awaited (it was `plan`).
+- **`create_goap_agent` raises `ValueError`** for an `actions=` entry that
+  names no tool.
+- **`StoreExecutionHistory.query_failures`** returns runs where the named
+  action failed even if the run recovered, and no longer returns failed runs
+  where the named action succeeded.
+- **Dynamic costs:** a callable `cost` without `cost_keys` now logs a warning
+  when the graph is built, because it switches the A* heuristic off.
+  Declare `cost_keys` (or `()`), and read live data in a sensor rather than
+  in the cost.
+
 ### Added
 
 - Interval folding, opt-in with `plan(..., fold_intervals=True)` or
