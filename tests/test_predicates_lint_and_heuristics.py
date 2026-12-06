@@ -229,13 +229,13 @@ class TestPorWithPredicates:
         write_bool = ActionSpec("w_bool", {}, {"f": True})
 
         # write_high (25) satisfies Ge(20) -> does NOT disable needs_ge20
-        assert _actions_interfere(write_high, needs_ge20, strict=True) is False
+        assert _actions_interfere(write_high, needs_ge20) is False
         # write_low (10) violates Ge(20) -> DOES disable needs_ge20
-        assert _actions_interfere(write_low, needs_ge20, strict=True) is True
+        assert _actions_interfere(write_low, needs_ge20) is True
         # write_high sets x -> disables Absent()
-        assert _actions_interfere(write_high, needs_absent, strict=True) is True
-        # strict mode: f=1 vs f=True is an effect-effect conflict
-        assert _actions_interfere(write_int, write_bool, strict=True) is True
+        assert _actions_interfere(write_high, needs_absent) is True
+        # f=1 vs f=True is an effect-effect conflict (equality is strict)
+        assert _actions_interfere(write_int, write_bool) is True
 
     def test_por_prunes_commuting_predicate_chains_to_single_branch(self) -> None:
         actions = [

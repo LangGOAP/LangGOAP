@@ -75,9 +75,11 @@ def relaxed_plan_depth(
     Returns ``0`` when the goal already holds and ``len(actions) + 1`` when
     the goal is unreachable even under relaxation.
     """
-    known: set[tuple[str, Any]] = set(start.conditions)
-    # Typed copy for predicates: ``known`` folds False into 0 across layers.
-    typed: dict[tuple[str, Any], Any] = {(k, strict_key(v)): v for k, v in known}
+    # Values reached so far, keyed strictly: a set of (key, value) would fold
+    # False into 0 across layers.
+    typed: dict[tuple[str, Any], Any] = {
+        (k, strict_key(v)): v for k, v in start.conditions
+    }
     wild_keys: set[str] = set()
     start_dict = start.as_context()
 
@@ -91,7 +93,8 @@ def relaxed_plan_depth(
         ):
             return True
         if not isinstance(condition, Predicate):
-            return (key, condition) in known or key in wild_keys
+            # Strict: a reached 1 is not a reached True.
+            return (key, strict_key(condition)) in typed or key in wild_keys
         # Relaxed: held at the start, or some value reached so far meets it.
         return (
             key in wild_keys
@@ -119,7 +122,6 @@ def relaxed_plan_depth(
                     if isinstance(v, NumericEffect):
                         counted.setdefault(k, []).append(v)
                     else:
-                        known.add((k, v))
                         typed[(k, strict_key(v))] = v
         remaining = [a for a in remaining if a not in layer]
         if _holds(goal.conditions):

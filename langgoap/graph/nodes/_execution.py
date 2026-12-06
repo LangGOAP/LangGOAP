@@ -31,7 +31,7 @@ from langgoap.graph.stream_events import emit_stream_event
 from langgoap.guards import GuardResult
 from langgoap.planner.transitions import TransitionModel
 from langgoap.planner.types import Plan
-from langgoap.predicates import encode_conditions, resolve_effects
+from langgoap.predicates import encode_conditions, resolve_effects, strict_equal
 from langgoap.sensors import AsyncSensor, Sensor, run_sensors_async, run_sensors_sync
 from langgoap.types import FailureKind
 
@@ -231,7 +231,8 @@ class Observation:
     ) -> dict[str, Any] | None:
         """The watched keys whose sensed value differs from *world_state*, or ``None``."""
         fresh = {k: sensed[k] for k in self.keys(action) if k in sensed}
-        if any(fresh[k] != world_state.get(k) for k in fresh):
+        # Strict: a sensor reporting 1 where the state holds True is news.
+        if any(not strict_equal(fresh[k], world_state.get(k)) for k in fresh):
             return fresh
         return None
 
@@ -532,7 +533,11 @@ def _compact_entry(
 ) -> ActionResult:
     before, after = entry.state_before, entry.state_after
     if mode == "delta":
-        changed = {k: v for k, v in after.items() if k not in before or before[k] != v}
+        changed = {
+            k: v
+            for k, v in after.items()
+            if k not in before or not strict_equal(before[k], v)
+        }
         prior = {k: before[k] for k in changed if k in before}
     else:  # "planning"
         keys = planning_keys or set()

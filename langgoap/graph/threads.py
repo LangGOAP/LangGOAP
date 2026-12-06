@@ -47,6 +47,7 @@ from langgoap.graph.state import (
     pinning_goals,
     release_goal_tokens,
 )
+from langgoap.predicates import strict_equal
 
 if TYPE_CHECKING:
     from langgoap.graph.builder import GoapGraph
@@ -136,7 +137,11 @@ def _looked(
     Only what ``on_resume`` changed travels, so a value the wait's ``execute``
     returned on the replay is kept underneath it.
     """
-    updates = {k: v for k, v in world_state.items() if k not in base or base[k] != v}
+    updates = {
+        k: v
+        for k, v in world_state.items()
+        if k not in base or not strict_equal(base[k], v)
+    }
     removed = [k for k in base if k not in world_state]
     if fresh is None and not updates and not removed:
         return None

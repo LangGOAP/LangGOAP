@@ -68,7 +68,8 @@ def test_a_goal_with_no_static_cause_and_no_plan_keeps_the_ordering_advice() -> 
 
 
 def test_the_documented_matching_rules_hold() -> None:
-    """``docs/concepts``: a missing key is not ``False``, and ``1 == True``."""
+    """``docs/concepts``: a missing key is not ``False``, and ``1`` is not
+    ``True`` (#157), while ``1.0`` is ``1``."""
     open_door = ActionSpec(
         name="open_door", preconditions={"locked": False}, effects={"open": True}
     )
@@ -76,8 +77,10 @@ def test_the_documented_matching_rules_hold() -> None:
     found = plan({"locked": False}, GoalSpec(conditions={"open": True}), [open_door])
     assert found is not None and found.action_names == ["open_door"]
 
-    already = plan({"g": 1}, GOAL, ACTIONS)
-    assert already is not None and already.action_names == []
+    not_a_flag = plan({"g": 1}, GOAL, ACTIONS)
+    assert not_a_flag is not None and not_a_flag.action_names == ["a", "b"]
+    counted = plan({"n": 1.0}, GoalSpec(conditions={"n": 1}), ACTIONS)
+    assert counted is not None and counted.action_names == []
 
 
 def test_the_explanation_round_trips_with_its_plan() -> None:

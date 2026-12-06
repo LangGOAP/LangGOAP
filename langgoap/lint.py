@@ -37,7 +37,7 @@ from langgoap.predicates import (
     is_number,
     is_satisfiable,
     is_satisfiable_when_present,
-    strict_key,
+    strict_equal,
 )
 
 __all__ = ["LintFinding", "LintSeverity", "validate_domain"]
@@ -461,14 +461,10 @@ def _preconditions_weaker_or_equal(
     return True
 
 
-def _effects_equal(
-    a_eff: Mapping[str, Any], b_eff: Mapping[str, Any], *, strict: bool
-) -> bool:
+def _effects_equal(a_eff: Mapping[str, Any], b_eff: Mapping[str, Any]) -> bool:
     if len(a_eff) != len(b_eff) or a_eff.keys() != b_eff.keys():
         return False
-    if strict:
-        return all(strict_key(a_eff[k]) == strict_key(b_eff[k]) for k in a_eff)
-    return dict(a_eff) == dict(b_eff)
+    return all(strict_equal(a_eff[k], b_eff[k]) for k in a_eff)
 
 
 def _dominated(catalog: list[ActionSpec]) -> list[LintFinding]:
@@ -481,7 +477,6 @@ def _dominated(catalog: list[ActionSpec]) -> list[LintFinding]:
     out, and every field in :data:`_RUNTIME_FIELDS` must match.  Guards are
     configured on the graph, not the action, so lint cannot see them.
     """
-    strict_effects = any(a._has_predicates for a in catalog)
     plain = [
         a
         for a in catalog
@@ -502,9 +497,7 @@ def _dominated(catalog: list[ActionSpec]) -> list[LintFinding]:
             if winner is not loser
             and winner.name != loser.name
             and float(winner.cost) < float(loser.cost)  # type: ignore[arg-type]
-            and _effects_equal(
-                winner.effects, loser_effects, strict=strict_effects  # type: ignore[arg-type]
-            )
+            and _effects_equal(winner.effects, loser_effects)  # type: ignore[arg-type]
             and _preconditions_weaker_or_equal(
                 winner.preconditions, loser.preconditions
             )

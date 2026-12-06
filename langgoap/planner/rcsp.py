@@ -43,12 +43,11 @@ from typing import Any
 from langgoap.actions import ActionSpec
 from langgoap.goals import ConstraintSpec, GoalSpec
 from langgoap.planner.astar import (
-    _has_predicate,
     _heuristic,
     _heuristic_scale,
     _is_reachable,
+    _NumericStateKey,
     _simulate,
-    _typed_key,
     relevant_actions,
 )
 from langgoap.planner.costs import CostMemo
@@ -212,16 +211,19 @@ def _search(
     per_action, min_cost = _heuristic_scale(conditions, pool, start=start, memo=memo)
     limit_vec = tuple(limits.get(k, float("inf")) for k in tracked)
 
-    # With predicates in play, states are told apart by typed values, as in
-    # A*: a frozenset state cannot distinguish k=0 from k=False, which
-    # Eq(False) does (#157).  Plain catalogs keep the state itself.
-    typed = _has_predicate(conditions) or any(a._has_predicates for a in pool)
+    numeric = (
+        _NumericStateKey.build(conditions, pool)
+        if any(a._has_numeric_effects for a in pool)
+        else None
+    )
 
     def push(label: _Label) -> None:
         heapq.heappush(open_list, label)
 
     def node_key(state: PlanningState, path: tuple[ActionSpec, ...]) -> Any:
-        base: Any = _typed_key(state) if typed else state
+        # A state's equality is strict (k=0 is not k=False), so it is its own
+        # key; with Inc / Dec, values no condition tells apart fold, as in A*.
+        base: Any = state if numeric is None else numeric(state)
         if not single_use:
             return base
         return (base, frozenset(a.name for a in path if not a.can_rerun))
@@ -269,13 +271,10 @@ def _search(
             if not label.state.satisfies(action.preconditions):
                 continue
             effects = action.get_effects(context)
-            if not typed and label.state.satisfies(effects):
+            if label.state.satisfies(effects):
                 continue
             new_state = label.state.apply(effects)
-            if typed:
-                if _typed_key(new_state) == _typed_key(label.state):
-                    continue
-            elif new_state == label.state:
+            if new_state == label.state:
                 continue
             generated += 1
             if generated > max_labels:

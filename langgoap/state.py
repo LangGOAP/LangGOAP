@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from langgoap.predicates import Predicate
+from langgoap.predicates import Predicate, is_number, strict_equal
 
 if TYPE_CHECKING:
     from langgoap.actions import ActionSpec
@@ -39,7 +39,19 @@ def require_hashable_values(
             ) from None
 
 
-@dataclass(frozen=True, slots=True)
+def _type_class(value: Any) -> Any:
+    """What strict equality adds to ``==``: the type, every number one type."""
+    t = type(value)
+    if t is bool:
+        return bool
+    if t is tuple:
+        return tuple(_type_class(v) for v in value)
+    if is_number(value):
+        return float
+    return t
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class PlanningState:
     """Immutable, hashable representation of a GOAP world state.
 
@@ -55,6 +67,11 @@ class PlanningState:
     context** (rich data like document lists or LLM responses).  Use the
     ``keys`` parameter of :meth:`from_dict` to extract only the
     planning-relevant subset.
+
+    Two states are equal when they hold the same keys with strictly equal
+    values (:func:`~langgoap.predicates.strict_equal`): ``{"done": 1}`` and
+    ``{"done": True}`` are different states, ``{"n": 1}`` and ``{"n": 1.0}``
+    the same one (#157).
     """
 
     conditions: frozenset[tuple[str, Any]]
@@ -72,6 +89,36 @@ class PlanningState:
     _dict: dict[str, Any] | None = field(
         default=None, init=False, repr=False, compare=False
     )
+    #: Lazily built type classes of the non-bool values: with
+    #: :attr:`conditions`, what equality compares (a frozenset alone takes
+    #: ``1 == True``).  Bools are left out so all-flag states stay cheap.
+    _types: frozenset[tuple[str, Any]] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, PlanningState):
+            return NotImplemented
+        if self is other:
+            return True
+        return (
+            self.conditions == other.conditions
+            and self._type_classes() == other._type_classes()
+        )
+
+    def __hash__(self) -> int:
+        # Strictly equal states are equal under ``==`` too, so the frozenset's
+        # hash is consistent with the stricter equality.
+        return hash(self.conditions)
+
+    def _type_classes(self) -> frozenset[tuple[str, Any]]:
+        types = self._types
+        if types is None:
+            types = frozenset(
+                (k, _type_class(v)) for k, v in self.conditions if type(v) is not bool
+            )
+            object.__setattr__(self, "_types", types)
+        return types
 
     @classmethod
     def from_dict(
@@ -133,13 +180,40 @@ class PlanningState:
     def satisfies(self, requirements: Mapping[str, Any]) -> bool:
         """Check if this state satisfies all given conditions.
 
-        A plain value holds when the key is present with that value (a
-        missing key fails); a :class:`~langgoap.predicates.Predicate`
-        decides for itself (#157).
+        A plain value holds when the key is present with a strictly equal
+        value (``True`` does not match ``1``; a missing key fails); a
+        :class:`~langgoap.predicates.Predicate` decides for itself (#157).
 
-        Uses direct frozenset membership to avoid creating an intermediate
-        dict — important for A* hot paths.  Predicates are consulted only
-        when membership misses, so plain conditions cost nothing extra.
+        Frozenset membership first, as before strict equality: a miss needs no
+        dict.  Only a hit looks the stored value up, since ``==`` takes
+        ``1`` for ``True``.
+        """
+        conditions = self.conditions
+        view: dict[str, Any] | None = None
+        for k, v in requirements.items():
+            if (k, v) in conditions:
+                if view is None:
+                    view = self._view()
+                stored = view[k]
+                # ``==`` already holds, so the same type (other than a tuple,
+                # compared element by element) is strict equality.
+                kind = type(stored)
+                if (kind is type(v) and kind is not tuple) or strict_equal(stored, v):
+                    continue
+                return False
+            if isinstance(v, Predicate) and v.holds(*self._lookup(k)):
+                continue
+            return False
+        return True
+
+    def satisfies_by_membership(self, requirements: Mapping[str, Any]) -> bool:
+        """:meth:`satisfies` by ``(key, value)`` membership alone, for hot loops.
+
+        Exact only when no value this state can hold is ``==`` to a
+        requirement's value without being strictly equal to it (``1`` and
+        ``True`` on one key).  The A* planner checks that once per search
+        over the start, the effects and the conditions, and uses this when
+        it holds; anything else should call :meth:`satisfies`.
         """
         conditions = self.conditions
         for k, v in requirements.items():
@@ -149,6 +223,16 @@ class PlanningState:
                 continue
             return False
         return True
+
+    def meets(self, key: str, condition: Any) -> bool:
+        """Whether this state meets one condition (see :meth:`satisfies`)."""
+        if isinstance(condition, Predicate):
+            return condition.holds(*self._lookup(key))
+        view = self._view()
+        if key not in view:
+            return False
+        value = view[key]
+        return value is condition or strict_equal(value, condition)
 
     def _lookup(self, key: str) -> tuple[bool, Any]:
         """``(present, value)`` for a predicate: a planning value, else the

@@ -41,7 +41,9 @@ from langgoap.predicates import (
     condition_met,
     effect_may_satisfy,
     is_number,
+    may_equal_loosely,
     numeric_constants,
+    strict_equal,
     strict_key,
 )
 from langgoap.score import SimpleScore
@@ -160,6 +162,8 @@ def _heuristic_scale(
         else:
             static_effects = cast(Mapping[str, Any], a.effects)
             if goal_items is not None:
+                # ``==`` may take an effect's 1 for a goal's True (#157): that
+                # only raises per_action, which lowers the estimate.
                 n = len([kv for kv in static_effects.items() if kv in goal_items])
             else:
                 # An Inc covers a threshold it may need several steps for:
@@ -199,12 +203,59 @@ def _has_predicate(conditions: Mapping[str, Any]) -> bool:
 
 
 def _same_state(state: PlanningState) -> PlanningState:
+    """A state is its own key: its equality is strict (``k=0`` is not ``k=False``)."""
     return state
 
 
-def _typed_key(state: PlanningState) -> frozenset[tuple[str, Any]]:
-    """``state`` keyed by strict values: k=0 and k=False differ here."""
-    return frozenset((k, strict_key(v)) for k, v in state.conditions)
+def _membership_is_exact(
+    start: PlanningState,
+    goal_conditions: Mapping[str, Any],
+    actions: list[ActionSpec],
+) -> bool:
+    """Whether ``(key, value)`` membership decides conditions exactly (#157).
+
+    Equality is strict (``1`` is not ``True``), which a frozenset cannot
+    see.  It does not need to when no key ever holds, or is compared with,
+    two values that are ``==`` without being strictly equal: the values a
+    key can hold come from the start and the static effects, and the values
+    it is compared with from the plain conditions.  Then A* keys states by
+    their frozenset and checks conditions by membership, as fast as before.
+    Dynamic and numeric effects produce values no static pass sees, so they
+    take the strict path.
+    """
+    loose: set[str] = set()
+    for a in actions:
+        if a.has_dynamic_effects or a._has_numeric_effects:
+            return False
+        loose |= a._loose_keys
+    loose.update(k for k, v in goal_conditions.items() if may_equal_loosely(v))
+    loose.update(k for k, v in start.conditions if may_equal_loosely(v))
+    if not loose:
+        return True  # str, bool and None values only: == is strict
+    # (key, value) -> the first value seen equal to it under ``==``.
+    seen: dict[tuple[str, Any], Any] = {}
+    groups: list[Any] = [start.conditions, goal_conditions.items()]
+    for a in actions:
+        # A key is loose if any value on it is: take every value on it.
+        if not loose.isdisjoint(a.preconditions) or not loose.isdisjoint(
+            cast(Mapping[str, Any], a.effects)
+        ):
+            groups.append(a.preconditions.items())
+            groups.append(cast(Mapping[str, Any], a.effects).items())
+    for items in groups:
+        for kv in items:
+            if kv[0] not in loose:
+                continue
+            value = kv[1]
+            first = seen.setdefault(kv, value)
+            if first is not value and not strict_equal(first, value):
+                return False
+    return True
+
+
+def _conditions_key(state: PlanningState) -> Any:
+    """The state's frozenset: a key when membership is exact, cheaper than the state."""
+    return state.conditions
 
 
 #: The number key a state is folded to, beyond the conditions' last bound.
@@ -316,6 +367,7 @@ def _heuristic(
     *,
     per_action: int = 1,
     min_cost: float = 1.0,
+    strict: bool = True,
 ) -> float:
     """Admissible, consistent heuristic for the A* search.
 
@@ -328,18 +380,25 @@ def _heuristic(
     only admissible when every action costs at least 1 and establishes at
     most one goal condition; :func:`_search` always supplies the scalars
     from :func:`_heuristic_scale` so the estimate never overshoots.
+
+    ``strict=False`` counts by ``(key, value)`` membership, which is exact
+    when :func:`_membership_is_exact` holds and allocates nothing (#63).
     """
-    # (key, value) membership on the frozenset: no dict allocation per
-    # heuristic evaluation (#63).
-    conditions = state.conditions
     unsatisfied = 0
-    for kv in goal_conditions.items():
-        if kv not in conditions and not (
-            # A predicate is never a stored value: ask it (#157).
-            isinstance(kv[1], Predicate)
-            and kv[1].holds(*state._lookup(kv[0]))
-        ):
-            unsatisfied += 1
+    if strict:
+        meets = state.meets
+        for k, v in goal_conditions.items():
+            if not meets(k, v):
+                unsatisfied += 1
+    else:
+        conditions = state.conditions
+        for kv in goal_conditions.items():
+            if kv not in conditions and not (
+                # A predicate is never a stored value: ask it (#157).
+                isinstance(kv[1], Predicate)
+                and kv[1].holds(*state._lookup(kv[0]))
+            ):
+                unsatisfied += 1
     if unsatisfied == 0 or min_cost <= 0.0:
         return 0.0
     return math.ceil(unsatisfied / per_action) * min_cost
@@ -367,6 +426,8 @@ def _is_reachable(
     """
     if _has_predicate(goal_conditions) or any(a._has_numeric_effects for a in actions):
         return _is_reachable_with_predicates(start, goal_conditions, actions)
+    # ``==`` may take a 1 for a True (#157), so this may pass a goal strict
+    # equality cannot reach: harmless in a necessary test, and cheaper.
     producible: set[tuple[str, Any]] = set()
     dynamic_keys: set[str] = set()
     for action in actions:
@@ -376,13 +437,11 @@ def _is_reachable(
             for k, v in action.effects.items():  # type: ignore[union-attr]
                 producible.add((k, v))
 
-    state_dict = start.to_dict()
-    for k, v in goal_conditions.items():
-        if k in state_dict and state_dict[k] == v:
+    conditions = start.conditions
+    for kv in goal_conditions.items():
+        if kv in conditions or kv[0] in dynamic_keys:
             continue
-        if k in dynamic_keys:
-            continue
-        if (k, v) not in producible:
+        if kv not in producible:
             return False
     return True
 
@@ -477,10 +536,20 @@ def relevant_actions(
 # ---------------------------------------------------------------------------
 
 
+def _needs(items: Any, exact: bool) -> dict[tuple[str, Any], tuple[str, Any]]:
+    """Conditions keyed so ``(k, 1)`` and ``(k, True)`` stay two needs (#157);
+    by the pair itself when no such values meet (:func:`_membership_is_exact`)."""
+    if exact:
+        return {kv: kv for kv in items}
+    return {(k, strict_key(v)): (k, v) for k, v in items}
+
+
 def _backward_optimization(
     actions: tuple[ActionSpec, ...],
     goal_conditions: Mapping[str, Any],
     start: PlanningState | None = None,
+    *,
+    exact: bool = False,
 ) -> tuple[ActionSpec, ...]:
     """Backward pass: keep only actions whose effects are needed.
 
@@ -513,7 +582,7 @@ def _backward_optimization(
             pre_states.append(sim)
             sim = sim.apply(action.get_effects(sim.as_context()))
 
-    needed: set[tuple[str, Any]] = set(goal_conditions.items())
+    needed = _needs(goal_conditions.items(), exact)
     # Keys a kept Inc / Dec counts from: every earlier write to them matters,
     # up to the closest assignment (#157).
     counted: set[str] = set()
@@ -525,22 +594,20 @@ def _backward_optimization(
         # An effect feeds a need when its value meets the needed condition
         # (equality, or a predicate it satisfies); a numeric effect when it
         # may, since earlier steps decide where it counts from.
-        fed = {
-            (k, cond)
-            for k, cond in needed
+        fed = [
+            need
+            for need, (k, cond) in needed.items()
             if k in effects and effect_may_satisfy(cond, effects[k])
-        }
+        ]
         if fed or not counted.isdisjoint(effects):
             kept.append(action)
             # Remove the conditions an assignment satisfies (a numeric effect
             # leaves them needed: the earlier increments count too), add
             # preconditions as new needs.
-            needed -= {
-                (k, cond)
-                for k, cond in fed
-                if not isinstance(effects[k], NumericEffect)
-            }
-            needed |= set(action.preconditions.items())
+            for need in fed:
+                if not isinstance(effects[need[0]], NumericEffect):
+                    del needed[need]
+            needed.update(_needs(action.preconditions.items(), exact))
             for k, v in effects.items():
                 if isinstance(v, NumericEffect):
                     counted.add(k)
@@ -548,7 +615,11 @@ def _backward_optimization(
                     counted.discard(k)
             if pre_states and action.cost_keys:
                 pre = pre_states[index]
-                needed |= {(k, pre.get(k)) for k in action.cost_keys if k in pre}
+                needed.update(
+                    _needs(
+                        [(k, pre.get(k)) for k in action.cost_keys if k in pre], exact
+                    )
+                )
 
     kept.reverse()
     return tuple(kept)
@@ -568,11 +639,10 @@ def _forward_optimization(
     """
     kept: list[ActionSpec] = []
     current = start
-    # With predicates, k=0 -> k=False is a change (Eq(False) sees it), and
-    # a dropped action can break a later predicate precondition: compare
-    # typed values and replay the preconditions (#157).
+    # A dropped action can break a later predicate precondition: replay the
+    # preconditions then (#157).  Changes compare strictly: k=0 -> k=False is
+    # one.
     strict = _has_predicate(goal_conditions) or any(a._has_predicates for a in actions)
-    changes = _changes_strictly if strict else _changes
 
     for action in actions:
         # Check if this action actually changes state toward the goal.
@@ -581,7 +651,7 @@ def _forward_optimization(
         # evaluate without running the callable.
         current_dict = current.as_context()
         resolved = action.get_effects(current_dict)
-        if action.has_dynamic_effects or changes(current_dict, resolved):
+        if action.has_dynamic_effects or _changes(current_dict, resolved):
             if strict and not current.satisfies(action.preconditions):
                 return actions  # dropping an earlier action broke this one
             kept.append(action)
@@ -594,14 +664,14 @@ def _forward_optimization(
 
 
 def _changes(state: Mapping[str, Any], effects: Mapping[str, Any]) -> bool:
-    return any(state.get(k) != v for k, v in effects.items())
-
-
-def _changes_strictly(state: Mapping[str, Any], effects: Mapping[str, Any]) -> bool:
-    return any(
-        k not in state or strict_key(state[k]) != strict_key(v)
-        for k, v in effects.items()
-    )
+    """Whether ``effects`` change ``state``; ``1`` to ``True`` is a change (#157)."""
+    for k, v in effects.items():
+        if k not in state:
+            return True
+        old = state[k]
+        if old is not v and not strict_equal(old, v):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -803,6 +873,12 @@ def _search_once(
     # Sort actions by descending precondition count (specificity tie-breaking)
     sorted_actions = sorted(actions, key=lambda a: len(a.preconditions), reverse=True)
 
+    # Strict equality by frozenset membership when no value can collide (#157).
+    exact = _membership_is_exact(start, goal_conditions, sorted_actions)
+    satisfies: Callable[[PlanningState, Mapping[str, Any]], bool] = (
+        PlanningState.satisfies_by_membership if exact else PlanningState.satisfies
+    )
+
     # Hoist the single-use detection out of the per-expansion loop: the
     # common case (every action is rerunnable) pays no cost.
     has_single_use_actions = any(not a.can_rerun for a in sorted_actions)
@@ -817,7 +893,11 @@ def _search_once(
             goal_conditions, sorted_actions, start=start, memo=memo
         )
         return lambda st: _heuristic(
-            st, goal_conditions, per_action=per_action, min_cost=min_cost
+            st,
+            goal_conditions,
+            per_action=per_action,
+            min_cost=min_cost,
+            strict=not exact,
         )
 
     domain = as_domain_heuristic(heuristic)
@@ -861,14 +941,11 @@ def _search_once(
         h_score=h0,
     )
     open_list: list[_SearchNode] = [root]
-    # With predicates in play, states are told apart by typed values: a
-    # frozenset state cannot distinguish k=0 from k=False, which Eq(False)
-    # does (#157).  Plain catalogs keep the state itself as the key.
+    # States are told apart strictly (k=0 is not k=False, #157): by their
+    # frozenset when no value can collide, else by the state itself, whose
+    # equality is strict; numeric effects fold values no condition separates.
     state_key: Callable[[PlanningState], Any] = (
-        _typed_key
-        if _has_predicate(goal_conditions)
-        or any(a._has_predicates for a in sorted_actions)
-        else _same_state
+        _conditions_key if exact else _same_state
     )
     node_limit: int | None = None
     unbounded: list[str] = []
@@ -921,12 +998,12 @@ def _search_once(
                 current.trace_action_name,
             )
 
-        if current.state.satisfies(goal_conditions):
+        if satisfies(current.state, goal_conditions):
             # With ``weight == 1`` and an admissible heuristic the first goal
             # popped is optimal; with ``weight > 1`` it is a complete plan
             # found faster for weighted / anytime search.
             built = _build_plan_from_node(
-                current, start, goal_conditions, nodes_explored, t0, memo
+                current, start, goal_conditions, nodes_explored, t0, memo, exact=exact
             )
             return built, nodes_explored
 
@@ -946,6 +1023,7 @@ def _search_once(
             has_single_use_actions=has_single_use_actions,
             weight=weight,
             state_key=state_key,
+            satisfies=satisfies,
             memo=memo,
         )
 
@@ -981,6 +1059,8 @@ def _build_plan_from_node(
     nodes_explored: int,
     t0: float,
     memo: CostMemo | None = None,
+    *,
+    exact: bool = False,
 ) -> Plan:
     """Materialize a :class:`Plan` from a goal-satisfying search node."""
     if memo is None:
@@ -988,7 +1068,7 @@ def _build_plan_from_node(
     raw_actions = node.actions
     original_len = len(raw_actions)
     # Two-pass optimization
-    optimized = _backward_optimization(raw_actions, goal_conditions, start)
+    optimized = _backward_optimization(raw_actions, goal_conditions, start, exact=exact)
     optimized = _forward_optimization(optimized, start, goal_conditions)
     expected, total_cost = _simulate(optimized, start, memo)
     if len(optimized) != original_len and total_cost > node.g_score + 1e-9:
@@ -1025,7 +1105,10 @@ def _expand_neighbors(
     has_single_use_actions: bool = False,
     weight: float = 1.0,
     memo: CostMemo | None = None,
-    state_key: Callable[[PlanningState], Any] | None = None,
+    state_key: Callable[[PlanningState], Any] = _same_state,
+    satisfies: Callable[[PlanningState, Mapping[str, Any]], bool] = (
+        PlanningState.satisfies
+    ),
 ) -> None:
     """Push every improving neighbour of ``current`` onto the open list.
 
@@ -1038,11 +1121,12 @@ def _expand_neighbors(
     is hoisted to the caller so the common case (every action is
     rerunnable) pays no per-expansion cost.
 
-    ``state_key`` is how ``best_g`` tells states apart (see :func:`_typed_key`);
-    the default is the state itself.
+    ``state_key`` is how ``best_g`` tells states apart (see
+    :class:`_NumericStateKey`); the default is the state itself.
+    ``satisfies`` checks conditions (see :func:`_membership_is_exact`).
     """
-    typed = state_key is not None and state_key is not _same_state
-    current_key = state_key(current.state) if typed else None  # type: ignore[misc]
+    state = current.state
+    current_key = state_key(state)
     current_dict = current.state.as_context()
     used_names: frozenset[str] = (
         frozenset(a.name for a in current.actions)
@@ -1053,7 +1137,7 @@ def _expand_neighbors(
         action
         for action in sorted_actions
         if (action.can_rerun or action.name not in used_names)
-        and current.state.satisfies(action.preconditions)
+        and satisfies(state, action.preconditions)
     ]
     if pruner is not None and len(applicable) > 1:
         seen = len(applicable)
@@ -1064,16 +1148,12 @@ def _expand_neighbors(
 
     for action in applicable:
         effects = action.get_effects(current_dict)
-        if not typed and current.state.satisfies(effects):
+        if satisfies(state, effects):
             continue  # no-op transition: every effect already holds, nothing to copy
-        new_state = current.state.apply(effects)
-        new_key: Any = new_state
-        if typed:
-            new_key = state_key(new_state)  # type: ignore[misc]
-            if new_key == current_key:
-                continue  # no-op transition
-        elif new_state == current.state:
-            continue  # no-op transition
+        new_state = state.apply(effects)
+        new_key = state_key(new_state)
+        if new_key == current_key:
+            continue  # no-op transition (or one a numeric fold cannot tell apart)
         cost = action.cost
         if callable(cost):
             # Declared keys go through the memo; an undeclared cost is asked

@@ -55,6 +55,7 @@ from langgraph.errors import GraphBubbleUp
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
 from langgoap.planner.astar import plan
+from langgoap.predicates import strict_equal
 
 #: Strings longer than this are data, not planning facts.
 MAX_FACT_STRING = 64
@@ -125,6 +126,11 @@ class _Recorder:
             dict(self.final),
             None if error is None else f"{type(error).__name__}: {error}",
         )
+
+
+def _same(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """Two fact dicts with the same keys and strictly equal values (#157)."""
+    return a.keys() == b.keys() and all(strict_equal(a[k], b[k]) for k in a)
 
 
 def record_trace(graph: Any, input: Any, config: Any = None) -> Trace:
@@ -281,19 +287,23 @@ def distill_actions(
             pre = (
                 seen
                 if pre is None
-                else {k: v for k, v in pre.items() if k in seen and seen[k] == v}
+                else {
+                    k: v
+                    for k, v in pre.items()
+                    if k in seen and strict_equal(seen[k], v)
+                }
             )
         written = [{k: v for k, v in s.update.items() if k in fact_keys} for s in steps]
         keys = {k for w in written for k in w}
         effects = {
             k: written[0][k]
             for k in sorted(keys)
-            if all(k in w and w[k] == written[0][k] for w in written)
+            if all(k in w and strict_equal(w[k], written[0][k]) for w in written)
         }
         outcomes: list[dict[str, Any]] = []
         for w in written:
             outcome = {k: v for k, v in sorted(w.items()) if k not in effects}
-            if outcome not in outcomes:
+            if not any(_same(outcome, seen_outcome) for seen_outcome in outcomes):
                 outcomes.append(outcome)
         if outcomes == [{}]:
             outcomes = []
@@ -373,7 +383,7 @@ def replay_fidelity(
                 continue
             for key, value in candidate.preconditions.items():
                 # A missing key is not None: the planner cannot match it.
-                if key not in state or state[key] != value:
+                if key not in state or not strict_equal(state[key], value):
                     was = repr(state[key]) if key in state else "unset"
                     problems.append(
                         f"{where}: precondition {key} == {value!r} not met "
@@ -384,8 +394,8 @@ def replay_fidelity(
             static = {k: wrote[k] for k in candidate.effects if k in wrote}
             outcome = {k: v for k, v in wrote.items() if k not in candidate.effects}
             # Without outcomes, any write beyond the effects is unexplained.
-            if static != candidate.effects or outcome not in (
-                candidate.outcomes or ({},)
+            if not _same(static, candidate.effects) or not any(
+                _same(outcome, known) for known in candidate.outcomes or ({},)
             ):
                 problems.append(f"{where}: wrote {wrote!r}, never observed")
                 ok = False
@@ -396,7 +406,7 @@ def replay_fidelity(
         goal = {
             k: v
             for k, v in facts(trace.final).items()
-            if k not in start or start[k] != v
+            if k not in start or not strict_equal(start[k], v)
         }
         if not goal:
             reproduced += 1

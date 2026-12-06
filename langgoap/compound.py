@@ -30,6 +30,7 @@ from langgraph.pregel import Pregel
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec, MultiGoal
+from langgoap.predicates import strict_equal
 
 __all__ = ["CompoundActionFailed", "compound_action"]
 
@@ -42,7 +43,11 @@ class CompoundActionFailed(RuntimeError):
 
 
 def _changed(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in after.items() if k not in before or before[k] != v}
+    return {
+        k: v
+        for k, v in after.items()
+        if k not in before or not strict_equal(before[k], v)
+    }
 
 
 def _check_callable(value: Any, name: str) -> None:

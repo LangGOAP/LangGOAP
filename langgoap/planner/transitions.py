@@ -20,6 +20,7 @@ from random import Random
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from langgoap.actions import ActionSpec
+from langgoap.predicates import strict_equal
 
 # Structured taxonomy for the divergence opt-out.  Used by the router's
 # ``risk_profile`` feature so the router can dispatch to an MCTS-like
@@ -158,7 +159,9 @@ def assert_expected_matches_declared(
     expected = dict(model.expected(state, action))
 
     if policy is None:
-        if expected != declared:
+        if expected.keys() != declared.keys() or not all(
+            strict_equal(expected[k], declared[k]) for k in declared
+        ):
             raise ValueError(
                 f"TransitionModel.expected() diverges from declared effects "
                 f"but no divergence_policy was set. "
@@ -181,7 +184,7 @@ def assert_expected_matches_declared(
         expected_value = expected.get(key, declared_value)
         if isinstance(declared_value, bool) or isinstance(expected_value, bool):
             # Booleans are not bound-relaxed — flipping is categorical.
-            if expected_value != declared_value:
+            if not strict_equal(expected_value, declared_value):
                 raise ValueError(
                     f"TransitionModel.expected()[{key!r}] flipped from "
                     f"{declared_value!r} to {expected_value!r}; bounded "
@@ -202,7 +205,7 @@ def assert_expected_matches_declared(
             continue
         # Non-numeric, non-boolean (strings, frozensets, etc.) require
         # exact equality regardless of the numeric bound.
-        if expected_value != declared_value:
+        if not strict_equal(expected_value, declared_value):
             raise ValueError(
                 f"TransitionModel.expected()[{key!r}] diverges from "
                 f"declared={declared_value!r} to expected={expected_value!r}; "

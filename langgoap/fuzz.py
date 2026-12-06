@@ -25,7 +25,7 @@ from langgoap.goals import GoalSpec
 from langgoap.graph.builder import GoapGraph
 from langgoap.graph.nodes._helpers import _action_keys
 from langgoap.graph.nodes.observer import _is_goal_satisfied
-from langgoap.predicates import effect_may_satisfy
+from langgoap.predicates import condition_met, effect_may_satisfy
 from langgoap.sensors import FunctionalSensor
 from langgoap.tracing.null import NullTracer
 
@@ -150,9 +150,7 @@ def check_truthful_run(
         and conditions
         and not _is_goal_satisfied(goal, dict(world))
     ):
-        unmet = {
-            k: v for k, v in conditions.items() if not (k in world and world[k] == v)
-        }
+        unmet = {k: v for k, v in conditions.items() if not condition_met(world, k, v)}
         problems.append(
             f"status is goal_achieved, but the world does not satisfy {unmet}"
         )
