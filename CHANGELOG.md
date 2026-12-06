@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The `mcp` extra accepts mcp 2 (`mcp>=1.10,<3`). `langgoap mcp` and
+  `create_mcp_server()` serve mcp 2's `MCPServer`, which is what mcp 1 called
+  `FastMCP`; with mcp 1 installed they still use `FastMCP`. The tools, their
+  arguments and the CLI are unchanged.
+
 ## [0.5.0] — 2026-12-05
 
 ### Breaking changes
