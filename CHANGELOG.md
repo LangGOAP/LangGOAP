@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Interval folding, opt-in with `plan(..., fold_intervals=True)` or
+  `AStarStrategy(fold_intervals=True)` (#157, phase 6): A* treats two
+  numbers that actions assign to a key as one state when they fall in the
+  same interval between the constants that key's conditions mention
+  (`x = 21` and `x = 37` under `x >= 20`; each constant is its own
+  interval). It is an exact bisimulation, so plans stay optimal and keep
+  the real values. Keys a cost reads, keys changed by `Inc` / `Dec`
+  (between two bounds the increments left still matter), and every key
+  while a dynamic effect is in play are not folded. Off by default because
+  it costs a little per node where there is nothing to fold.
+  `tests/benchmarks/test_interval_folding_bench.py`, same machine, mean
+  per plan, off vs on: dials each set by one of 8 or 16 distinct
+  setpoints, then `finish` needs every dial `>= 20`: 2 dials x 8 values
+  933us vs 265us (3.5x faster), 3 x 8 11.0ms vs 1.12ms (9.8x, 342 vs 21
+  nodes expanded), 3 x 16 74.9ms vs 2.17ms (34x). Two values per key,
+  nothing to fold: 4 keys 149us vs 231us (1.55x slower), 8 keys 2.93ms vs
+  6.33ms (2.2x slower, same 257 nodes).
 - Numeric effects `Inc(n)` and `Dec(n)` in `langgoap.predicates` (#157,
   phase 4): an effect value still assigns; `Inc` / `Dec` add or subtract a
   finite positive constant, counting from `0` on a missing key (PDDL 2.1

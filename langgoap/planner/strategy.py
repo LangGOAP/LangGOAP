@@ -156,6 +156,9 @@ class AStarStrategy:
             ``False`` never.
         weight: Heuristic inflation factor ``f = g + weight * h`` when
             ``time_budget_ms`` is ``None`` (default ``1.0`` = optimal).
+        fold_intervals: Fold assigned numbers no condition tells apart
+            into one search state (#157); see
+            :func:`~langgoap.planner.astar.plan`.
     """
 
     def __init__(
@@ -167,6 +170,7 @@ class AStarStrategy:
         heuristic: HeuristicSpec = "auto",
         partial_order_reduction: PartialOrderReduction = "auto",
         weight: float = 1.0,
+        fold_intervals: bool = False,
     ) -> None:
         validate_heuristic(heuristic)
         if weight < 1.0:
@@ -177,6 +181,7 @@ class AStarStrategy:
         self._heuristic: HeuristicSpec = heuristic
         self._partial_order_reduction = partial_order_reduction
         self._weight = weight
+        self._fold_intervals = fold_intervals
 
     def _with_tracer(self, tracer: Any, record_expansions: bool) -> AStarStrategy:
         """A copy reporting to ``tracer``, unless one was set at construction."""
@@ -204,6 +209,7 @@ class AStarStrategy:
             heuristic=self._heuristic,
             partial_order_reduction=self._partial_order_reduction,
             weight=self._weight,
+            fold_intervals=self._fold_intervals,
         )
 
 
