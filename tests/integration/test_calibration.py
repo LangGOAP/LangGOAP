@@ -147,7 +147,9 @@ def test_the_duration_metric_records_measured_wall_clock_time() -> None:
 
     assert tracer.snapshot().cost_metric == "duration_ms"
     assert truck.mean_cost == pytest.approx(truck.mean_duration_ms)
-    assert truck.mean_cost >= 10.0  # the 10 ms sleep, not the declared 2.x
+    # The 10 ms sleep, not the declared 2.x. ``time.sleep`` can return a little
+    # early on Windows, so the bound is 80% of the sleep.
+    assert truck.mean_cost >= 8.0
 
 
 def test_a_callable_metric_and_its_name() -> None:
@@ -620,7 +622,8 @@ async def test_async_parallel_waves_time_each_member() -> None:
 
     assert result["status"] == "goal_achieved"
     costs = {o["action"]: o["cost"] for o in tracer.observations}
-    assert costs["slow"] >= 30.0
+    # 80% of the 30 ms sleep: Windows measured 29.1 ms for it.
+    assert costs["slow"] >= 24.0
     assert costs["fast"] < costs["slow"]
 
 

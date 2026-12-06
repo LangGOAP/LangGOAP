@@ -240,8 +240,11 @@ def test_a_gated_tool_span_records_the_execution_time_not_the_wait(
     ]
     measured = refund_span.attributes["langgoap.action.duration_ms"]
     span_ms = (refund_span.end_time - refund_span.start_time) / 1e6
-    assert 20.0 <= measured < 300.0
-    assert span_ms >= 300.0  # the span itself spans the approval
+    # Lower bounds are 80% of each sleep (20 ms of work, 300 ms of approval):
+    # ``time.sleep`` can return a little early on Windows. The upper bound
+    # carries the claim that the approval wait is not in the action's duration.
+    assert 16.0 <= measured < 300.0
+    assert span_ms >= 240.0  # the span itself spans the approval
 
 
 def test_interleaved_threads_keep_separate_workflows(driver: Any, spans: Any) -> None:
