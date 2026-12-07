@@ -245,7 +245,9 @@ Constants:
 
    langgoap.distill.ActionCandidate
    langgoap.distill.arecord_trace
+   langgoap.distill.check_distilled
    langgoap.distill.distill_actions
+   langgoap.distill.DistillReport
    langgoap.distill.record_trace
    langgoap.distill.render_catalog
    langgoap.distill.replay_fidelity

@@ -1131,7 +1131,16 @@ action per observed outcome), checks them with `replay_fidelity` on
 held-out runs and renders them as code to review. The LLM calls stay in the
 nodes; only the orchestration is modeled. Equality conditions cannot express
 "after A *or* B", so review the preconditions of nodes reached by several
-paths.
+paths. `check_distilled(candidates, traces, goal=None, fail_on="error",
+fuzz=False)` runs every gate a catalog should pass before it is trusted and
+returns a `DistillReport` (`ok`, `problems()`): replay; `validate_domain` on
+the determinized catalog, once per trace's start (an error from any start
+counts, a start-dependent warning only when every start shows it, so an
+action none of the recorded starts lets run is reported dead while a branch
+only some starts reach is not); and, with `fuzz=True` (extra `fuzz`),
+`fuzz_domain` per scenario, whose shrunk failures land in the report.
+`render_catalog(candidates, report.findings)` writes the findings into the
+generated file's header.
 
 **Reviewing plan changes in pull requests.** Planning is deterministic and
 needs no model, so the plan for a canonical goal can be pinned like a UI

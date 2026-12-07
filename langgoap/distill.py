@@ -19,8 +19,12 @@ hard part.  This module proposes one from runs of the agent:
    held-out ones: is every recorded step allowed by the induced
    preconditions, did it write an observed outcome, and does the planner
    reach each trace's end state in at most as many steps.
+   :func:`check_distilled` runs replay together with the other gates a
+   catalog must pass before it is trusted (#254): ``validate_domain`` for
+   modelling mistakes and, opt-in, ``fuzz_domain`` under injected faults.
 4. :func:`render_catalog` writes the candidates as Python source for a
-   human to review.  Nothing here changes the agent.
+   human to review, with the lint findings in its header when given them.
+   Nothing here changes the agent.
 
 **Facts and data.** Only some state keys are planning facts.  A key is
 *data* (kept out of the model, listed on the candidate) when a write of it
@@ -46,16 +50,20 @@ from __future__ import annotations
 
 import enum
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from langgraph.errors import GraphBubbleUp
 
 from langgoap.actions import ActionSpec
 from langgoap.goals import GoalSpec
+from langgoap.lint import LintFinding, LintSeverity, validate_domain
 from langgoap.planner.astar import plan
 from langgoap.predicates import strict_equal
+
+if TYPE_CHECKING:
+    from langgoap.fuzz import FuzzFailure, FuzzReport
 
 #: Strings longer than this are data, not planning facts.
 MAX_FACT_STRING = 64
@@ -355,15 +363,8 @@ def replay_fidelity(
 ) -> ReplayReport:
     """Check ``candidates`` against ``traces`` (see :class:`ReplayReport`)."""
     by_name = {c.name: c for c in candidates}
-    fact_keys = {
-        k
-        for c in candidates
-        for k in (*c.preconditions, *c.effects, *(k for o in c.outcomes for k in o))
-    }
+    facts = _fact_view(candidates)
     actions = [a for c in candidates for a in c.determinized()]
-
-    def facts(state: Mapping[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in state.items() if k in fact_keys and _hashable(v)}
 
     checked = valid = reproduced = 0
     problems: list[str] = []
@@ -402,12 +403,7 @@ def replay_fidelity(
             state.update(wrote)
         valid += ok
 
-        # As for preconditions, a missing key is not None.
-        goal = {
-            k: v
-            for k, v in facts(trace.final).items()
-            if k not in start or not strict_equal(start[k], v)
-        }
+        goal = _trace_goal(start, facts(trace.final))
         if not goal:
             reproduced += 1
             continue
@@ -429,18 +425,252 @@ def replay_fidelity(
     return ReplayReport(checked, valid, reproduced, problems)
 
 
+def _fact_view(
+    candidates: Sequence[ActionCandidate],
+) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
+    """The planning facts of a state, as the candidates model them."""
+    fact_keys = {
+        k
+        for c in candidates
+        for k in (*c.preconditions, *c.effects, *(k for o in c.outcomes for k in o))
+    }
+
+    def facts(state: Mapping[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in state.items() if k in fact_keys and _hashable(v)}
+
+    return facts
+
+
+def _trace_goal(start: Mapping[str, Any], end: Mapping[str, Any]) -> dict[str, Any]:
+    """The facts a trace changed: its end state, less what held at the start.
+
+    As for preconditions, a missing key is not ``None``.
+    """
+    return {
+        k: v for k, v in end.items() if k not in start or not strict_equal(start[k], v)
+    }
+
+
+#: Lint findings that depend on the start state: a distilled catalog is
+#: checked against many starts, and one of these counts only when every
+#: start shows it (an action no recorded start lets run is dead; one only
+#: some starts reach is a branch).
+_START_DEPENDENT = frozenset(
+    {"unproducible-precondition", "unprovided-tool-argument", "unset-numeric-key"}
+)
+
+
+@dataclass(frozen=True)
+class DistillReport:
+    """The gates a distilled catalog passed or failed (:func:`check_distilled`).
+
+    Attributes:
+        replay: :func:`replay_fidelity` on the traces.
+        findings: ``validate_domain`` findings, errors first (empty when the
+            lint gate was off).
+        fuzz: One :class:`~langgoap.fuzz.FuzzReport` per scenario that ended
+            truthfully under faults (empty when the fuzz gate was off).
+        fuzz_failures: One :class:`~langgoap.fuzz.FuzzFailure` per scenario
+            whose fuzzed runs did not, shrunk to its smallest fault schedule.
+        fail_on: The lowest finding severity that fails the lint gate.
+    """
+
+    replay: ReplayReport
+    findings: tuple[LintFinding, ...] = ()
+    fuzz: tuple[FuzzReport, ...] = ()
+    fuzz_failures: tuple[FuzzFailure, ...] = ()
+    fail_on: LintSeverity = LintSeverity.ERROR
+
+    @property
+    def failing_findings(self) -> list[LintFinding]:
+        """The findings at or above :attr:`fail_on`."""
+        cutoff = _SEVERITY_RANK[self.fail_on]
+        return [f for f in self.findings if _SEVERITY_RANK[f.severity] <= cutoff]
+
+    @property
+    def ok(self) -> bool:
+        """Every gate passed."""
+        return self.replay.ok and not self.failing_findings and not self.fuzz_failures
+
+    def problems(self) -> list[str]:
+        """One line per thing that failed a gate."""
+        lines = [f"replay: {p}" for p in self.replay.problems]
+        lines += [
+            f"lint: [{f.severity.value}] {f.code}: {f.message}"
+            for f in self.failing_findings
+        ]
+        lines += [
+            f"fuzz: {'; '.join(failure.problems)} (fault schedule {failure.schedule})"
+            for failure in self.fuzz_failures
+        ]
+        return lines
+
+
+_SEVERITY_RANK = {LintSeverity.ERROR: 0, LintSeverity.WARNING: 1, LintSeverity.INFO: 2}
+
+
+def check_distilled(
+    candidates: Sequence[ActionCandidate],
+    traces: Iterable[Trace],
+    *,
+    goal: GoalSpec | Mapping[str, Any] | None = None,
+    lint: bool = True,
+    fail_on: LintSeverity | str = LintSeverity.ERROR,
+    fuzz: bool = False,
+    fuzz_runs: int = 50,
+    fuzz_seed: int | None = None,
+    fuzz_kwargs: Mapping[str, Any] | None = None,
+) -> DistillReport:
+    """Run the gates a distilled catalog must pass before it is trusted.
+
+    Each trace is a *scenario*: its start facts, and as the goal either
+    *goal* or the facts the trace changed.  The gates:
+
+    * **replay** (always): :func:`replay_fidelity` on *traces*;
+    * **lint** (``lint=True``): ``validate_domain`` on the determinized
+      catalog, once per scenario.  An error from any scenario is reported
+      (a goal no action sets, an unsatisfiable condition); a start-dependent
+      warning only when every scenario shows it, so an action none of the
+      recorded starts lets run is reported as dead while one that only some
+      starts reach, a branch, is not.  Findings at or above *fail_on* fail
+      the gate;
+    * **fuzz** (``fuzz=True``, needs ``langgoap[fuzz]``): ``fuzz_domain``
+      per scenario, ``fuzz_runs`` runs each, seeded by *fuzz_seed*, with
+      *fuzz_kwargs* passed on (``failures``, ``drift``, ``graph_kwargs``,
+      ...).  A run that does not end truthfully fails the gate; its shrunk
+      :class:`~langgoap.fuzz.FuzzFailure` is in the report.
+
+    Check held-out traces where you have them: the candidates explain the
+    traces they came from by construction.
+
+    Raises:
+        ImportError: ``fuzz=True`` without Hypothesis (before any gate runs).
+    """
+    severity = LintSeverity(fail_on)
+    if fuzz:
+        from langgoap.fuzz import FuzzFailure, fuzz_domain
+
+        try:
+            import hypothesis  # noqa: F401
+        except ImportError as exc:
+            raise ImportError(
+                'check_distilled(fuzz=True) needs Hypothesis: pip install "langgoap[fuzz]"'
+            ) from exc
+    trace_list = list(traces)
+    replay = replay_fidelity(candidates, trace_list)
+    actions = [a for c in candidates for a in c.determinized()]
+    scenarios = _scenarios(candidates, trace_list, goal)
+
+    findings: list[LintFinding] = []
+    if lint:
+        findings = _lint(actions, scenarios, goal)
+
+    reports: list[FuzzReport] = []
+    failures: list[FuzzFailure] = []
+    if fuzz:
+        for start, conditions in scenarios:
+            try:
+                reports.append(
+                    fuzz_domain(
+                        actions,
+                        GoalSpec(conditions),
+                        start,
+                        runs=fuzz_runs,
+                        seed=fuzz_seed,
+                        **dict(fuzz_kwargs or {}),
+                    )
+                )
+            except FuzzFailure as failure:
+                failures.append(failure)
+    return DistillReport(
+        replay=replay,
+        findings=tuple(findings),
+        fuzz=tuple(reports),
+        fuzz_failures=tuple(failures),
+        fail_on=severity,
+    )
+
+
+def _scenarios(
+    candidates: Sequence[ActionCandidate],
+    traces: Sequence[Trace],
+    goal: GoalSpec | Mapping[str, Any] | None,
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Distinct ``(start facts, goal conditions)`` pairs, one per trace."""
+    facts = _fact_view(candidates)
+    wanted = None
+    if goal is not None:
+        wanted = dict(goal.conditions if isinstance(goal, GoalSpec) else goal)
+    seen: set[str] = set()
+    scenarios: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for trace in traces:
+        start = facts(trace.initial)
+        conditions = (
+            wanted if wanted is not None else _trace_goal(start, facts(trace.final))
+        )
+        if not conditions:
+            continue  # nothing to reach: no planning problem
+        key = repr(
+            (sorted(start.items(), key=repr), sorted(conditions.items(), key=repr))
+        )
+        if key not in seen:
+            seen.add(key)
+            scenarios.append((start, conditions))
+    return scenarios
+
+
+def _lint(
+    actions: list[ActionSpec],
+    scenarios: list[tuple[dict[str, Any], dict[str, Any]]],
+    goal: GoalSpec | Mapping[str, Any] | None,
+) -> list[LintFinding]:
+    if not scenarios:
+        wanted = None
+        if goal is not None:
+            wanted = goal if isinstance(goal, GoalSpec) else GoalSpec(dict(goal))
+        return validate_domain(actions, wanted)
+    runs = [
+        validate_domain(actions, GoalSpec(conditions), world_state=start)
+        for start, conditions in scenarios
+    ]
+
+    def ident(f: LintFinding) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+        return (f.code, f.actions, f.keys)
+
+    in_every = set.intersection(*({ident(f) for f in run} for run in runs))
+    kept: dict[tuple[str, tuple[str, ...], tuple[str, ...]], LintFinding] = {}
+    for run in runs:
+        for finding in run:
+            key = ident(finding)
+            if key in kept:
+                continue
+            if finding.code in _START_DEPENDENT:
+                if key in in_every:
+                    kept[key] = finding
+            elif finding.severity is LintSeverity.ERROR or key in in_every:
+                kept[key] = finding
+    return sorted(kept.values(), key=lambda f: _SEVERITY_RANK[f.severity])
+
+
 # ---------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------
 
 
-def render_catalog(candidates: Sequence[ActionCandidate]) -> str:
+def render_catalog(
+    candidates: Sequence[ActionCandidate],
+    findings: Sequence[LintFinding] = (),
+) -> str:
     """Python source of the candidates as ``ACTIONS``, for review.
 
     Each action carries a comment with its evidence: how often its node
     was observed, the data keys it also writes, and whether it is one of
     several observed outcomes.  Wire ``execute=`` to the node's function
     and adjust what the evidence got wrong before using it.
+
+    *findings* (``DistillReport.findings``, or ``validate_domain``'s) are
+    written as comments under the module docstring, so a generated catalog
+    says what it failed.
 
     Raises:
         ValueError: A precondition or effect value has no source form (an
@@ -456,6 +686,7 @@ def render_catalog(candidates: Sequence[ActionCandidate]) -> str:
         "node's function, and check with replay_fidelity on held-out traces.",
         '"""',
         "",
+        *_finding_comments(findings),
         "from langgoap import ActionSpec",
         "",
         "ACTIONS = [",
@@ -485,6 +716,17 @@ def render_catalog(candidates: Sequence[ActionCandidate]) -> str:
     body = lines[len(header) :]
     import_lines = [f"import {module}" for module in sorted(imports)]
     return "\n".join(header + import_lines + body) + "\n"
+
+
+def _finding_comments(findings: Sequence[LintFinding]) -> list[str]:
+    if not findings:
+        return []
+    lines = ["# validate_domain found:"]
+    for finding in findings:
+        lines.append(
+            f"# - [{finding.severity.value}] {finding.code}: {finding.message}"
+        )
+    return [*lines, ""]
 
 
 def _mapping_source(mapping: Mapping[str, Any], imports: set[str]) -> str:
@@ -520,12 +762,14 @@ def _value_source(key: str, value: Any, imports: set[str]) -> str:
 
 __all__ = [
     "ActionCandidate",
+    "DistillReport",
     "MAX_FACT_STRING",
     "MIN_DATA_OBSERVATIONS",
     "ReplayReport",
     "Trace",
     "TraceStep",
     "arecord_trace",
+    "check_distilled",
     "distill_actions",
     "record_trace",
     "render_catalog",
