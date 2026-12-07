@@ -59,15 +59,17 @@ def run(*, tickers: list[str] | None = None) -> list[RunResult]:
     print("=" * 64)
 
     with tavily_revoked():
-        print("\n--- Version A: react_baseline ---")
+        # flush=True: a run logs to stderr, which Jupyter shows unbuffered;
+        # without it the log lands above text printed before the run began.
+        print("\n--- Version A: react_baseline ---", flush=True)
         results.append(react_baseline.run(tickers=tickers))
         _summarize(results[-1])
 
-        print("\n--- Version B: langgraph_routed ---")
+        print("\n--- Version B: langgraph_routed ---", flush=True)
         results.append(langgraph_routed.run(tickers=tickers))
         _summarize(results[-1])
 
-        print("\n--- Version C: langgoap_planned ---")
+        print("\n--- Version C: langgoap_planned ---", flush=True)
         results.append(langgoap_planned.run(tickers=tickers))
         _summarize(results[-1])
 

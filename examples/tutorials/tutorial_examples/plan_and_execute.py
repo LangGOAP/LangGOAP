@@ -17,7 +17,9 @@ Two pipelines are provided:
    A\* handles arbitrarily long LLM-powered pipelines.
 
 Both factories require a ``BaseChatModel`` so the actions use real LLM
-calls for extraction, analysis, and composition.
+calls for extraction, analysis, and composition.  As in the original, the
+search step searches the web: pass ``search_tool=tavily_search()`` (needs
+``TAVILY_API_KEY``).
 
 Imported by:
 
@@ -26,10 +28,12 @@ Imported by:
 
 from __future__ import annotations
 
+import os
 from typing import Any, Callable
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.tools import BaseTool, tool
 
 from langgoap import ActionSpec
 
@@ -38,8 +42,86 @@ _Execute = Callable[[dict[str, Any]], dict[str, Any]]
 
 
 # ---------------------------------------------------------------------------
+# Web search (the original tutorial's TavilySearchResults)
+# ---------------------------------------------------------------------------
+
+
+def tavily_search(max_results: int = 3) -> BaseTool:
+    """Tavily web search as a LangChain tool, as the original tutorial uses.
+
+    Reads ``TAVILY_API_KEY`` from the environment.  The tool returns one
+    ``{"content", "url"}`` dict per result.
+    """
+    from tavily import TavilyClient
+
+    client = TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
+
+    @tool
+    def tavily_search_results(query: str) -> list[dict[str, str]]:
+        """Search the web and return the most relevant result snippets."""
+        response = client.search(query=query, max_results=max_results)
+        return [
+            {"content": r.get("content", ""), "url": r.get("url", "")}
+            for r in response.get("results", [])
+        ]
+
+    return tavily_search_results
+
+
+# ---------------------------------------------------------------------------
 # 3-step research pipeline: search -> extract -> compose
 # ---------------------------------------------------------------------------
+
+
+_MAX_SEARCHES = 3
+
+_NEXT_QUERY_PROMPT = (
+    "You research a question with a web search tool. Given the question "
+    "and the search results so far, reply with the next search query on a "
+    "single line, or with DONE if the results already answer every part of "
+    "the question. A question often needs a second search: first find who "
+    "or what it is about, then search for the detail it asks for."
+)
+
+
+def _as_results(raw: Any) -> list[dict[str, Any]]:
+    items = raw if isinstance(raw, list) else [raw]
+    return [
+        {"content": r.get("content", r.get("snippet", str(r)))}
+        if isinstance(r, dict)
+        else {"content": str(r)}
+        for r in items
+    ]
+
+
+def _search_with_follow_ups(
+    llm: BaseChatModel, search_tool: Any, question: str
+) -> list[dict[str, Any]]:
+    """Search for *question*, then for whatever the model says is missing.
+
+    The original tutorial executes each plan step with a ReAct agent that
+    calls Tavily as often as the step needs.  Here the first search is the
+    question itself, and the model picks up to ``_MAX_SEARCHES - 1``
+    follow-up queries from the results so far (for the reference question:
+    who won, then that player's hometown).
+    """
+    results = _as_results(search_tool.invoke(question))
+    for _ in range(_MAX_SEARCHES - 1):
+        found = "\n".join(f"- {r['content']}" for r in results)
+        reply = llm.invoke(
+            [
+                SystemMessage(content=_NEXT_QUERY_PROMPT),
+                HumanMessage(
+                    content=f"Question: {question}\n\nResults so far:\n{found}"
+                ),
+            ]
+        )
+        text = str(reply.content).strip()
+        next_query = text.splitlines()[0].strip().strip('"') if text else "DONE"
+        if not next_query or next_query.upper().rstrip(".") == "DONE":
+            break
+        results.extend(_as_results(search_tool.invoke(next_query)))
+    return results
 
 
 def _make_search_web(
@@ -49,22 +131,19 @@ def _make_search_web(
 ) -> _Execute:
     """Create a ``search_web`` execute function.
 
-    When *search_tool* is provided (e.g. ``TavilySearchResults``), the
-    action invokes it directly.  Otherwise the LLM generates research
+    When *search_tool* is provided (e.g. :func:`tavily_search`), the
+    action searches the web, with follow-up searches the model asks for.  Otherwise the LLM generates research
     notes in lieu of a real web search — useful when no API key is
     available but the tutorial still needs to run end-to-end.
     """
 
     def execute(ws: dict[str, Any]) -> dict[str, Any]:
         query = ws.get("question", ws.get("task", ""))
+        if not query:
+            raise ValueError("search_web needs a 'question' or 'task' in world state")
 
         if search_tool is not None:
-            raw = search_tool.invoke(query)
-            items = raw if isinstance(raw, list) else [raw]
-            results = [
-                {"content": r.get("content", r.get("snippet", str(r)))}
-                for r in items
-            ]
+            results = _search_with_follow_ups(llm, search_tool, query)
         else:
             response = llm.invoke(
                 [

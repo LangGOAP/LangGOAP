@@ -17,6 +17,7 @@ Reference: https://github.com/langchain-ai/langgraph/blob/HEAD/docs/docs/tutoria
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import pytest
@@ -320,6 +321,76 @@ class TestPlanAndExecuteGoapified:
         assert ws["metadata"] == {"session_id": "abc123"}
 
 
+class TestSearchWebFollowUps:
+    """``search_web`` follows up like the original's ReAct executor.
+
+    The original answers "hometown of the 2024 Australian Open winner" in
+    two searches: who won, then where that player is from.  One search for
+    the whole question finds the winner but not the hometown.
+    """
+
+    class _RecordingSearch:
+        def __init__(self, answers: dict[str, str]) -> None:
+            self.answers = answers
+            self.queries: list[str] = []
+
+        def invoke(self, query: str) -> list[dict[str, str]]:
+            self.queries.append(query)
+            return [{"content": self.answers.get(query, "nothing relevant")}]
+
+    def _search_web(self, llm_replies: list[str], search: Any) -> Any:
+        from langchain_core.language_models.fake_chat_models import (
+            FakeListChatModel,
+        )
+        from tutorial_examples.plan_and_execute import plan_and_execute_actions
+
+        llm = FakeListChatModel(responses=llm_replies)
+        actions = plan_and_execute_actions(llm, search_tool=search)
+        return next(a.execute for a in actions if a.name == "search_web")
+
+    def test_runs_the_follow_up_query_the_model_asks_for(self) -> None:
+        search = self._RecordingSearch(
+            {
+                "Who won the 2024 Australian Open?": "Jannik Sinner won.",
+                "Jannik Sinner hometown": "Sinner grew up in Sexten.",
+            }
+        )
+        execute = self._search_web(["Jannik Sinner hometown", "DONE"], search)
+
+        out = execute({"question": "Who won the 2024 Australian Open?"})
+
+        assert search.queries == [
+            "Who won the 2024 Australian Open?",
+            "Jannik Sinner hometown",
+        ]
+        assert [r["content"] for r in out["search_results"]] == [
+            "Jannik Sinner won.",
+            "Sinner grew up in Sexten.",
+        ]
+
+    def test_stops_when_the_model_says_the_results_suffice(self) -> None:
+        search = self._RecordingSearch({})
+        execute = self._search_web(["DONE"], search)
+
+        execute({"question": "What is GOAP?"})
+
+        assert search.queries == ["What is GOAP?"]
+
+    def test_caps_the_number_of_searches(self) -> None:
+        search = self._RecordingSearch({})
+        execute = self._search_web([f"query {i}" for i in range(10)], search)
+
+        execute({"question": "q"})
+
+        assert len(search.queries) == 3
+
+    def test_refuses_an_empty_question(self) -> None:
+        execute = self._search_web([], self._RecordingSearch({}))
+
+        with pytest.raises(ValueError, match="question"):
+            execute({"has_task": True})
+
+
 # ---------------------------------------------------------------------------
 # Real LLM integration tests — run with ``uv run pytest -m api``
 # ---------------------------------------------------------------------------
@@ -356,6 +427,32 @@ class TestPlanAndExecuteWithLLM:
 
         successful = [h.action_name for h in result["execution_history"] if h.success]
         assert successful == ["search_web", "extract_facts", "compose_response"]
+
+    def test_web_search_answers_the_reference_question(self, llm: Any) -> None:
+        """With Tavily, the answer names Sinner's hometown, not just Italy."""
+        if not os.environ.get("TAVILY_API_KEY"):
+            pytest.skip("TAVILY_API_KEY not set")
+        from tutorial_examples.plan_and_execute import (
+            plan_and_execute_actions,
+            tavily_search,
+        )
+
+        actions = plan_and_execute_actions(llm, search_tool=tavily_search())
+        result = GoapGraph(actions=actions).invoke(
+            goal=GoalSpec(conditions={"response_ready": True}),
+            world_state={
+                "has_task": True,
+                "task": "What is the hometown of the 2024 Australian Open winner?",
+            },
+        )
+
+        assert result["status"] == "goal_achieved"
+        response = result["world_state"]["response"]
+        assert "Sinner" in response
+        # Born in San Candido (Innichen), raised in Sexten (Sesto).
+        assert any(
+            town in response for town in ("Sexten", "Sesto", "San Candido", "Innichen")
+        ), response
 
     def test_five_step_pipeline_with_llm(self, llm: Any) -> None:
         """LLM-powered 5-step pipeline reaches goal_achieved with [FINAL]."""

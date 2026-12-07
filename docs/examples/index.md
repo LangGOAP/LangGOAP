@@ -52,7 +52,7 @@ Complete end-to-end walkthroughs across three tiers of complexity.
 7. `nurse_rostering.ipynb` — Shift assignment with `HardSoftScore` and skill matching.
 8. `project_job_scheduling.ipynb` — RCPSP with precedence constraints and makespan minimization.
 9. `task_assigning.ipynb` — Ticket routing with the fluent `ConstraintBuilder`.
-10. `sql_query_agent.ipynb` — Schema-explore → generate → test → refine loop using `effect_validator`.
+10. `sql_query_agent.ipynb` — The model writes the SQL from the schema and rewrites it from the error when it fails; read-only access and an `effect_validator` that rejects empty results.
 11. `vulnerability_scanner.ipynb` — Phased discovery with action blacklisting.
 12. `cost_bounded_research_agent.ipynb` — Token / USD budget enforced via `MaxCostPolicy`.
 13. `personal_shopper_agent.ipynb` — Utility-maximizing planning with `UtilityStrategy` and `NirvanaGoal`.

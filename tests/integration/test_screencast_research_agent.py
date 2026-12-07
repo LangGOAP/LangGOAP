@@ -136,6 +136,51 @@ class TestHandWiredRouted:
 # ---------------------------------------------------------------------------
 
 
+class TestDuckDuckGoRetries:
+    """DuckDuckGo answers some queries with nothing, then answers them.
+
+    ``ddgs`` raises "No results found." on a random share of calls (the
+    free endpoint is throttled); asking again a second later works.  One
+    empty answer must not fail the whole ten-ticker search.
+    """
+
+    @staticmethod
+    def _flaky(failures: int) -> Any:
+        calls: list[str] = []
+
+        def text(query: str) -> list[dict[str, str]]:
+            calls.append(query)
+            if len(calls) <= failures:
+                raise RuntimeError("No results found.")
+            return [{"title": "AAPL", "body": "beat"}]
+
+        return text, calls
+
+    def test_retries_an_empty_answer(self) -> None:
+        from examples.screencast.research_agent.shared.tools import ddg_text
+
+        text, calls = self._flaky(failures=2)
+        hits = ddg_text("q", text=text, sleep=lambda s: None)
+        assert hits == [{"title": "AAPL", "body": "beat"}]
+        assert len(calls) == 3
+
+    def test_gives_up_after_the_last_attempt(self) -> None:
+        from examples.screencast.research_agent.shared.tools import ddg_text
+
+        text, calls = self._flaky(failures=10)
+        with pytest.raises(RuntimeError, match="No results found"):
+            ddg_text("q", text=text, sleep=lambda s: None, attempts=4)
+        assert len(calls) == 4
+
+    def test_backs_off_between_attempts(self) -> None:
+        from examples.screencast.research_agent.shared.tools import ddg_text
+
+        slept: list[float] = []
+        text, _ = self._flaky(failures=3)
+        ddg_text("q", text=text, sleep=slept.append, backoff_s=1.0)
+        assert slept == [1.0, 2.0, 3.0]
+
+
 _LIVE_REQUIRED_KEYS = ("OPENAI_API_KEY", "TAVILY_API_KEY")
 
 
@@ -151,4 +196,15 @@ class TestLiveAPI:
         result = langgoap_planned.run(tickers=SAMPLE_TICKERS, cost_cap_usd=2.00)
         assert result.status == "goal_achieved"
         assert result.cost_summary["total_cost_usd"] < 2.00
+        assert result.summary_text
+
+    def test_langgoap_recovers_through_live_duckduckgo(self) -> None:
+        """The screencast's disruption, live: Tavily revoked, DuckDuckGo real."""
+        from examples.screencast.research_agent.disrupted import tavily_revoked
+
+        with tavily_revoked():
+            result = langgoap_planned.run(tickers=SAMPLE_TICKERS, cost_cap_usd=2.00)
+        assert result.status == "goal_achieved"
+        assert "search_all_via_ddg" in result.path_taken
+        assert result.cost_summary["ddg_call_count"] == len(SAMPLE_TICKERS)
         assert result.summary_text
