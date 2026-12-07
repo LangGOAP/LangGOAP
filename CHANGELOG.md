@@ -46,6 +46,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the action's box instead of a separate badge node. The badge had no edge
   to its action, so the layout engine was free to put it anywhere, and
   mermaid.ink now draws every badge in a detached column.
+- `GoalInterpreter` (and `invoke_nl`) no longer hands back the start state or
+  an intermediate flag as the goal of a chained domain. gpt-4o-mini, asked
+  for "the desired end-state" of a schema → draft → run → answer domain,
+  returned `{"schema_known": False, "sql_drafted": False, ...}` every time.
+  The action catalog now ends with the *outcomes* (static effects that no
+  precondition is met by), and the conditions instruction says the goal is
+  what holds after the request, with a worked example. A guard such as
+  `{"answered": False}` on the action that sets `answered=True` does not hide
+  that outcome.
 
 ## [0.5.0] — 2026-12-05
 

@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 from langgoap.actions import ActionSpec
 from langgoap.callbacks import llm_role
 from langgoap.goals import ConstraintSpec, GoalSpec
+from langgoap.predicates import satisfied_by
 from langgoap.types import ObjectiveDirection
 
 # ---------------------------------------------------------------------------
@@ -109,7 +110,11 @@ def build_action_catalog(actions: list[ActionSpec]) -> str:
     """Format a list of actions into a human-readable catalog for the prompt.
 
     Includes name, preconditions, effects, description (from metadata),
-    and resources for each action.
+    and resources for each action.  When some actions feed others, a last
+    line names the *outcomes*: the static effects no action needs as a
+    precondition, which is what a request usually asks for.  Without it
+    small models tend to pick an intermediate flag, or copy the start
+    state, as the goal of a chained domain.
     """
     if not actions:
         return "(no actions available)"
@@ -143,7 +148,41 @@ def build_action_catalog(actions: list[ActionSpec]) -> str:
             parts.append(f"  Resources: {dict(action.resources)}")
         lines.append("\n".join(parts))
 
+    outcomes = _outcomes(actions)
+    if outcomes:
+        lines.append(
+            "\nOutcomes (effects no action needs as a precondition, so what a "
+            "request usually asks for): " + ", ".join(outcomes)
+        )
     return "\n".join(lines)
+
+
+def _outcomes(actions: list[ActionSpec]) -> list[str]:
+    """``key=value`` for each static effect no action's precondition uses.
+
+    An effect is used when a precondition on its key is met by the value it
+    sets; a guard such as ``{"answered": False}`` on the action that sets
+    ``answered=True`` does not use it.  Empty when no effect is used at all:
+    then every effect is an outcome and the line would add nothing.
+    """
+    static = [
+        (key, value)
+        for action in actions
+        if not action.has_dynamic_effects
+        for key, value in dict(action.effects).items()  # type: ignore[arg-type]
+    ]
+
+    def used(key: str, value: Any) -> bool:
+        return any(
+            key in action.preconditions
+            and satisfied_by(action.preconditions[key], value)
+            for action in actions
+        )
+
+    outcomes = [f"{key}={value!r}" for key, value in static if not used(key, value)]
+    if len(outcomes) == len(static):
+        return []
+    return list(dict.fromkeys(outcomes))
 
 
 def to_goal_spec(interpreted: InterpretedGoal) -> GoalSpec:
@@ -237,9 +276,13 @@ Given a natural language request, extract a structured goal specification.
 
 ## Instructions
 
-1. **conditions**: Identify the desired end-state as key-value pairs. Use \
-condition keys that appear in the action effects above. Values must be \
-hashable scalars: bool, str, int, or float.
+1. **conditions**: The goal: what must be true *after* the request is \
+carried out, taken from the action effects above with the value the effect \
+sets (for example, if an action has effect {{'report_sent': True}} and the \
+user wants a report sent, conditions = {{'report_sent': True}}). Prefer the \
+outcomes listed above, if any. Never copy the current world state, and never use a \
+value no action sets. Values must be hashable scalars: bool, str, int, or \
+float.
 
 2. **constraints**: Extract resource constraints from budget/limit language \
 (e.g. "under $5" → key="cost_usd", max=5.0). Only include constraints \

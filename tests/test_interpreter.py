@@ -8,6 +8,7 @@ import pytest
 
 from langgoap import ActionSpec, ConstraintSpec, GoalSpec
 from langgoap.interpreter import (
+    DEFAULT_SYSTEM_PROMPT,
     GoalInterpreter,
     InterpretedConstraint,
     InterpretedGoal,
@@ -103,6 +104,61 @@ class TestBuildActionCatalog:
         catalog = build_action_catalog([partial])
         assert "initialized" in catalog
         assert "Preconditions" not in catalog
+
+    def test_lists_the_outcomes_no_action_consumes(self) -> None:
+        """The catalog names the effects that end the domain.
+
+        gpt-4o-mini otherwise picks an intermediate flag, or copies the
+        start state, as the goal of a chained domain.
+        """
+        catalog = build_action_catalog(_sample_actions())
+        outcomes = catalog.split("Outcomes", 1)[1]
+        assert "report_complete=True" in outcomes
+        assert "data_fetched" not in outcomes
+
+    def test_a_negative_guard_does_not_consume_the_effect(self) -> None:
+        """``{"answered": False}`` guards the step; it does not need its effect."""
+        actions = [
+            ActionSpec(
+                name="run",
+                preconditions={"ready": False},
+                effects={"ready": True},
+            ),
+            ActionSpec(
+                name="answer",
+                preconditions={"ready": True, "answered": False},
+                effects={"answered": True},
+            ),
+        ]
+        outcomes = build_action_catalog(actions).split("Outcomes", 1)[1]
+        assert "answered=True" in outcomes
+        assert "ready" not in outcomes
+
+    def test_no_outcomes_line_when_no_effect_is_consumed(self) -> None:
+        unchained = [
+            ActionSpec(name="a", preconditions={}, effects={"x": True}),
+            ActionSpec(name="b", preconditions={}, effects={"y": True}),
+        ]
+        assert "Outcomes" not in build_action_catalog(unchained)
+
+    def test_outcomes_skip_dynamic_effects(self) -> None:
+        actions = [
+            ActionSpec(name="a", preconditions={}, effects={"ready": True}),
+            ActionSpec(
+                name="b",
+                preconditions={"ready": True},
+                effects=lambda s: {"score": 1},
+                effect_keys=("score",),
+            ),
+        ]
+        catalog = build_action_catalog(actions)
+        assert "Outcomes" not in catalog
+
+    def test_default_prompt_formats(self) -> None:
+        """Literal braces in the worked example are escaped for str.format."""
+        text = DEFAULT_SYSTEM_PROMPT.format(action_catalog="CAT", world_state="WS")
+        assert "{'report_sent': True}" in text
+        assert "CAT" in text and "WS" in text
 
 
 # ---------------------------------------------------------------------------
