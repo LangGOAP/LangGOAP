@@ -14,6 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FastMCP`; with mcp 1 installed they still use `FastMCP`. The tools, their
   arguments and the CLI are unchanged.
 
+### Fixed
+
+- The API reference and `llms.txt` / `llms-full.txt` list the modules 0.5.0
+  added, which they had left out: `langgoap.predicates`, `langgoap.verify`,
+  `langgoap.compound`, `langgoap.distill`, `langgoap.shadow`, `langgoap.fuzz`,
+  `langgoap.testing`, `langgoap.planner.rcsp`, `langgoap.planner.por`, and the
+  relaxation heuristics in `langgoap.planner.heuristics` (`h_max`, `lm_cut`,
+  `h_add`, `h_ff`, `RelaxedTask`). Nothing moved; the names were importable
+  from those modules already.
+
 ## [0.5.0] — 2026-12-05
 
 ### Breaking changes
