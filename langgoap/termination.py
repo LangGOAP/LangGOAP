@@ -130,7 +130,7 @@ class MaxWallClockPolicy:
             return EarlyTermination(
                 policy_name=self.name,
                 reason=(
-                    f"Wall-clock budget of {self.seconds:.3f}s exceeded "
+                    f"Wall-clock budget of {self.seconds:.3f}s reached "
                     f"(elapsed={elapsed:.3f}s)"
                 ),
                 error=True,
@@ -157,7 +157,7 @@ class MaxCostPolicy:
             return EarlyTermination(
                 policy_name=self.name,
                 reason=(
-                    f"Cost budget of ${self.usd:.4f} exceeded " f"(spent=${cost:.4f})"
+                    f"Cost budget of ${self.usd:.4f} reached " f"(spent=${cost:.4f})"
                 ),
                 error=True,
             )
@@ -176,7 +176,7 @@ class MaxTokensPolicy:
         if used >= self.tokens:
             return EarlyTermination(
                 policy_name=self.name,
-                reason=(f"Token budget of {self.tokens} exceeded (used={used})"),
+                reason=(f"Token budget of {self.tokens} reached (used={used})"),
                 error=True,
             )
         return None
@@ -195,7 +195,7 @@ class MaxLLMCallsPolicy:
             return EarlyTermination(
                 policy_name=self.name,
                 reason=(
-                    f"LLM-call budget of {self.max_calls} exceeded " f"(used={used})"
+                    f"LLM-call budget of {self.max_calls} reached " f"(used={used})"
                 ),
                 error=True,
             )

@@ -33,7 +33,7 @@ class TestEpochAnchor:
         decision = MaxWallClockPolicy(seconds=10.0).should_terminate(
             _state(time.time() - 100)
         )
-        assert decision is not None and "exceeded" in decision.reason
+        assert decision is not None and "reached" in decision.reason
 
     def test_fresh_anchor_does_not_fire(self) -> None:
         assert (

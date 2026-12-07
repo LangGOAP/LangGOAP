@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `create_mcp_server()` serve mcp 2's `MCPServer`, which is what mcp 1 called
   `FastMCP`; with mcp 1 installed they still use `FastMCP`. The tools, their
   arguments and the CLI are unchanged.
+- The budget termination policies (`MaxWallClockPolicy`, `MaxCostPolicy`,
+  `MaxTokensPolicy`, `MaxLLMCallsPolicy`) say the budget was *reached*,
+  not *exceeded*: they stop as soon as the total meets the budget, so
+  "Cost budget of $5.0000 exceeded (spent=$5.0000)" read as a contradiction.
 
 ### Fixed
 
