@@ -52,6 +52,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recorded start lets run is reported as dead and a branch is not.
   `render_catalog(candidates, findings)` writes the findings into the
   generated catalog's header.
+- Replans from precomputed contingencies (#255).
+  `langgoap.planner.contingency.ContingencyStrategy(inner)` computes, right
+  after a fresh plan, each step's contingency (the plan if that step fails)
+  and answers the observer's failure replan from it after one plan
+  simulation instead of a search. Answers are keyed on the exact planning
+  state, goal, catalog and blacklist and replayed (preconditions, costs)
+  before use, so they match a fresh search; anything else falls back to the
+  inner strategy, and every answer it gives is kept for next time. Replan
+  latency for a mid-plan failure (`tests/benchmarks/test_contingency_bench.py`,
+  mean): 814 us -> 34 us on a 6x6 road grid, 5.1 ms -> 65 us on 10x10,
+  23.6 ms -> 107 us on 14x14. The first plan pays one search per step for
+  it (7.8 ms, 77 ms and 430 ms); `precompute=False` keeps only the answers
+  searched on misses.
 
 ### Changed
 

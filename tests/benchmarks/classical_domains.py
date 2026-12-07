@@ -335,3 +335,30 @@ def logistics(n_cities: int = 2, n_packages: int = 2) -> DomainProblem:
             )
 
     return actions, GoalSpec(conditions=goal_conds), PlanningState.from_dict(init)
+
+
+def road_grid(n: int) -> DomainProblem:
+    """An ``n`` x ``n`` grid of towns joined by roads in both directions.
+
+    Road costs vary deterministically (1.0 to 1.4), so every failed road
+    has a detour of a definite cost and ties are rare.  The goal is the far
+    corner from ``0,0``: a ``2(n - 1)``-step plan.  Used by the contingency
+    replan tests and benchmarks (#255).
+    """
+    actions: list[ActionSpec] = []
+    for i in range(n):
+        for j in range(n):
+            for di, dj, d in ((1, 0, 0), (0, 1, 1), (-1, 0, 2), (0, -1, 3)):
+                ti, tj = i + di, j + dj
+                if not (0 <= ti < n and 0 <= tj < n):
+                    continue
+                actions.append(
+                    ActionSpec(
+                        name=f"road_{i}_{j}_to_{ti}_{tj}",
+                        preconditions={"at": f"{i},{j}"},
+                        effects={"at": f"{ti},{tj}"},
+                        cost=1.0 + ((i * 7 + j * 3 + d) % 5) / 10,
+                    )
+                )
+    goal = GoalSpec(conditions={"at": f"{n - 1},{n - 1}"})
+    return actions, goal, PlanningState.from_dict({"at": "0,0"})
