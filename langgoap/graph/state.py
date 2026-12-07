@@ -119,6 +119,14 @@ class ActionResult:
             attempt resumed in a process that never saw the action start
             still records its outcome (#233).  ``None`` on records written
             before the field existed or built by hand; not compared.
+        llm_usage: The model calls made while the action ran, by role
+            (``{role: {"calls", "tokens", "cost_usd"}}``), as every
+            :class:`~langgoap.callbacks.CostAccumulator` involved counted
+            them: every QoS try of this record summed, a failed try
+            included.  The role is the action's ``metadata["llm_role"]``
+            unless a call says otherwise.  ``None`` when the action made no
+            counted call, and on records written before the field existed;
+            not compared.
     """
 
     action_name: str
@@ -130,6 +138,7 @@ class ActionResult:
     failure_kind: FailureKind | None = None
     duration_ms: float | None = field(default=None, compare=False)
     effect_keys: tuple[str, ...] | None = field(default=None, compare=False)
+    llm_usage: dict[str, dict[str, Any]] | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if self.effect_keys is not None:
@@ -156,6 +165,11 @@ class ActionResult:
             "effect_keys": (
                 list(self.effect_keys) if self.effect_keys is not None else None
             ),
+            "llm_usage": (
+                {role: dict(v) for role, v in self.llm_usage.items()}
+                if self.llm_usage is not None
+                else None
+            ),
         }
 
     @classmethod
@@ -171,6 +185,7 @@ class ActionResult:
             failure_kind=data.get("failure_kind"),
             duration_ms=data.get("duration_ms"),
             effect_keys=data.get("effect_keys"),
+            llm_usage=data.get("llm_usage"),
         )
 
 

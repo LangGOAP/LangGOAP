@@ -448,10 +448,18 @@ call made while it runs counts there; one call can say otherwise with
 `decision`; `with llm_role(...)` covers code outside an action; the rest
 is `unattributed`. `GoapResult.summary()` lists the split with
 `decision` always shown, because a planner that orchestrates by search
-should keep it at zero. `DecisionLogTracer(path=..., store=...)` writes
-one JSON record per plan, re-plan and failed planning round (thread,
-reason and kind, previous and new actions, cost, planning time) to a
-JSONL file and/or a `BaseStore` namespace per thread. `ReflexionTracer` turns action failures
+should keep it at zero. The split also reaches each record and the
+tracers: `ActionResult.llm_usage` holds the calls an action made, by
+role (every QoS try summed, a failed try included); the OpenTelemetry
+`execute_tool` span carries `langgoap.action.llm_role` and
+`langgoap.llm.{role}.calls` / `.tokens` / `.cost_usd`; LangSmith action
+runs and the logging tracer show the same; and `with llm_usage_scope()
+as usage:` counts the calls of any block. `DecisionLogTracer(path=...,
+store=...)` writes one JSON record per plan, re-plan and failed planning
+round (thread, reason and kind, previous and new actions, cost, planning
+time, and `llm_calls_by_role`, the model calls the round itself made,
+such as a sensor's, which search keeps empty) to a JSONL file and/or a
+`BaseStore` namespace per thread. `ReflexionTracer` turns action failures
 into `Reflection`s and persists them in the history's store so later
 runs can read them back.
 

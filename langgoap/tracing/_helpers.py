@@ -81,6 +81,8 @@ def describe_action(action: Any) -> Any:
         "preconditions": jsonable(getattr(action, "preconditions", None)),
         "effects": jsonable(getattr(action, "effects", None)),
         "cost": getattr(action, "cost", None),
+        # The role its model calls are counted under (#167), or None.
+        "llm_role": (getattr(action, "metadata", None) or {}).get("llm_role"),
     }
 
 
@@ -100,6 +102,9 @@ def describe_result(result: Any) -> Any:
         # How long execute ran (#233): a run's own start/end times also hold
         # the guards and, for a gated action, the operator's wait.
         payload["duration_ms"] = float(duration)
+    usage = getattr(result, "llm_usage", None)
+    if usage:  # the model calls it made, by role (#167)
+        payload["llm_usage"] = jsonable(usage)
     return payload
 
 

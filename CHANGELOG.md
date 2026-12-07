@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Model calls by role reach the tracers. `ActionResult.llm_usage` records
+  the calls each action made while it ran, by role (`{role: {"calls",
+  "tokens", "cost_usd"}}`, summed over its QoS tries, a failed try
+  included), as every `CostAccumulator` involved counted them. The
+  OpenTelemetry `execute_tool` span carries the action's
+  `langgoap.action.llm_role` and `langgoap.llm.{role}.calls` / `.tokens` /
+  `.cost_usd`; LangSmith action runs carry `llm_role` in their inputs and
+  `llm_usage` in their outputs; the logging tracer logs both; and every
+  `DecisionLogTracer` record has `llm_calls_by_role`, the calls its planning
+  round made (a sensor's or a condition resolver's), which is empty when
+  only search decided. `langgoap.callbacks.llm_usage_scope()` /
+  `LLMUsage` / `current_llm_usage()` count the calls of any block.
+
 ### Changed
 
 - The `mcp` extra accepts mcp 2 (`mcp>=1.10,<3`). `langgoap mcp` and

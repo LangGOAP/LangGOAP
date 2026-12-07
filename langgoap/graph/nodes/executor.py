@@ -17,7 +17,12 @@ from langgraph.types import interrupt
 from langgoap._sansio import Batch, Steps, drive_async, drive_sync
 from langgoap._worker import run_in_worker
 from langgoap.actions import ActionContractError, ActionSpec, ensure_unique_action_names
-from langgoap.callbacks import LLM_ROLE_METADATA_KEY, llm_role
+from langgoap.callbacks import (
+    LLM_ROLE_METADATA_KEY,
+    LLMUsage,
+    llm_role,
+    llm_usage_scope,
+)
 from langgoap.goals import GoalSpec, MultiGoal
 from langgoap.graph.nodes._execution import (
     OBSERVATION_REQUESTS,
@@ -348,6 +353,7 @@ def act_steps(
     # Times execute itself, from here on: the admission and an approval's
     # wait above are not the action's (#233).
     watch = _Stopwatch()
+    llm_usage: dict[str, dict[str, Any]] | None = None
     try:
         if _is_prepared(state, action):
             # A wait sent back to its step after a resume: prepared already,
@@ -360,8 +366,10 @@ def act_steps(
             outcome = yield from _recorded(
                 at_most_once and action.is_wait, "goap_execute", run
             )
-        # A replayed outcome carries the timing of the run that recorded it.
+        # A replayed outcome carries the timing and the model calls of the
+        # run that recorded it.
         watch.elapsed_ms = outcome.get("duration_ms")
+        llm_usage = outcome.get("llm_usage")
         _apply_changes(world_state, outcome)
         if outcome["outcome"] == "done":
             _assume_done(action, world_state, outcome)
@@ -394,8 +402,19 @@ def act_steps(
         result = _build_failure(
             action, e, state_before, world_state, duration_ms=watch.elapsed_ms
         )
+        llm_usage = watch.usage_dict()
+    _record_usage(result, llm_usage)
     ok((yield Hook("action_complete", (result,))))
     return result
+
+
+def _record_usage(
+    result: dict[str, Any], llm_usage: dict[str, dict[str, Any]] | None
+) -> None:
+    """Put the attempt's model calls on the record it produced."""
+    if llm_usage:
+        for record in result.get("execution_history") or ():
+            record.llm_usage = llm_usage
 
 
 def _recorded(record: bool, name: str, steps: Steps[R]) -> Steps[R]:
@@ -441,13 +460,20 @@ def _execute_steps(
     """
     if key is None:
         raw = yield from _run_steps(runner, action, world_state, watch)
-        return {"outcome": "ran", "raw": raw, "duration_ms": watch.elapsed_ms}
+        return {
+            "outcome": "ran",
+            "raw": raw,
+            "duration_ms": watch.elapsed_ms,
+            "llm_usage": watch.usage_dict(),
+        }
     before = _snapshot(world_state, deep=action.is_wait)
     attempt = _attempt_steps(runner, action, world_state, key, resumed, watch)
     raw_or_done = yield from _in_scope(key, attempt)
     if isinstance(raw_or_done, _Reconciled):
         return _done(action, raw_or_done.sensed)
-    return _ran(action, raw_or_done, before, world_state, watch.elapsed_ms)
+    return _ran(
+        action, raw_or_done, before, world_state, watch.elapsed_ms, watch.usage_dict()
+    )
 
 
 def _attempt_steps(
@@ -521,7 +547,7 @@ def answer_sync(runner: StepRunner, request: Any) -> Any:
         execute = request.action.execute
         if execute is None:
             return None
-        with llm_role(action_llm_role(request.action)):
+        with llm_role(action_llm_role(request.action)), llm_usage_scope(request.usage):
             return call_with_injections(execute, request.world_state)
     if isinstance(request, _Sleep):
         return time.sleep(request.seconds)
@@ -551,7 +577,7 @@ async def answer_async(runner: StepRunner, request: Any) -> Any:
     if isinstance(request, OBSERVATION_REQUESTS):
         return await runner._observation.answer_async(request)
     if isinstance(request, _Attempt):
-        with llm_role(action_llm_role(request.action)):
+        with llm_role(action_llm_role(request.action)), llm_usage_scope(request.usage):
             return await async_execute_action(request.action, request.world_state)
     if isinstance(request, _Sleep):
         return await asyncio.sleep(request.seconds)
@@ -583,6 +609,8 @@ class _Runnable:
 class _Attempt:
     action: ActionSpec
     world_state: dict[str, Any]
+    #: Counts the model calls the attempt makes (the driver opens the scope).
+    usage: LLMUsage
 
 
 @dataclass(frozen=True)
@@ -647,16 +675,22 @@ def _in_scope(key: str, steps: Steps[R]) -> Steps[R]:
 
 
 class _Stopwatch:
-    """The time ``execute`` ran for one record, summed over its QoS tries (#233).
+    """The time ``execute`` ran for one record, summed over its QoS tries (#233),
+    and the model calls it made (``usage``, read into ``ActionResult.llm_usage``).
 
     ``elapsed_ms`` stays ``None`` until a try has been timed, so a record
     whose action never ran in this step says so instead of claiming zero.
     """
 
-    __slots__ = ("elapsed_ms",)
+    __slots__ = ("elapsed_ms", "usage")
 
     def __init__(self) -> None:
         self.elapsed_ms: float | None = None
+        self.usage = LLMUsage()
+
+    def usage_dict(self) -> dict[str, dict[str, Any]] | None:
+        """The counted calls, or ``None`` when there were none."""
+        return self.usage.as_dict() or None
 
     def add(self, ms: float) -> None:
         self.elapsed_ms = (self.elapsed_ms or 0.0) + ms
@@ -693,7 +727,7 @@ def _retry_steps(
     backoff_rng = rng if rng is not None else random.Random()
     for attempt in range(1, max_attempts + 1):
         started = time.perf_counter()
-        outcome = yield _Attempt(action, world_state)
+        outcome = yield _Attempt(action, world_state, watch.usage)
         watch.add((time.perf_counter() - started) * 1000.0)
         error = outcome.error
         if error is None:
@@ -813,6 +847,7 @@ def _ran(
     before: dict[str, Any],
     world_state: dict[str, Any],
     duration_ms: float | None,
+    llm_usage: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The recorded outcome of a run: plain data, so a replay can reuse it.
 
@@ -835,6 +870,7 @@ def _ran(
         },
         "removed": [k for k in before if k not in world_state],
         "duration_ms": duration_ms,
+        "llm_usage": llm_usage,
     }
 
 

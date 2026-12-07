@@ -14,7 +14,10 @@ Span structure, per graph thread:
   (``ActionResult.duration_ms``, #233).  The span opens when the action is
   admitted, before its guards and an approval's ``interrupt()``, so a gated
   action's span also covers the operator's wait: read the attribute, not
-  the span's length, for the action's own time.
+  the span's length, for the action's own time.  An action that declares
+  ``metadata["llm_role"]`` has it as ``langgoap.action.llm_role``, and the
+  model calls it made (``ActionResult.llm_usage``) are
+  ``langgoap.llm.{role}.calls`` / ``.tokens`` / ``.cost_usd``.
 
 Every span is ``INTERNAL`` and carries the graph's ``thread_id`` as
 ``gen_ai.conversation.id`` when there is one.  Attribute names live in
@@ -283,6 +286,9 @@ class OpenTelemetryTracer(NullTracer):
         description = (getattr(action, "metadata", None) or {}).get("description")
         if description:
             attrs[sc.TOOL_DESCRIPTION] = str(description)
+        role = (getattr(action, "metadata", None) or {}).get("llm_role")
+        if role is not None:
+            attrs[sc.ACTION_LLM_ROLE] = str(role)
         run.retries[name] = 0
         run.last_error.pop(name, None)  # only this execution's retries count
         run.actions[name] = self._child(run, f"{sc.OP_EXECUTE_TOOL} {name}", attrs)
@@ -330,6 +336,17 @@ class OpenTelemetryTracer(NullTracer):
             duration = getattr(record, "duration_ms", None)
             if duration is not None:
                 span.set_attribute(sc.ACTION_DURATION_MS, float(duration))
+            for role, totals in (getattr(record, "llm_usage", None) or {}).items():
+                span.set_attribute(
+                    sc.llm_usage_attribute(role, "calls"), int(totals.get("calls", 0))
+                )
+                span.set_attribute(
+                    sc.llm_usage_attribute(role, "tokens"), int(totals.get("tokens", 0))
+                )
+                span.set_attribute(
+                    sc.llm_usage_attribute(role, "cost_usd"),
+                    float(totals.get("cost_usd", 0.0)),
+                )
             if success:
                 span.set_status(self._trace.Status(self._trace.StatusCode.OK))
             else:
