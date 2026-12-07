@@ -228,7 +228,7 @@ def _make_choose_cook(llm: BaseChatModel) -> _Execute:
                 SystemMessage(
                     content=(
                         "You are a restaurant manager. Choose a cook for "
-                        "the kitchen. Return a JSON-like response with the "
+                        "the kitchen. Reply with exactly two lines, the "
                         "cook's name and specialty, e.g.:\n"
                         "Name: Chef Marie\n"
                         "Specialty: French cuisine"
@@ -241,10 +241,12 @@ def _make_choose_cook(llm: BaseChatModel) -> _Execute:
         name = "Chef"
         specialty = "General cuisine"
         for line in text.split("\n"):
-            if "name" in line.lower() and ":" in line:
-                name = line.split(":", 1)[1].strip()
-            elif "specialty" in line.lower() and ":" in line:
-                specialty = line.split(":", 1)[1].strip()
+            # A model that answers in JSON anyway leaves quotes and commas.
+            value = line.split(":", 1)[1].strip().strip('",') if ":" in line else ""
+            if "name" in line.lower() and value:
+                name = value
+            elif "specialty" in line.lower() and value:
+                specialty = value
         return {
             "has_cook": True,
             "cook": {"name": name, "specialty": specialty},
