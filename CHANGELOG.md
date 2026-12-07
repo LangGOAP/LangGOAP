@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relaxation heuristics in `langgoap.planner.heuristics` (`h_max`, `lm_cut`,
   `h_add`, `h_ff`, `RelaxedTask`). Nothing moved; the names were importable
   from those modules already.
+- `render_mermaid` writes a non-default action cost as a second line inside
+  the action's box instead of a separate badge node. The badge had no edge
+  to its action, so the layout engine was free to put it anywhere, and
+  mermaid.ink now draws every badge in a detached column.
 
 ## [0.5.0] — 2026-12-05
 

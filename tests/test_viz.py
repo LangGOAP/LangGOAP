@@ -163,10 +163,9 @@ class TestRenderMermaid:
         plan = _make_linear_plan()
         src = render_mermaid(plan)
         assert "classDef action" in src
-        assert "classDef cost" in src
         assert ":::action" in src
 
-    def test_cost_badge_pill_for_non_default_cost(self) -> None:
+    def test_a_non_default_cost_is_a_second_line_of_its_action(self) -> None:
         a = ActionSpec(name="cheap", effects={"x": True})  # cost=1.0 (default)
         b = ActionSpec(
             name="expensive",
@@ -176,15 +175,13 @@ class TestRenderMermaid:
         )
         plan = Plan(actions=(a, b), total_cost=6.0)
         src = render_mermaid(plan)
-        # Expensive action gets a separate pill badge with FA icon
-        assert "fa:fa-dollar-sign 5" in src
-        assert ":::cost" in src
-        # Badge pill is grouped in a transparent subgraph
-        assert "subgraph sg_" in src
-        assert "fill:none,stroke:none" in src
-        # Cheap action (default cost) does NOT get a badge
-        assert "cheap" in src
-        assert src.count("fa:fa-dollar-sign") == 1
+        # The cost sits inside its action's box, not in a detached node the
+        # layout engine may put anywhere.
+        assert '["expensive<br/><small>cost 5</small>"]:::action' in src
+        assert "subgraph" not in src
+        # Cheap action (default cost) shows no cost
+        assert '["cheap"]:::action' in src
+        assert src.count("<small>cost") == 1
 
     def test_node_ids_are_safe_for_special_characters(self) -> None:
         a = ActionSpec(name="run.sql query-1", effects={"ok": True})
@@ -450,7 +447,7 @@ class TestDynamicCostRendering:
         mermaid = render_mermaid(plan)
         dot = render_dot(plan)
         assert "guess" in mermaid and "guess" in dot
-        assert ":::cost" not in mermaid
+        assert "<small>cost" not in mermaid
         assert "cost=" not in dot
 
 
