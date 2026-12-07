@@ -602,8 +602,16 @@ def test_a_tracer_shared_by_concurrent_runs_records_every_attempt(
 
 
 async def test_async_parallel_waves_time_each_member() -> None:
+    spent_ms: list[float] = []
+
     async def slow(ws: dict[str, Any]) -> dict[str, Any]:
-        await asyncio.sleep(0.03)
+        # Wait until 30 ms have really passed: on Windows one asyncio.sleep
+        # can wake up a whole timer tick early (CI once measured 0.5 ms for
+        # a 30 ms sleep), and the test is about the executor's clock.
+        started = time.perf_counter()
+        while time.perf_counter() - started < 0.03:
+            await asyncio.sleep(0.005)
+        spent_ms.append((time.perf_counter() - started) * 1000.0)
         return {"a": True}
 
     async def fast(ws: dict[str, Any]) -> dict[str, Any]:
@@ -622,8 +630,8 @@ async def test_async_parallel_waves_time_each_member() -> None:
 
     assert result["status"] == "goal_achieved"
     costs = {o["action"]: o["cost"] for o in tracer.observations}
-    # 80% of the 30 ms sleep: Windows measured 29.1 ms for it.
-    assert costs["slow"] >= 24.0
+    # The executor's measurement encloses the action's own.
+    assert costs["slow"] >= spent_ms[0] >= 30.0
     assert costs["fast"] < costs["slow"]
 
 
