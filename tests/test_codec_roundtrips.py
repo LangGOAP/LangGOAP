@@ -215,6 +215,7 @@ class TestActionQos:
             jitter=0.0,
             idempotent=True,
             retryable_exceptions=(ConnectionError, TimeoutError),
+            timeout_s=2.5,
         )
         data = _through_checkpointer(qos.to_dict())
         assert data["retryable_exceptions"] == ["ConnectionError", "TimeoutError"]
@@ -225,6 +226,7 @@ class TestActionQos:
         assert restored.backoff_max_ms == 500.0
         assert restored.jitter == 0.0
         assert restored.idempotent is True
+        assert restored.timeout_s == 2.5
         # Exception classes cannot be serialised; the documented contract is
         # that they are recorded by name and reset to the default on load.
         assert restored.retryable_exceptions == (TimeoutError,)

@@ -54,6 +54,8 @@ class FailureKind(str, enum.Enum):
       next time, so it is retried up to ``max_retries``, then blacklisted.
     * ``REJECTED``: the action's ``effect_validator`` refused the outcome;
       counted like a transient failure.
+    * ``TIMEOUT``: an attempt ran past ``ActionQos.timeout_s``; counted like
+      a transient failure.
     * ``CONTRACT_VIOLATION``: under ``effect_mode="declared"`` the returned dict
       does not set a declared effect key.  That is a bug in the action or its
       declaration, not the world: it is blacklisted at once and raised under
@@ -64,6 +66,7 @@ class FailureKind(str, enum.Enum):
 
     TRANSIENT = "transient"
     REJECTED = "rejected"
+    TIMEOUT = "timeout"
     CONTRACT_VIOLATION = "contract_violation"
     GUARD_DENIED = "guard_denied"
     HUMAN_DENIED = "human_denied"

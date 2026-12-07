@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   round made (a sensor's or a condition resolver's), which is empty when
   only search decided. `langgoap.callbacks.llm_usage_scope()` /
   `LLMUsage` / `current_llm_usage()` count the calls of any block.
+- Per-action timeouts (#252). `ActionQos(timeout_s=...)` bounds one attempt:
+  past the deadline the executor stops waiting and records a failed attempt
+  with the new `FailureKind.TIMEOUT`. The error, `langgoap.qos.ActionTimeoutError`,
+  is a `TimeoutError`, so the default `retryable_exceptions` retry it, and
+  when the attempts run out the planner re-plans around the action. It
+  works on `invoke` and `ainvoke` alike, and each member of a parallel wave
+  has its own deadline. An async callable is cancelled. A sync one cannot
+  be, so it is left to finish in a daemon thread with a copy of the state.
+  `validate_domain` warns (`timeout-abandons-call`) when such an action is
+  not `idempotent` or `read_only`.
 
 ### Changed
 

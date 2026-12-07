@@ -19,6 +19,7 @@ only as a source of tool arguments.
 from __future__ import annotations
 
 import enum
+import inspect
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -115,7 +116,8 @@ def validate_domain(
     ``unreachable-goal`` (an error with a start state, else a warning);
     ``unproducible-precondition``, ``unprovided-tool-argument``,
     ``unset-numeric-key`` (warnings with a start state, else info);
-    ``dominated-action``, ``undeclared-cost-keys`` (warnings);
+    ``dominated-action``, ``undeclared-cost-keys``,
+    ``timeout-abandons-call`` (warnings);
     ``unused-effect``, ``dynamic-effects`` (info).
     """
     catalog = list(actions)
@@ -279,6 +281,8 @@ def validate_domain(
                 )
             )
 
+    findings.extend(_abandoned_calls(catalog))
+
     for action in catalog:
         args = _tool_args(action, required_only=True)
         unprovided = [
@@ -410,6 +414,41 @@ def _numeric_effect_findings(
                     (key,),
                 )
             )
+    return findings
+
+
+def _abandoned_calls(catalog: list[ActionSpec]) -> list[LintFinding]:
+    """Sync actions with a QoS timeout that are not safe to run twice.
+
+    A sync ``execute`` cannot be cancelled: past ``timeout_s`` the executor
+    stops waiting and the call goes on in the background, so its side
+    effects may still happen while a retry or another plan runs.
+    """
+    findings: list[LintFinding] = []
+    for action in catalog:
+        qos = action.qos
+        if qos is None or qos.timeout_s is None:
+            continue
+        if action.read_only or action.idempotent or qos.idempotent:
+            continue
+        if action.aexecute is not None or action.execute is None:
+            continue
+        if inspect.iscoroutinefunction(action.execute):
+            continue
+        findings.append(
+            LintFinding(
+                "timeout-abandons-call",
+                LintSeverity.WARNING,
+                f"Action {action.name!r} has a sync execute and "
+                f"qos.timeout_s={qos.timeout_s:g}. A running sync call cannot "
+                "be cancelled: past the deadline it keeps running in the "
+                "background while a retry or another plan runs, so its side "
+                "effects can happen twice. Mark it idempotent or read_only if "
+                "running it twice is harmless, or give it an async aexecute, "
+                "which the timeout cancels.",
+                (action.name,),
+            )
+        )
     return findings
 
 

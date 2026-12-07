@@ -223,6 +223,56 @@ def test_dynamic_effects_that_disable_pruning_are_noted() -> None:
     assert finding.severity is LintSeverity.INFO
 
 
+def _timed(**fields: Any) -> ActionSpec:
+    settings: dict[str, Any] = {
+        "effects": {"data": True},
+        "execute": lambda ws: None,
+        "qos": ActionQos(timeout_s=5.0),
+    }
+    settings.update(fields)
+    return ActionSpec("fetch", **settings)
+
+
+def test_a_sync_timeout_on_an_action_unsafe_to_repeat_is_a_warning() -> None:
+    finding = _codes(validate_domain([_timed(), *CLEAN[1:]]))["timeout-abandons-call"]
+
+    assert finding.severity is LintSeverity.WARNING
+    assert finding.actions == ("fetch",)
+    assert "cannot be cancelled" in finding.message
+
+
+async def _fetch(ws: dict[str, Any]) -> None:
+    return None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"idempotent": True},
+        {"read_only": True},
+        {"qos": ActionQos(timeout_s=5.0, idempotent=True)},
+        {"aexecute": _fetch},
+        {"execute": _fetch},
+        {"qos": ActionQos()},
+        {"execute": None},
+    ],
+    ids=[
+        "idempotent",
+        "read-only",
+        "qos-idempotent",
+        "aexecute",
+        "async-execute",
+        "no-timeout",
+        "no-execute",
+    ],
+)
+def test_a_timeout_that_cancels_or_is_safe_to_repeat_is_fine(
+    fields: dict[str, Any],
+) -> None:
+    codes = _codes(validate_domain([_timed(**fields), *CLEAN[1:]]))
+    assert "timeout-abandons-call" not in codes
+
+
 def test_duplicate_action_names_are_an_error() -> None:
     finding = _codes(validate_domain([*CLEAN, _act("fetch", {}, {"data": True})]))[
         "duplicate-action"
