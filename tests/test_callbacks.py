@@ -7,7 +7,14 @@ from typing import Any
 
 import pytest
 
-from langgoap.callbacks import DEFAULT_COST_PER_1K_TOKENS, CostAccumulator
+from langgoap.callbacks import (
+    DEFAULT_COST_PER_1K_TOKENS,
+    CostAccumulator,
+    LLMUsage,
+    current_llm_usage,
+    llm_role,
+    llm_usage_scope,
+)
 
 
 def _legacy_response(
@@ -215,3 +222,53 @@ class TestUnknownModelPricing:
                 ws, default_input_price=0.01, default_output_price=0.03
             ).on_llm_end(_modern_response(1000, 1000, model_name="gpt-99-ultra"))
         assert ws["total_cost_usd"] == pytest.approx(0.04)
+
+
+class TestUsageScope:
+    def _acc(self) -> CostAccumulator:
+        return CostAccumulator({}, default_input_price=1.0, default_output_price=1.0)
+
+    def test_a_scope_counts_the_calls_that_end_inside_it_by_role(self) -> None:
+        acc = self._acc()
+        acc.on_llm_end(_modern_response(1, 1, model_name="m"))  # outside: not counted
+        with llm_usage_scope() as usage:
+            with llm_role("perception"):
+                acc.on_llm_end(_modern_response(10, 5, model_name="m"))
+            acc.on_llm_end(_modern_response(2, 2, model_name="m"))
+
+        assert usage.as_dict() == {
+            "perception": {"calls": 1, "tokens": 15, "cost_usd": pytest.approx(0.015)},
+            "unattributed": {"calls": 1, "tokens": 4, "cost_usd": pytest.approx(0.004)},
+        }
+
+    def test_nested_scopes_both_count_and_close_in_order(self) -> None:
+        acc = self._acc()
+        assert current_llm_usage() is None
+        with llm_usage_scope() as outer:
+            acc.on_llm_end(_modern_response(1, 0, model_name="m"))
+            with llm_usage_scope() as inner:
+                assert current_llm_usage() is inner
+                acc.on_llm_end(_modern_response(1, 0, model_name="m"))
+            assert current_llm_usage() is outer
+        assert current_llm_usage() is None
+
+        assert outer.as_dict()["unattributed"]["calls"] == 2
+        assert inner.as_dict()["unattributed"]["calls"] == 1
+
+    def test_a_given_tally_keeps_counting_across_scopes(self) -> None:
+        acc = self._acc()
+        usage = LLMUsage()
+        for _ in range(2):
+            with llm_usage_scope(usage):
+                acc.on_llm_end(_modern_response(1, 0, model_name="m"))
+
+        assert usage.as_dict()["unattributed"]["calls"] == 2
+
+    def test_an_empty_tally_is_falsy(self) -> None:
+        usage = LLMUsage()
+        assert not usage
+        usage.add("language", 9, 0.5)
+        assert usage
+        assert usage.as_dict() == {
+            "language": {"calls": 1, "tokens": 9, "cost_usd": 0.5}
+        }

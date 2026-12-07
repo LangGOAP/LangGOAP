@@ -8,13 +8,19 @@ records each as a JSON-native dict::
      "thread_id": "order-7", "event": "replan", "reason": "action_failed:fetch",
      "kind": "failure", "strategy": "astar",
      "previous_actions": ["fetch", "report"], "actions": ["retry_fetch", "report"],
-     "cost": 2.0, "duration_ms": 0.41}
+     "cost": 2.0, "duration_ms": 0.41, "llm_calls_by_role": {}}
 
 and sends it to a JSONL file, a LangGraph ``BaseStore`` namespace
 (``namespace + (thread_id,)``, keyed by ``seq``), and an in-memory list of
 the most recent records.  The thread comes from the run's config
 (:func:`~langgoap.tracing.current_thread_id`), so one tracer can serve many
 threads.
+
+``llm_calls_by_role`` holds the model calls the planning round made, by
+role, as :class:`~langgoap.callbacks.CostAccumulator` counted them: a
+sensor or a condition resolver that asks a model shows up here.  LangGOAP's
+search makes none itself, so an empty dict is the expected value, and a
+``decision`` entry means something asked a model what to do.
 """
 
 from __future__ import annotations
@@ -29,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from langgoap._worker import run_in_worker
+from langgoap.callbacks import current_llm_usage
 from langgoap.tracing._context import current_thread_id
 from langgoap.tracing.null import NullTracer
 
@@ -37,6 +44,12 @@ logger = logging.getLogger("langgoap.tracing.decision_log")
 __all__ = ["DecisionLogTracer"]
 
 _NO_THREAD = "-"
+
+
+def _round_usage() -> dict[str, dict[str, Any]]:
+    """The model calls the planning round made so far (the planner's scope)."""
+    usage = current_llm_usage()
+    return {} if usage is None else usage.as_dict()
 
 
 class DecisionLogTracer(NullTracer):
@@ -124,6 +137,7 @@ class DecisionLogTracer(NullTracer):
                 "actions": actions,
                 "cost": None if plan is None else float(plan.total_cost),
                 "duration_ms": None if duration_ms is None else float(duration_ms),
+                "llm_calls_by_role": _round_usage(),
             }
             self._recent.append(record)
         return record

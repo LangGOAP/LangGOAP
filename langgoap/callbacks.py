@@ -72,6 +72,68 @@ def current_llm_role() -> str | None:
     return _ROLE.get()
 
 
+class LLMUsage:
+    """Model calls, tokens and USD cost by role, as :class:`CostAccumulator` counts them.
+
+    Open one with :func:`llm_usage_scope`.  Safe to share between threads:
+    the parallel executor's members may report into one scope at once.
+    """
+
+    __slots__ = ("_by_role", "_lock")
+
+    def __init__(self) -> None:
+        self._by_role: dict[str, dict[str, Any]] = {}
+        self._lock = threading.Lock()
+
+    def add(self, role: str, tokens: int, cost_usd: float) -> None:
+        """Count one call of *role*."""
+        with self._lock:
+            entry = self._by_role.setdefault(
+                role, {"calls": 0, "tokens": 0, "cost_usd": 0.0}
+            )
+            entry["calls"] += 1
+            entry["tokens"] += int(tokens)
+            entry["cost_usd"] += float(cost_usd)
+
+    def as_dict(self) -> dict[str, dict[str, Any]]:
+        """``{role: {"calls", "tokens", "cost_usd"}}``, a JSON-native copy."""
+        with self._lock:
+            return {role: dict(totals) for role, totals in self._by_role.items()}
+
+    def __bool__(self) -> bool:
+        with self._lock:
+            return bool(self._by_role)
+
+
+_USAGE: ContextVar[tuple[LLMUsage, ...]] = ContextVar("langgoap_llm_usage", default=())
+
+
+@contextmanager
+def llm_usage_scope(usage: LLMUsage | None = None) -> Iterator[LLMUsage]:
+    """Count the model calls made inside the block, by role.
+
+    Every :class:`CostAccumulator` call that ends inside the block is added
+    to the yielded :class:`LLMUsage` (and to any enclosing scope's), with
+    the role it is attributed to.  The executor opens one around each
+    action attempt, which is where :attr:`langgoap.ActionResult.llm_usage`
+    comes from, and the planner one around each planning round.  Like
+    :func:`llm_role`, it follows sync calls, ``await`` and LangGraph's
+    worker threads.
+    """
+    usage = LLMUsage() if usage is None else usage
+    token = _USAGE.set((*_USAGE.get(), usage))
+    try:
+        yield usage
+    finally:
+        _USAGE.reset(token)
+
+
+def current_llm_usage() -> LLMUsage | None:
+    """The innermost open :func:`llm_usage_scope`, or ``None``."""
+    scopes = _USAGE.get()
+    return scopes[-1] if scopes else None
+
+
 # (input_per_1k, output_per_1k) USD pricing for LangChain models.
 # Pulled from publicly published pricing snapshots; users override per
 # call via ``cost_per_1k_tokens=...``.
@@ -324,12 +386,17 @@ class CostAccumulator(BaseCallbackHandler):
             entry["cost_usd"] = float(entry.get("cost_usd", 0.0)) + cost
             by_role[role] = entry
             ws[LLM_CALLS_BY_ROLE_KEY] = by_role
+        for usage in _USAGE.get():
+            usage.add(role, tokens, cost)
 
 
 __all__ = [
     "DEFAULT_COST_PER_1K_TOKENS",
     "LLM_CALLS_BY_ROLE_KEY",
     "CostAccumulator",
+    "LLMUsage",
     "current_llm_role",
+    "current_llm_usage",
     "llm_role",
+    "llm_usage_scope",
 ]

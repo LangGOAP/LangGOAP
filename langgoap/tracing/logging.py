@@ -31,7 +31,8 @@ class LoggingTracer:
 
     def on_action_start(self, action: Any, state: Any) -> None:
         name = getattr(action, "name", repr(action))
-        logger.info("action_start name=%s", name)
+        role = (getattr(action, "metadata", None) or {}).get("llm_role")
+        logger.info("action_start name=%s llm_role=%s", name, role)
 
     def on_action_complete(self, result: Any) -> None:
         logger.info("action_complete result=%r", result)

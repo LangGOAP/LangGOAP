@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 
 from langgoap._sansio import Steps, drive_async, drive_sync
 from langgoap.actions import ActionSpec, ensure_unique_action_names
+from langgoap.callbacks import llm_usage_scope
 from langgoap.conditions import (
     AsyncConditionResolver,
     ConditionResolver,
@@ -1095,14 +1096,16 @@ class GoapPlanner:
             return False
 
     def __call__(self, state: GoapState) -> dict[str, Any]:
-        with strict_costs(self._strict_costs):  # one scope per planning pass
+        # One scope per planning pass; the usage scope counts the model calls
+        # the round makes (sensors, resolvers), which DecisionLogTracer records.
+        with strict_costs(self._strict_costs), llm_usage_scope():
             return drive_sync(self._node_steps(state), self._answer_sync)
 
     async def acall(self, state: GoapState) -> dict[str, Any]:
         """Async entry point: the same steps, with async hooks, sensors,
         resolvers, strategy entry points and stuck handlers, all awaited on
         the running event loop."""
-        with strict_costs(self._strict_costs):  # one scope per planning pass
+        with strict_costs(self._strict_costs), llm_usage_scope():
             return await drive_async(self._node_steps(state), self._answer_async)
 
     def _node_steps(self, state: GoapState) -> Steps[dict[str, Any]]:

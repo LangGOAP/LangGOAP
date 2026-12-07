@@ -182,7 +182,10 @@ Constants:
 
    langgoap.callbacks.CostAccumulator
    langgoap.callbacks.current_llm_role
+   langgoap.callbacks.current_llm_usage
    langgoap.callbacks.llm_role
+   langgoap.callbacks.llm_usage_scope
+   langgoap.callbacks.LLMUsage
 ```
 
 Constants:

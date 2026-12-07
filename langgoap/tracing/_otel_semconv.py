@@ -49,6 +49,17 @@ ACTION_FAILURE_KIND = "langgoap.action.failure_kind"
 ACTION_RETRIES = "langgoap.action.retries"
 ACTION_INTERRUPTED = "langgoap.action.interrupted"
 ACTION_DURATION_MS = "langgoap.action.duration_ms"
+ACTION_LLM_ROLE = "langgoap.action.llm_role"
+
+
+def llm_usage_attribute(role: str, measure: str) -> str:
+    """``langgoap.llm.{role}.{measure}``: an action's model calls of *role*.
+
+    *measure* is ``calls``, ``tokens`` or ``cost_usd``
+    (``ActionResult.llm_usage``).
+    """
+    return f"langgoap.llm.{role}.{measure}"
+
 
 EVENT_REPLAN = "langgoap.replan"
 EVENT_RETRY = "langgoap.retry"

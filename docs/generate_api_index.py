@@ -118,8 +118,11 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
     "langgoap.callbacks": (
         "CostAccumulator",
         "current_llm_role",
+        "current_llm_usage",
         "DEFAULT_COST_PER_1K_TOKENS",
         "llm_role",
+        "llm_usage_scope",
+        "LLMUsage",
     ),
     "langgoap.compound": (
         "compound_action",
