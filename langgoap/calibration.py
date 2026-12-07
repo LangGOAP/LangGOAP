@@ -5,7 +5,10 @@ costs, how long it takes, how often it fails and what it actually does:
 
 * :class:`CalibrationTracer` records one observation per action attempt
   (optionally per state features, ``by=("region",)``), in memory and, with
-  ``path=``, as JSON lines.  What an attempt *costs* is an explicit,
+  ``path=``, as JSON lines, and with ``store=``, in a LangGraph ``BaseStore``
+  that :func:`load_observations` reads back (#253).
+  :func:`observations_from_langsmith` reads the same observations from the
+  action runs a :class:`~langgoap.tracing.langsmith.LangSmithTracer` sent.  What an attempt *costs* is an explicit,
   measured metric (``cost="duration_ms"``, the delta of a world-state key
   such as ``"total_cost_usd"``, or a callable): never the declared cost,
   which would only feed the planner its own guess back;
@@ -21,7 +24,7 @@ costs, how long it takes, how often it fails and what it actually does:
 Snapshots, never live updates, keep planning reproducible: a run planned
 with snapshot ``v`` plans the same way tomorrow.  ``langgoap calibrate``
 builds one from observation files and prints the diff against the previous
-snapshot.
+snapshot, from observation files or a store.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ import logging
 import math
 import random
 import threading
+import uuid
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -40,6 +44,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, TypeGuard, Union
+
+from langgraph.store.base import BaseStore, GetOp
 
 from langgoap.actions import ActionSpec
 from langgoap.graph.state import ActionResult
@@ -55,8 +61,12 @@ __all__ = [
     "CalibrationTracer",
     "CostMetric",
     "DURATION_MS",
+    "DEFAULT_NAMESPACE",
     "EmpiricalTransitionModel",
+    "aload_observations",
     "build_snapshot",
+    "load_observations",
+    "observations_from_langsmith",
 ]
 
 #: The failure rate above which ``account_for_failures`` stops inflating a
@@ -198,7 +208,9 @@ class ActionStats:
         return cls(
             attempts=len(observations),
             failures=failures,
-            mean_cost=sum(costs) / len(costs) if costs else None,
+            # fsum: the mean, and with it the version, must not depend on
+            # the order the observations were read in.
+            mean_cost=math.fsum(costs) / len(costs) if costs else None,
             mean_duration_ms=sum(durations) / len(durations) if durations else None,
             p50_duration_ms=_percentile(durations, 0.5) if durations else None,
             p95_duration_ms=_percentile(durations, 0.95) if durations else None,
@@ -740,6 +752,74 @@ def _key_delta(
 #: Failures decided before ``execute`` ran: they say nothing about the action.
 _NOT_ATTEMPTED = frozenset({FailureKind.GUARD_DENIED, FailureKind.HUMAN_DENIED})
 
+#: Where :class:`CalibrationTracer` keeps observations in a store by default.
+DEFAULT_NAMESPACE: tuple[str, ...] = ("langgoap", "calibration")
+
+#: Observation keys read per ``store.batch`` call.  langgraph-redis answers
+#: the gets of one namespace with a single RediSearch query, which returns at
+#: most ten documents and drops the rest without a word: more than ten keys a
+#: call would lose observations there.
+_READ_CHUNK = 10
+
+#: Tries to add a writer to the registry before giving up (see
+#: :meth:`CalibrationTracer._register`).
+_REGISTER_TRIES = 5
+
+
+def _measure(
+    cost: CostMetric | None,
+    record: Any,
+    before: Mapping[str, Any],
+    duration: float | None,
+) -> float | None:
+    if cost is None:
+        return None
+    if cost == DURATION_MS:
+        return duration
+    if isinstance(cost, str):
+        return _key_delta(cost, before, record.state_after)
+    value = cost(record, before)
+    return None if value is None else float(value)
+
+
+def _observation(
+    record: Any,
+    *,
+    by: Sequence[str],
+    cost: CostMetric | None,
+    cost_name: str | None,
+    thread_id: str | None,
+    recorded_at: str,
+) -> dict[str, Any] | None:
+    """The observation of one attempt, or ``None`` when the action never ran."""
+    if record.failure_kind in _NOT_ATTEMPTED:
+        return None
+    before = dict(record.state_before)
+    duration = record.duration_ms
+    outcome = None
+    keys = getattr(record, "effect_keys", None)
+    if record.success and keys is not None:
+        after = record.state_after
+        outcome = {
+            key: after[key] if key in after else before.get(key) for key in sorted(keys)
+        }
+    return {
+        "thread_id": thread_id,
+        "action": record.action_name,
+        "success": bool(record.success),
+        "cost": _measure(cost, record, before, duration),
+        "cost_metric": cost_name,
+        "duration_ms": duration,
+        "context": {k: before.get(k) for k in by},
+        "outcome": outcome,
+        "error": record.error,
+        "recorded_at": recorded_at,
+    }
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
 
 class CalibrationTracer(NullTracer):
     """Record one observation per action attempt, for :func:`build_snapshot`.
@@ -773,6 +853,21 @@ class CalibrationTracer(NullTracer):
             attempt (the action never ran) and is not recorded.
         cost_name: The name a callable ``cost`` is recorded under (default:
             its ``__qualname__``).
+        store: Write every observation to this LangGraph ``BaseStore`` as
+            well, for :func:`load_observations`: the history a deployment
+            already keeps, shared by every process that writes to it.
+        namespace: Where in *store* (default :data:`DEFAULT_NAMESPACE`).
+
+    In a store, each tracer writes its observations under keys of its own
+    (``(*namespace, "obs", <writer>)``, numbered from zero), so recording an
+    attempt is one ``put`` and concurrent writers never touch the same item.
+    A registry item (``(*namespace)``, key ``"writers"``) lists the writers,
+    so a reader needs only ``get`` (never ``search()``, which some stores
+    serve only with an embedder, as for
+    :class:`~langgoap.history.StoreExecutionHistory`).  A tracer adds itself
+    to the registry once, on its first observation, and reads it back to
+    confirm, since two processes starting together could each overwrite
+    the other's entry.
     """
 
     def __init__(
@@ -783,66 +878,107 @@ class CalibrationTracer(NullTracer):
         max_observations: int = 100_000,
         cost: CostMetric | None = None,
         cost_name: str | None = None,
+        store: BaseStore | None = None,
+        namespace: Sequence[str] = DEFAULT_NAMESPACE,
     ) -> None:
         self.by = tuple(by)
         self.path = Path(path) if path is not None else None
         self.max_observations = max_observations
         self.cost = cost
         self.cost_name = _metric_name(cost, cost_name)
+        self.store = store
+        self.namespace = tuple(namespace)
         self.observations: deque[dict[str, Any]] = deque(maxlen=max_observations)
         self._lock = threading.Lock()
+        self._writer = uuid.uuid4().hex
+        self._next_key = 0
+        self._registered = False
 
     def on_action_complete(self, result: Any) -> None:
-        records = result.get("execution_history") if isinstance(result, dict) else None
-        for record in records or ():
-            self._observe(record)
+        stored = self._record(result)
+        if self.store is None or not stored:
+            return
+        if not self._registered:
+            self._register()
+        for key, value in stored:
+            self.store.put(self._obs_namespace, key, value)
 
     async def aon_action_complete(self, result: Any) -> None:
-        self.on_action_complete(result)
-
-    def _measure(
-        self, record: Any, before: Mapping[str, Any], duration: float | None
-    ) -> float | None:
-        if self.cost is None:
-            return None
-        if self.cost == DURATION_MS:
-            return duration
-        if isinstance(self.cost, str):
-            return _key_delta(self.cost, before, record.state_after)
-        value = self.cost(record, before)
-        return None if value is None else float(value)
-
-    def _observe(self, record: Any) -> None:
-        if record.failure_kind in _NOT_ATTEMPTED:
+        stored = self._record(result)
+        if self.store is None or not stored:
             return
+        if not self._registered:
+            await self._aregister()
+        for key, value in stored:
+            await self.store.aput(self._obs_namespace, key, value)
+
+    @property
+    def _obs_namespace(self) -> tuple[str, ...]:
+        return (*self.namespace, "obs", self._writer)
+
+    def _record(self, result: Any) -> list[tuple[str, dict[str, Any]]]:
+        """Observe *result*'s records; return those to store, with their keys."""
+        records = result.get("execution_history") if isinstance(result, dict) else None
         thread = current_thread_id()
-        before = dict(record.state_before)
-        duration = record.duration_ms
-        outcome = None
-        keys = getattr(record, "effect_keys", None)
-        if record.success and keys is not None:
-            after = record.state_after
-            outcome = {
-                key: after[key] if key in after else before.get(key)
-                for key in sorted(keys)
-            }
-        observation = {
-            "thread_id": thread,
-            "action": record.action_name,
-            "success": bool(record.success),
-            "cost": self._measure(record, before, duration),
-            "cost_metric": self.cost_name,
-            "duration_ms": duration,
-            "context": {k: before.get(k) for k in self.by},
-            "outcome": outcome,
-            "error": record.error,
-        }
-        line = _canonical(observation) + "\n"
-        with self._lock:
-            self.observations.append(observation)
-            if self.path is not None:
-                with self.path.open("a", encoding="utf-8") as sink:
-                    sink.write(line)
+        stored: list[tuple[str, dict[str, Any]]] = []
+        for record in records or ():
+            observation = _observation(
+                record,
+                by=self.by,
+                cost=self.cost,
+                cost_name=self.cost_name,
+                thread_id=thread,
+                recorded_at=_now(),
+            )
+            if observation is None:
+                continue
+            line = _canonical(observation) + "\n"
+            with self._lock:
+                self.observations.append(observation)
+                if self.path is not None:
+                    with self.path.open("a", encoding="utf-8") as sink:
+                        sink.write(line)
+                if self.store is not None:
+                    stored.append((_obs_key(self._next_key), {_OBS_FIELD: line}))
+                    self._next_key += 1
+        return stored
+
+    def _register(self) -> None:
+        store = self.store
+        assert store is not None
+        for _ in range(_REGISTER_TRIES):
+            writers = _writers(store.get(self.namespace, _REGISTRY_KEY))
+            if self._writer in writers:
+                self._registered = True
+                return
+            store.put(
+                self.namespace, _REGISTRY_KEY, {"writers": [*writers, self._writer]}
+            )
+        self._warn_unregistered()
+
+    async def _aregister(self) -> None:
+        store = self.store
+        assert store is not None
+        for _ in range(_REGISTER_TRIES):
+            writers = _writers(await store.aget(self.namespace, _REGISTRY_KEY))
+            if self._writer in writers:
+                self._registered = True
+                return
+            await store.aput(
+                self.namespace, _REGISTRY_KEY, {"writers": [*writers, self._writer]}
+            )
+        self._warn_unregistered()
+
+    def _warn_unregistered(self) -> None:
+        # Tried again on the next observation; its observations are stored
+        # all the same and become readable once the entry sticks.
+        logger.warning(
+            "CalibrationTracer could not add writer %s to the registry at %r "
+            "after %d tries; will try again on the next observation",
+            self._writer,
+            self.namespace,
+            _REGISTER_TRIES,
+        )
 
     def snapshot(
         self, previous: CalibrationSnapshot | None = None
@@ -855,5 +991,197 @@ class CalibrationTracer(NullTracer):
         )
 
     def clear(self) -> None:
+        """Forget the observations kept in memory (the file and store keep theirs)."""
         with self._lock:
             self.observations.clear()
+
+
+#: The registry item, in the tracer's namespace, listing its writers.
+_REGISTRY_KEY = "writers"
+
+#: An observation is stored as its canonical JSON line (as in the
+#: ``path=`` file), not as a JSON object: a store may not give a number back
+#: exactly (RedisJSON keeps 16 significant digits), and a cost or outcome a
+#: digit off would give the snapshot another version.
+_OBS_FIELD = "observation"
+
+
+def _obs_key(number: int) -> str:
+    return f"{number:012d}"
+
+
+def _writers(item: Any) -> list[str]:
+    value = getattr(item, "value", None) if item is not None else None
+    if not isinstance(value, Mapping):
+        return []
+    return [str(w) for w in value.get("writers", ())]
+
+
+def _since(since: datetime | str | None) -> datetime | None:
+    if since is None:
+        return None
+    moment = datetime.fromisoformat(since) if isinstance(since, str) else since
+    if moment.tzinfo is None:
+        raise ValueError(
+            f"since={since!r} has no time zone; observations are recorded in UTC"
+        )
+    return moment
+
+
+def _keep(
+    observations: list[dict[str, Any]], since: datetime | None
+) -> list[dict[str, Any]]:
+    """*observations* recorded at or after *since*, oldest first."""
+    if since is not None:
+        observations = [
+            o
+            for o in observations
+            if o.get("recorded_at") is not None
+            and datetime.fromisoformat(o["recorded_at"]) >= since
+        ]
+    return sorted(observations, key=lambda o: str(o.get("recorded_at") or ""))
+
+
+def _chunk_ops(namespace: tuple[str, ...], start: int) -> list[GetOp]:
+    return [GetOp(namespace, _obs_key(n)) for n in range(start, start + _READ_CHUNK)]
+
+
+def _found(items: Sequence[Any]) -> list[dict[str, Any]]:
+    return [json.loads(item.value[_OBS_FIELD]) for item in items if item is not None]
+
+
+def load_observations(
+    store: BaseStore,
+    namespace: Sequence[str] = DEFAULT_NAMESPACE,
+    *,
+    since: datetime | str | None = None,
+) -> list[dict[str, Any]]:
+    """The observations :class:`CalibrationTracer` wrote to *store*, oldest first.
+
+    Feed them to :func:`build_snapshot`.  Each writer's observations are
+    read with ``store.batch`` of ``get`` operations, :data:`_READ_CHUNK` keys
+    at a time, until a whole chunk comes back empty; so a write that failed
+    leaves a gap the reader steps over.
+
+    Args:
+        store: The store the tracers wrote to.
+        namespace: The tracers' ``namespace``.
+        since: Keep only observations recorded at or after this time (a
+            time-zone-aware ``datetime`` or ISO 8601 string).
+    """
+    ns = tuple(namespace)
+    moment = _since(since)
+    observations: list[dict[str, Any]] = []
+    for writer in _writers(store.get(ns, _REGISTRY_KEY)):
+        obs_ns = (*ns, "obs", writer)
+        start = 0
+        while True:
+            found = _found(store.batch(_chunk_ops(obs_ns, start)))
+            if not found:
+                break
+            observations.extend(found)
+            start += _READ_CHUNK
+    return _keep(observations, moment)
+
+
+async def aload_observations(
+    store: BaseStore,
+    namespace: Sequence[str] = DEFAULT_NAMESPACE,
+    *,
+    since: datetime | str | None = None,
+) -> list[dict[str, Any]]:
+    """Async :func:`load_observations`."""
+    ns = tuple(namespace)
+    moment = _since(since)
+    observations: list[dict[str, Any]] = []
+    for writer in _writers(await store.aget(ns, _REGISTRY_KEY)):
+        obs_ns = (*ns, "obs", writer)
+        start = 0
+        while True:
+            found = _found(await store.abatch(_chunk_ops(obs_ns, start)))
+            if not found:
+                break
+            observations.extend(found)
+            start += _READ_CHUNK
+    return _keep(observations, moment)
+
+
+#: The name prefix of the action runs :class:`~langgoap.tracing.langsmith.LangSmithTracer` sends.
+_LANGSMITH_ACTION_PREFIX = "goap_action:"
+
+
+def observations_from_langsmith(
+    client: Any,
+    project_name: str,
+    *,
+    by: Sequence[str] = (),
+    cost: CostMetric | None = None,
+    cost_name: str | None = None,
+    since: datetime | str | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Observations from the action runs a ``LangSmithTracer`` sent to *project_name*.
+
+    Each ``goap_action:<name>`` run carries the state the action started in
+    (``inputs["state"]``) and the attempt's ``ActionResult`` (``outputs
+    ["result"]``), so it gives the same observation
+    :class:`CalibrationTracer` would have recorded, measured with the same
+    *by*, *cost* and *cost_name*.  A run still open, or one sent before
+    LangSmith action runs carried ``effect_keys``, records ``outcome`` as
+    ``None``; runs a guard or an operator turned down are skipped.
+
+    Args:
+        client: A ``langsmith.Client``.
+        project_name: The project the tracer sent runs to.
+        since: Only runs started at or after this time.
+        limit: At most this many runs.
+    """
+    moment = _since(since)
+    metric = _metric_name(cost, cost_name)
+    observations: list[dict[str, Any]] = []
+    runs = client.list_runs(
+        project_name=project_name, run_type="tool", start_time=moment, limit=limit
+    )
+    for run in runs:
+        name = str(getattr(run, "name", "") or "")
+        if not name.startswith(_LANGSMITH_ACTION_PREFIX):
+            continue
+        outputs = getattr(run, "outputs", None) or {}
+        result = outputs.get("result")
+        if not isinstance(result, Mapping):
+            continue  # still running, or not an action run
+        inputs = getattr(run, "inputs", None) or {}
+        record = ActionResult(
+            action_name=str(
+                result.get("action_name") or name[len(_LANGSMITH_ACTION_PREFIX) :]
+            ),
+            success=bool(result.get("success")),
+            state_before=dict(inputs.get("state") or {}),
+            state_after=dict(result.get("state_after") or {}),
+            error=result.get("error"),
+            failure_kind=result.get("failure_kind"),
+            duration_ms=result.get("duration_ms"),
+            effect_keys=result.get("effect_keys"),
+        )
+        started = getattr(run, "start_time", None)
+        if isinstance(started, datetime) and started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)  # LangSmith reports UTC
+        observation = _observation(
+            record,
+            by=tuple(by),
+            cost=cost,
+            cost_name=metric,
+            thread_id=_run_thread_id(run),
+            recorded_at=(
+                started.isoformat() if isinstance(started, datetime) else _now()
+            ),
+        )
+        if observation is not None:
+            observations.append(observation)
+    return _keep(observations, None)
+
+
+def _run_thread_id(run: Any) -> str | None:
+    metadata = (getattr(run, "extra", None) or {}).get("metadata") or {}
+    thread = metadata.get("thread_id")
+    return None if thread is None else str(thread)

@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from langgoap.tracing._context import supported_kwargs
+from langgoap.tracing._context import current_thread_id, supported_kwargs
 from langgoap.tracing._helpers import (
     describe_action,
     describe_goal,
@@ -281,6 +281,11 @@ class LangSmithTracer:
             # leak a child run rather than corrupting the active mapping.
             self._action_runs[action_name] = (run_id, now)
             parent_id = self._root_run_id
+        create_kwargs: dict[str, Any] = {}
+        thread = current_thread_id()
+        if thread is not None:
+            # observations_from_langsmith reads it back (#253).
+            create_kwargs["extra"] = {"metadata": {"thread_id": thread}}
         self._safe(
             "create_run",
             self._client.create_run,
@@ -294,6 +299,7 @@ class LangSmithTracer:
             start_time=now,
             parent_run_id=parent_id,
             project_name=self._project_name,
+            **create_kwargs,
         )
 
     def on_action_complete(self, result: Any) -> None:

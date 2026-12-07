@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   be, so it is left to finish in a daemon thread with a copy of the state.
   `validate_domain` warns (`timeout-abandons-call`) when such an action is
   not `idempotent` or `read_only`.
+- Calibration from a store or LangSmith (#253).
+  `CalibrationTracer(store=..., namespace=...)` writes every observation to a
+  LangGraph `BaseStore` as well. `load_observations(store, namespace,
+  since=...)` / `aload_observations` read back what every process wrote, for
+  `build_snapshot`, and `langgoap calibrate --store postgresql://...|redis://...
+  [--namespace ...] [--since ...]` does the same from the command line.
+  Recording an attempt is one `put` to keys only that tracer writes; reading
+  uses `get` only. `observations_from_langsmith(client, project_name, ...)`
+  builds the same observations from the action runs a `LangSmithTracer`
+  sent, whose outputs now carry `effect_keys` and whose metadata carries the
+  run's `thread_id`. Observations record `recorded_at`.
 
 ### Changed
 
@@ -45,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A calibration snapshot's mean cost is summed with `math.fsum`, so the
+  snapshot, and with it its version, no longer depends on the order the
+  observations were read in.
 - The API reference and `llms.txt` / `llms-full.txt` list the modules 0.5.0
   added, which they had left out: `langgoap.predicates`, `langgoap.verify`,
   `langgoap.compound`, `langgoap.distill`, `langgoap.shadow`, `langgoap.fuzz`,

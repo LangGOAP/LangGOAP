@@ -107,13 +107,17 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
     ),
     "langgoap.calibration": (
         "ActionStats",
+        "aload_observations",
         "build_snapshot",
         "CalibrationDiff",
         "CalibrationSnapshot",
         "CalibrationTracer",
         "CostMetric",
+        "DEFAULT_NAMESPACE",
         "DURATION_MS",
         "EmpiricalTransitionModel",
+        "load_observations",
+        "observations_from_langsmith",
     ),
     "langgoap.callbacks": (
         "CostAccumulator",
