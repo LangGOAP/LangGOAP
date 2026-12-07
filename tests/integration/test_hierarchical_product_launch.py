@@ -23,6 +23,7 @@ action tuples, and hook counts.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -402,16 +403,7 @@ class TestPerSubgoalReplanBudget:
         actions: list[ActionSpec] = []
         for a in product_launch_actions():
             if a.name == "qa_test":
-                actions.append(
-                    ActionSpec(
-                        name=a.name,
-                        preconditions=dict(a.preconditions),
-                        effects=dict(a.effects),
-                        cost=a.cost,
-                        execute=flaky_qa,
-                        max_retries=1,
-                    )
-                )
+                actions.append(dataclasses.replace(a, execute=flaky_qa, max_retries=1))
             else:
                 actions.append(a)
 

@@ -298,6 +298,7 @@ class TestPersonalShopperStory:
                 effects={"milk": True, "spent": 0.0},
                 execute=buy("milk", "milk"),
                 cost=lambda ws: float(ws.get("price_milk", 4.0)),
+                cost_keys=("price_milk",),
                 utility=10.0,
                 can_rerun=False,
             ),
@@ -307,6 +308,7 @@ class TestPersonalShopperStory:
                 effects={"bread": True, "spent": 0.0},
                 execute=buy("bread", "bread"),
                 cost=lambda ws: float(ws.get("price_bread", 3.0)),
+                cost_keys=("price_bread",),
                 utility=8.0,
                 can_rerun=False,
             ),
@@ -316,6 +318,7 @@ class TestPersonalShopperStory:
                 effects={"sale_item": True, "spent": 0.0},
                 execute=buy("sale", "sale_item"),
                 cost=lambda ws: float(ws.get("price_sale", 7.0)),
+                cost_keys=("price_sale",),
                 # Sale item is 50 utility during a sale, near zero off-sale.
                 utility=lambda ws: 50.0 if ws.get("sale_active") else 0.5,
                 can_rerun=False,
