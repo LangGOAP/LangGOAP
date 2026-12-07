@@ -150,7 +150,9 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
     "langgoap.distill": (
         "ActionCandidate",
         "arecord_trace",
+        "check_distilled",
         "distill_actions",
+        "DistillReport",
         "record_trace",
         "render_catalog",
         "replay_fidelity",

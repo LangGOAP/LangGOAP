@@ -42,6 +42,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   builds the same observations from the action runs a `LangSmithTracer`
   sent, whose outputs now carry `effect_keys` and whose metadata carries the
   run's `thread_id`. Observations record `recorded_at`.
+- Gates for distilled catalogs (#254). `langgoap.distill.check_distilled(candidates,
+  traces, goal=None, lint=True, fail_on="error", fuzz=False, ...)` returns a
+  `DistillReport` (`ok`, `problems()`) holding the replay report, the
+  `validate_domain` findings and, with `fuzz=True`, a `fuzz_domain` report
+  or shrunk failure per scenario (a trace's start and the facts it changed,
+  or `goal`). Lint runs once per start: an error from any start counts, a
+  start-dependent warning only when every start shows it, so an action no
+  recorded start lets run is reported as dead and a branch is not.
+  `render_catalog(candidates, findings)` writes the findings into the
+  generated catalog's header.
 
 ### Changed
 
