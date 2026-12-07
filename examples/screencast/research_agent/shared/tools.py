@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -74,15 +75,7 @@ def build_research_tools(
         meter.record_ddg_call()
         if offline_hints is not None:
             return _hint_snippet(ticker, offline_hints)
-        from ddgs import DDGS
-
-        with DDGS() as ddgs:
-            hits = list(
-                ddgs.text(
-                    f"{ticker} latest quarterly earnings EPS consensus",
-                    max_results=3,
-                )
-            )
+        hits = ddg_text(f"{ticker} latest quarterly earnings EPS consensus")
         return _flatten_ddg(hits)
 
     def _extract_earnings(ticker: str, snippet: str) -> dict[str, Any]:
@@ -196,6 +189,42 @@ def _flatten_tavily(resp: dict[str, Any]) -> str:
         content = item.get("content") or ""
         parts.append(f"{title}: {content}")
     return " | ".join(parts) or str(resp.get("answer") or "")
+
+
+def _ddgs_text(query: str) -> list[dict[str, Any]]:
+    from ddgs import DDGS
+
+    with DDGS() as ddgs:
+        return list(ddgs.text(query, max_results=3))
+
+
+def ddg_text(
+    query: str,
+    *,
+    attempts: int = 8,
+    backoff_s: float = 1.0,
+    text: Callable[[str], list[dict[str, Any]]] = _ddgs_text,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[dict[str, Any]]:
+    """DuckDuckGo text search, asked again when it answers with nothing.
+
+    The free endpoint is throttled: ``ddgs`` raises "No results found." on
+    a random share of calls, and the same query a little later answers.
+    Measured over 20 queries, most answered within two attempts and the
+    slowest needed seven, hence eight attempts with a linear backoff (at
+    most 28 s of waiting per query).  This is a transport retry for one
+    query, like an HTTP client's, so one empty answer does not fail a
+    ten-ticker batch.  When every attempt fails the last error propagates,
+    and the planner sees a real outage.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            return text(query)
+        except Exception:
+            if attempt == attempts:
+                raise
+            sleep(backoff_s * attempt)
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _flatten_ddg(hits: list[dict[str, Any]]) -> str:

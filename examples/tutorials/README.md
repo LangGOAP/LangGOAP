@@ -30,7 +30,7 @@ Substantial problems where GOAP replaces a hand-written routing graph.
 7. [`nurse_rostering.ipynb`](nurse_rostering.ipynb) — Shift assignment with `HardSoftScore` and skill matching.
 8. [`project_job_scheduling.ipynb`](project_job_scheduling.ipynb) — RCPSP with precedence, resource constraints, and makespan minimization.
 9. [`task_assigning.ipynb`](task_assigning.ipynb) — Multi-objective CSP authored with the fluent `ConstraintBuilder`.
-10. [`sql_query_agent.ipynb`](sql_query_agent.ipynb) — Schema-aware SQL pipeline with `effect_validator` and replanning on test failure.
+10. [`sql_query_agent.ipynb`](sql_query_agent.ipynb) — The model writes the SQL and rewrites it from the error when it fails (a replan, not a retry loop); read-only access and an `effect_validator` that rejects empty results.
 11. [`vulnerability_scanner.ipynb`](vulnerability_scanner.ipynb) — Phased sensor-driven planning with action blacklisting.
 12. [`cost_bounded_research_agent.ipynb`](cost_bounded_research_agent.ipynb) — Token / USD budget enforced live by `CostAccumulator` + `MaxCostPolicy`. Backed by [`test_early_termination.py`](../../tests/integration/test_early_termination.py).
 13. [`personal_shopper_agent.ipynb`](personal_shopper_agent.ipynb) — Utility-maximizing strategy (`UtilityStrategy`) selecting among competing offers. Backed by [`test_utility_planner_loop.py`](../../tests/integration/test_utility_planner_loop.py).
