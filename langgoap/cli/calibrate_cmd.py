@@ -3,18 +3,81 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
 
 import click
 
-from langgoap.calibration import CalibrationSnapshot, build_snapshot
+from langgoap.calibration import (
+    DEFAULT_NAMESPACE,
+    CalibrationSnapshot,
+    build_snapshot,
+    load_observations,
+)
+
+
+@contextmanager
+def _open_store(url: str) -> Iterator[Any]:
+    """The LangGraph store at *url* (``postgresql://`` or ``redis://``)."""
+    if url.startswith(("postgres://", "postgresql://")):
+        try:
+            from langgraph.store.postgres import PostgresStore
+        except ImportError as exc:  # pragma: no cover - depends on extras
+            raise click.ClickException(
+                "--store postgresql://... needs the Postgres store: "
+                "pip install 'langgoap[checkpoint-postgres]'"
+            ) from exc
+        with PostgresStore.from_conn_string(url) as store:
+            store.setup()
+            yield store
+    elif url.startswith(("redis://", "rediss://")):
+        try:
+            from langgraph.store.redis import RedisStore
+        except ImportError as exc:  # pragma: no cover - depends on extras
+            raise click.ClickException(
+                "--store redis://... needs the Redis store: "
+                "pip install 'langgoap[checkpoint-redis]'"
+            ) from exc
+        with RedisStore.from_conn_string(url) as store:
+            store.setup()
+            yield store
+    else:
+        raise click.ClickException(
+            f"--store {url!r}: expected a postgresql:// or redis:// URL"
+        )
 
 
 @click.command("calibrate")
 @click.argument(
     "observation_files",
     nargs=-1,
-    required=True,
     type=click.Path(exists=True, dir_okay=False),
+)
+@click.option(
+    "--store",
+    "store_url",
+    default=None,
+    help=(
+        "Read the observations CalibrationTracer(store=...) wrote to this "
+        "store as well: a postgresql:// or redis:// URL."
+    ),
+)
+@click.option(
+    "--namespace",
+    "namespace",
+    default=".".join(DEFAULT_NAMESPACE),
+    show_default=True,
+    help="The tracers' store namespace, dot-separated.",
+)
+@click.option(
+    "--since",
+    "since",
+    default=None,
+    help=(
+        "With --store, only observations recorded at or after this "
+        "ISO 8601 time (with a time zone, e.g. 2026-12-01T00:00:00+00:00)."
+    ),
 )
 @click.option(
     "-o",
@@ -49,21 +112,37 @@ from langgoap.calibration import CalibrationSnapshot, build_snapshot
 )
 def calibrate(
     observation_files: tuple[str, ...],
+    store_url: str | None,
+    namespace: str,
+    since: str | None,
     output_path: str,
     previous_path: str | None,
     by: tuple[str, ...],
     cost_metric: str | None,
 ) -> None:
-    """Build a calibration snapshot from CalibrationTracer observation files.
+    """Build a calibration snapshot from CalibrationTracer observations.
 
     OBSERVATION_FILES are JSON-lines files written by
-    ``CalibrationTracer(path=...)``.  Prints the snapshot, and the diff
-    against --previous when given.  Costs are the measured metric the
+    ``CalibrationTracer(path=...)``; --store reads the observations
+    ``CalibrationTracer(store=...)`` wrote.  Give either or both.  Prints
+    the snapshot, and the diff against --previous when given.  Costs are the measured metric the
     tracer recorded (wall-clock milliseconds, the growth of a world-state
     key such as ``total_cost_usd``, or a callable's value), never the
     declared costs.
     """
+    if not observation_files and store_url is None:
+        raise click.UsageError("give OBSERVATION_FILES, --store, or both")
+    if since is not None and store_url is None:
+        raise click.UsageError("--since filters the observations read with --store")
     observations = []
+    if store_url is not None:
+        with _open_store(store_url) as store:
+            try:
+                observations.extend(
+                    load_observations(store, tuple(namespace.split(".")), since=since)
+                )
+            except ValueError as exc:  # a malformed or naive --since
+                raise click.BadParameter(str(exc), param_hint="--since") from exc
     for name in observation_files:
         with open(name, encoding="utf-8") as source:
             for number, line in enumerate(source, 1):

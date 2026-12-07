@@ -105,6 +105,9 @@ def describe_result(result: Any) -> Any:
     usage = getattr(result, "llm_usage", None)
     if usage:  # the model calls it made, by role (#167)
         payload["llm_usage"] = jsonable(usage)
+    keys = getattr(result, "effect_keys", None)
+    if keys is not None:  # what a success's outcome is made of (#253)
+        payload["effect_keys"] = sorted(keys)
     return payload
 
 

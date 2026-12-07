@@ -1050,6 +1050,22 @@ can be shared by concurrent runs. Plan from a snapshot, never from live
 statistics, so a run plans the same way tomorrow; a snapshot edited by hand
 is refused on load.
 
+To calibrate from the history a deployment keeps, give the tracer a
+LangGraph store: `CalibrationTracer(..., store=store, namespace=(...))`
+writes every observation there as well, and `load_observations(store,
+namespace, since=...)` (or `aload_observations`) reads back what every
+process wrote, for `build_snapshot`. From the command line that is
+`langgoap calibrate --store postgresql://... --namespace langgoap.calibration
+-o snap.json` (or a `redis://` URL). Each tracer writes under keys of its
+own, so recording an attempt is one `put` and concurrent writers never touch
+the same item; reading uses `get` only, never `search()`, as for
+`StoreExecutionHistory`. An observation is stored as its canonical JSON
+line, so a store that rounds numbers (RedisJSON keeps 16 significant
+digits) cannot change a snapshot's version. If the runs were traced to
+LangSmith, `observations_from_langsmith(client, project_name, by=...,
+cost=...)` reads the same observations from the `goap_action:` runs a
+`LangSmithTracer` sent.
+
 ## Command line and deployment
 
 The `langgoap` CLI loads actions from a Python module. `langgoap plan`
