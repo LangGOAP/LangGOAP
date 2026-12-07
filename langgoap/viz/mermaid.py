@@ -22,11 +22,7 @@ _ID_SAFE = re.compile(r"[^A-Za-z0-9_]")
 
 _CLASSDEFS = [
     "    classDef action fill:#f8f9fa,stroke:#4a90d9,stroke-width:2px,color:#1a1a2e",
-    "    classDef cost fill:#d4edda,stroke:#2d8a4e,stroke-width:1px,color:#155724,font-size:10px",
 ]
-
-# Font Awesome icon used inside cost badge nodes.
-_COST_ICON = "fa:fa-dollar-sign"
 
 
 def _node_id(index: int, name: str) -> str:
@@ -71,13 +67,7 @@ def render_mermaid(
     if len(plan) == 0:
         return 'flowchart TD\n    empty["(empty plan)"]\n'
 
-    costs = step_costs(plan)
-    has_costed = any(c is not None and c != 1.0 for c in costs)
-
-    lines: list[str] = []
-    if has_costed:
-        lines.append('%%{ init: { "flowchart": { "nodeSpacing": 5 } } }%%')
-    lines.append("flowchart TD")
+    lines: list[str] = ["flowchart TD"]
     lines.extend(_CLASSDEFS)
 
     node_ids = [_node_id(i, a.name) for i, a in enumerate(plan.actions)]
@@ -126,32 +116,21 @@ def _emit_scheduled_nodes(
 
 
 def _emit_unscheduled_nodes(plan: Plan, node_ids: list[str]) -> list[str]:
-    costs = step_costs(plan)
-    """Emit action nodes with brand styling and cost badge pills.
+    """Emit action nodes with brand styling; a non-default cost is a second line.
 
-    Actions with non-default costs get a separate stadium-shaped pill
-    node (green ``cost`` classDef) containing a ``fa:fa-comment-dollar``
-    icon and the cost value.  The action and its pill are grouped
-    side-by-side inside a transparent ``subgraph`` with ``direction LR``.
+    The cost sits inside the action's own box (``<small>cost 5</small>``)
+    rather than in a separate node: a separate badge has no edge to its
+    action, so where it lands is up to the layout engine, and mermaid.ink
+    once moved every badge into a detached column.
     """
+    costs = step_costs(plan)
     out: list[str] = []
-    badge_subgraphs: list[str] = []
     for i, action in enumerate(plan.actions):
         label = _escape_label(action.name)
         cost = costs[i]
         if cost is not None and cost != 1.0:
-            sg_id = f"sg_{node_ids[i]}"
-            badge_id = f"c{i}"
-            out.append(f'    subgraph {sg_id}[" "]')
-            out.append("        direction LR")
-            out.append(f'        {node_ids[i]}["{label}"]:::action')
-            out.append(f'        {badge_id}(["{_COST_ICON} {cost:g}"]):::cost')
-            out.append("    end")
-            badge_subgraphs.append(sg_id)
-        else:
-            out.append(f'    {node_ids[i]}["{label}"]:::action')
-    for sg_id in badge_subgraphs:
-        out.append(f"    style {sg_id} fill:none,stroke:none")
+            label = f"{label}<br/><small>cost {cost:g}</small>"
+        out.append(f'    {node_ids[i]}["{label}"]:::action')
     return out
 
 
