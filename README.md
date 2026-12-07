@@ -330,8 +330,9 @@ documentation.
   four agents (`create_react_agent` baseline, hand-wired `StateGraph`,
   LangGOAP, LangGOAP-under-disruption) on the same brief with real
   OpenAI + Tavily costs and a Tavily-key revocation as the climax.
-  Three hermetic case studies (incident, supply chain, travel) sit
-  alongside it for vertical-specific walk-throughs.
+  Six hermetic demos sit alongside it: three case studies (incident,
+  supply chain, travel) and three published LangGraph agents condensed
+  into a plan (email assistant, LLMCompiler, weather alert).
 
 Start with
 [`examples/screencast/research_agent/`](examples/screencast/research_agent/)

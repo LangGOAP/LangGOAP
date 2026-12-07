@@ -42,8 +42,9 @@ assert result.world_state["rows"] == [1, 2, 3]
 
 A precondition or goal condition matches `key == value` on a hashable
 value, or a predicate from `langgoap.predicates`: `Gt` / `Ge` / `Lt` /
-`Le`, `In(...)`, `Not(...)`, `Absent()`, `AnyOf(...)`. Effects are always
-plain values. A missing key fails a condition unless the goal or action
+`Le`, `In(...)`, `Not(...)`, `Absent()`, `AnyOf(...)`. An effect assigns
+its value; `Inc(n)` / `Dec(n)` from the same module add or subtract `n`
+instead (a missing key counts from `0`). A missing key fails a condition unless the goal or action
 sets `closed_world=True`, which reads it as `None`.
 
 ```python

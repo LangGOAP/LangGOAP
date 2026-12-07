@@ -189,6 +189,17 @@ Constants:
 
 - `langgoap.callbacks.DEFAULT_COST_PER_1K_TOKENS` (`dict`)
 
+### `langgoap.compound`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.compound.compound_action
+   langgoap.compound.CompoundActionFailed
+```
+
 ### `langgoap.conditions`
 
 ```{eval-rst}
@@ -218,6 +229,24 @@ Constants:
    langgoap.constraints.ConstraintChain
 ```
 
+### `langgoap.distill`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.distill.ActionCandidate
+   langgoap.distill.arecord_trace
+   langgoap.distill.distill_actions
+   langgoap.distill.record_trace
+   langgoap.distill.render_catalog
+   langgoap.distill.replay_fidelity
+   langgoap.distill.ReplayReport
+   langgoap.distill.Trace
+   langgoap.distill.TraceStep
+```
+
 ### `langgoap.drift`
 
 ```{eval-rst}
@@ -230,6 +259,23 @@ Constants:
    langgoap.drift.DriftReport
    langgoap.drift.DriftTracer
 ```
+
+### `langgoap.fuzz`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.fuzz.check_truthful_run
+   langgoap.fuzz.fuzz_domain
+   langgoap.fuzz.FuzzFailure
+   langgoap.fuzz.FuzzReport
+```
+
+Constants:
+
+- `langgoap.fuzz.FAULTS` (`tuple`)
 
 ### `langgoap.goals`
 
@@ -433,6 +479,11 @@ Constants:
    :nosignatures:
 
    langgoap.planner.heuristics.DomainHeuristic
+   langgoap.planner.heuristics.h_add
+   langgoap.planner.heuristics.h_ff
+   langgoap.planner.heuristics.h_max
+   langgoap.planner.heuristics.lm_cut
+   langgoap.planner.heuristics.RelaxedTask
 ```
 
 ### `langgoap.planner.mcts`
@@ -455,6 +506,31 @@ Constants:
    :nosignatures:
 
    langgoap.planner.pipeline.plan
+```
+
+### `langgoap.planner.por`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.planner.por.StubbornSetPruner
+```
+
+### `langgoap.planner.rcsp`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.planner.rcsp.hard_limits
+   langgoap.planner.rcsp.pareto_frontier
+   langgoap.planner.rcsp.ParetoResult
+   langgoap.planner.rcsp.RCSPResult
+   langgoap.planner.rcsp.resource_constrained_plan
+   langgoap.planner.rcsp.supports_resource_search
 ```
 
 ### `langgoap.planner.repair`
@@ -544,6 +620,28 @@ Constants:
 
 - `langgoap.planner.utility.NIRVANA_NAME` (`str`)
 
+### `langgoap.predicates`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.predicates.Absent
+   langgoap.predicates.AnyOf
+   langgoap.predicates.Dec
+   langgoap.predicates.Eq
+   langgoap.predicates.Ge
+   langgoap.predicates.Gt
+   langgoap.predicates.In
+   langgoap.predicates.Inc
+   langgoap.predicates.Le
+   langgoap.predicates.Lt
+   langgoap.predicates.Not
+   langgoap.predicates.NumericEffect
+   langgoap.predicates.Predicate
+```
+
 ### `langgoap.qos`
 
 Constants:
@@ -583,6 +681,22 @@ Constants:
    langgoap.sensors.run_sensors_async
    langgoap.sensors.run_sensors_sync
    langgoap.sensors.Sensor
+```
+
+### `langgoap.shadow`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.shadow.ashadow_run
+   langgoap.shadow.compare_trajectory
+   langgoap.shadow.Divergence
+   langgoap.shadow.shadow_run
+   langgoap.shadow.ShadowReport
+   langgoap.shadow.ShadowStep
+   langgoap.shadow.tool_calls
 ```
 
 ### `langgoap.state`
@@ -628,6 +742,18 @@ Constants:
    langgoap.termination.TerminationPolicy
 ```
 
+### `langgoap.testing`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.testing.assert_plan_snapshot
+   langgoap.testing.FakeStructuredModel
+   langgoap.testing.plan_snapshot
+```
+
 ### `langgoap.tracing`
 
 ```{eval-rst}
@@ -654,6 +780,23 @@ Constants:
    langgoap.types.ObjectiveDirection
    langgoap.types.ReplanKind
    langgoap.types.ReplanStrategy
+```
+
+### `langgoap.verify`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.verify.Contingency
+   langgoap.verify.Invariant
+   langgoap.verify.InvariantResult
+   langgoap.verify.Never
+   langgoap.verify.NeverAfter
+   langgoap.verify.NeverState
+   langgoap.verify.VerificationReport
+   langgoap.verify.verify_catalog
 ```
 
 ### `langgoap.viz`

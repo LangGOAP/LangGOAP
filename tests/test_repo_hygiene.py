@@ -74,6 +74,14 @@ class TestNotebookCatalog:
             "examples/screencast/incident/README.md"
         )
 
+    def test_screencast_readme_lists_every_demo(self) -> None:
+        readme = _read("examples/screencast/README.md")
+        demos = [p for p in (EXAMPLES / "screencast").iterdir() if p.is_dir()]
+        demos = [p for p in demos if not p.name.startswith((".", "_"))]
+        assert demos
+        for demo in demos:
+            assert f"[`{demo.name}/`]({demo.name}/)" in readme, demo.name
+
     def test_notebooks_use_the_standard_kernel(self) -> None:
         for path in EXAMPLES.rglob("*.ipynb"):
             if ".ipynb_checkpoints" in path.parts:

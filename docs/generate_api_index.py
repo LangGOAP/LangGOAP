@@ -121,6 +121,10 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "DEFAULT_COST_PER_1K_TOKENS",
         "llm_role",
     ),
+    "langgoap.compound": (
+        "compound_action",
+        "CompoundActionFailed",
+    ),
     "langgoap.conditions": (
         "aresolve_conditions",
         "AsyncConditionResolver",
@@ -136,11 +140,29 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "ConstraintBuilder",
         "ConstraintChain",
     ),
+    "langgoap.distill": (
+        "ActionCandidate",
+        "arecord_trace",
+        "distill_actions",
+        "record_trace",
+        "render_catalog",
+        "replay_fidelity",
+        "ReplayReport",
+        "Trace",
+        "TraceStep",
+    ),
     "langgoap.drift": (
         "detect_drift",
         "DriftFinding",
         "DriftReport",
         "DriftTracer",
+    ),
+    "langgoap.fuzz": (
+        "check_truthful_run",
+        "FAULTS",
+        "fuzz_domain",
+        "FuzzFailure",
+        "FuzzReport",
     ),
     "langgoap.goals": (
         "Goal",
@@ -230,6 +252,11 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
     ),
     "langgoap.planner.heuristics": (
         "DomainHeuristic",
+        "h_add",
+        "h_ff",
+        "h_max",
+        "lm_cut",
+        "RelaxedTask",
     ),
     "langgoap.planner.mcts": (
         "MCTSExploration",
@@ -238,6 +265,17 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
     ),
     "langgoap.planner.pipeline": (
         "plan",
+    ),
+    "langgoap.planner.por": (
+        "StubbornSetPruner",
+    ),
+    "langgoap.planner.rcsp": (
+        "hard_limits",
+        "pareto_frontier",
+        "ParetoResult",
+        "RCSPResult",
+        "resource_constrained_plan",
+        "supports_resource_search",
     ),
     "langgoap.planner.repair": (
         "RepairStrategy",
@@ -266,6 +304,21 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "NirvanaGoal",
         "UtilityStrategy",
     ),
+    "langgoap.predicates": (
+        "Absent",
+        "AnyOf",
+        "Dec",
+        "Eq",
+        "Ge",
+        "Gt",
+        "In",
+        "Inc",
+        "Le",
+        "Lt",
+        "Not",
+        "NumericEffect",
+        "Predicate",
+    ),
     "langgoap.qos": (
         "DEFAULT_RETRY_POLICY",
         "FIRE_ONCE",
@@ -282,6 +335,15 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "run_sensors_async",
         "run_sensors_sync",
         "Sensor",
+    ),
+    "langgoap.shadow": (
+        "ashadow_run",
+        "compare_trajectory",
+        "Divergence",
+        "shadow_run",
+        "ShadowReport",
+        "ShadowStep",
+        "tool_calls",
     ),
     "langgoap.state": (
         "infer_start_state",
@@ -305,6 +367,11 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "OnStuckPolicy",
         "TerminationPolicy",
     ),
+    "langgoap.testing": (
+        "assert_plan_snapshot",
+        "FakeStructuredModel",
+        "plan_snapshot",
+    ),
     "langgoap.tracing": (
         "current_thread_id",
         "DecisionLogTracer",
@@ -326,6 +393,16 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "SteppedStrategy",
         "strategy_steps",
         "WorkerResult",
+    ),
+    "langgoap.verify": (
+        "Contingency",
+        "Invariant",
+        "InvariantResult",
+        "Never",
+        "NeverAfter",
+        "NeverState",
+        "verify_catalog",
+        "VerificationReport",
     ),
     "langgoap.viz": (
         "render_ascii",
