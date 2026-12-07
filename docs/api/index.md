@@ -432,6 +432,16 @@ Constants:
    langgoap.planner.UniformRandomAgentModel
 ```
 
+### `langgoap.planner.contingency`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.planner.contingency.ContingencyStrategy
+```
+
 ### `langgoap.planner.costs`
 
 ```{eval-rst}

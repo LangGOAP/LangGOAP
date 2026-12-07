@@ -286,6 +286,9 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "resource_constrained_plan",
         "supports_resource_search",
     ),
+    "langgoap.planner.contingency": (
+        "ContingencyStrategy",
+    ),
     "langgoap.planner.repair": (
         "RepairStrategy",
     ),

@@ -205,6 +205,21 @@ actions never survive in the prefix, and when the repair cannot reach the
 goal the strategy delegates to its inner strategy instead of returning an
 unrepaired plan.
 
+`ContingencyStrategy(inner)` answers a failure replan without a search.
+Right after a fresh plan it computes each step's contingency (the plan if
+that step fails, what `langgoap verify` reports) with its inner strategy,
+and when the step does fail it returns the stored plan after one plan
+simulation. Answers are keyed on the exact planning state, the goal, the
+catalog and the blacklist, and replayed against the catalog (preconditions
+and costs) before use, so a stored plan is the one a fresh search would
+give; a run that drifted (a sensor, a partial effect) or a cost that
+changed gets a search. Catalogs with dynamic effects or callable costs
+without `cost_keys`, and goals with objectives or constraints, always get
+a search. The inner strategy must be deterministic in its arguments (A*,
+the CSP pipeline). On a 14x14 road grid a mid-plan failure replans in
+0.11 ms instead of 23.6 ms (means); the first plan pays one search per step for it
+(`tests/benchmarks/test_contingency_bench.py`).
+
 `ParallelGoapExecutor` runs independent plan actions as a wave. Each
 action's world-state delta is merged independently, a failure aborts the
 wave after the successful siblings' deltas are kept, and an action that
@@ -518,6 +533,8 @@ cover the common shapes:
   goal's constraints.
 - `RepairStrategy` patches the in-flight plan after a failure (see
   *Replanning, retries and blacklisting*).
+- `ContingencyStrategy` answers failure replans from contingencies it
+  precomputed, without a search (same section).
 - `UtilityStrategy` ranks applicable actions by expected value instead of
   planning toward a fixed goal. Pair it with `NirvanaGoal`, a goal that is
   never satisfied, for always-on agents that stop only when no action
