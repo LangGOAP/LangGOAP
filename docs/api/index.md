@@ -647,6 +647,14 @@ Constants:
 
 ### `langgoap.qos`
 
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.qos.ActionTimeoutError
+```
+
 Constants:
 
 - `langgoap.qos.DEFAULT_RETRY_POLICY` (`ActionQos`)

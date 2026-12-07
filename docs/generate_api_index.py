@@ -323,6 +323,7 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "Predicate",
     ),
     "langgoap.qos": (
+        "ActionTimeoutError",
         "DEFAULT_RETRY_POLICY",
         "FIRE_ONCE",
     ),

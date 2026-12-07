@@ -16,11 +16,33 @@ import random
 
 import pytest
 
-from langgoap.qos import DEFAULT_RETRY_POLICY, FIRE_ONCE, ActionQos
+from langgoap.qos import (
+    DEFAULT_RETRY_POLICY,
+    FIRE_ONCE,
+    ActionQos,
+    ActionTimeoutError,
+)
 
 # ---------------------------------------------------------------------------
 # Validator
 # ---------------------------------------------------------------------------
+
+
+class TestTimeout:
+    def test_no_timeout_by_default(self) -> None:
+        assert ActionQos().timeout_s is None
+        assert ActionQos.from_dict(ActionQos().to_dict()).timeout_s is None
+
+    @pytest.mark.parametrize("bad", [0.0, -1.0, float("nan")])
+    def test_rejects_a_non_positive_timeout(self, bad: float) -> None:
+        with pytest.raises(ValueError, match="timeout_s"):
+            ActionQos(timeout_s=bad)
+
+    def test_timeout_error_is_retried_by_the_default_allow_list(self) -> None:
+        error = ActionTimeoutError("fetch", 1.5)
+        assert isinstance(error, TimeoutError)
+        assert ActionQos(max_attempts=2).should_retry(error, attempt=1)
+        assert "'fetch'" in str(error) and "1.5s" in str(error)
 
 
 class TestValidator:

@@ -585,6 +585,18 @@ every exception when `idempotent=True`). `DEFAULT_RETRY_POLICY` and
 `rng` you pass for stochastic sampling, so retries keep seeded runs
 reproducible.
 
+`ActionQos(timeout_s=...)` bounds one attempt. Past the deadline the executor
+stops waiting and records the attempt as failed with `failure_kind="timeout"`.
+The error is an `ActionTimeoutError`, a `TimeoutError`, so the default
+`retryable_exceptions` retry it, and once the attempts run out the planner
+re-plans around the action as after any failure. Each member of a parallel
+wave has its own deadline. An async callable is cancelled. A running sync
+call cannot be: it is left to finish in a daemon thread, with a copy of the
+state so it cannot write into the run. Its side effects can still happen
+after the run has moved on, so give a sync action a timeout only when
+running it twice is harmless (`idempotent` or `read_only`). Otherwise
+`validate_domain` warns (`timeout-abandons-call`).
+
 LangGraph's node-level `RetryPolicy`, `CachePolicy`, `TimeoutPolicy` and
 `error_handler` are deliberately not used for these semantics. They act on
 a whole node attempt, and the executor turns an action's exception into a
@@ -597,7 +609,8 @@ action, its tracer hooks or the sensors, and `read_only` means "changes
 nothing", not "returns the same thing": a read reads a world that changes.
 A `TimeoutPolicy` makes the synchronous `invoke` raise `ValueError` (LangGraph
 cancels only async nodes) and a timed-out node ends the run with
-`NodeTimeoutError` instead of a failed step. An `error_handler` replaces the
+`NodeTimeoutError` instead of a failed step; `ActionQos.timeout_s` is the
+per-action timeout. An `error_handler` replaces the
 failed node's update and ends the run unless it routes with a `Command`;
 compensation (`GoalPolicy.safe_goal`) already starts from the observer,
 which sees every lost goal, while exceptions that escape a node

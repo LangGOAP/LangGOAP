@@ -7,15 +7,30 @@ import copy
 import inspect
 import random
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Iterable, Protocol, Sequence, TypeVar
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Protocol,
+    Sequence,
+    TypeVar,
+)
 
 from langgraph.errors import GraphBubbleUp
 from langgraph.types import interrupt
 
 from langgoap._sansio import Batch, Steps, drive_async, drive_sync
-from langgoap._worker import run_in_worker
+from langgoap._worker import (
+    await_with_deadline,
+    call_with_deadline,
+    run_in_daemon,
+    run_in_worker,
+)
 from langgoap.actions import ActionContractError, ActionSpec, ensure_unique_action_names
 from langgoap.callbacks import (
     LLM_ROLE_METADATA_KEY,
@@ -72,9 +87,11 @@ from langgoap.idempotency import (
 )
 from langgoap.planner.transitions import TransitionModel
 from langgoap.predicates import strict_equal
+from langgoap.qos import ActionTimeoutError
 from langgoap.sensors import AsyncSensor, Sensor
 from langgoap.tracing import NullTracer, PlanningTracer, SafeTracerProxy
 from langgoap.tracing._context import current_thread_id
+from langgoap.types import FailureKind
 
 R = TypeVar("R")
 
@@ -400,7 +417,16 @@ def act_steps(
         raise  # the node turns it into a step that changes nothing
     except Exception as e:
         result = _build_failure(
-            action, e, state_before, world_state, duration_ms=watch.elapsed_ms
+            action,
+            e,
+            state_before,
+            world_state,
+            (
+                FailureKind.TIMEOUT
+                if isinstance(e, ActionTimeoutError)
+                else FailureKind.TRANSIENT
+            ),
+            duration_ms=watch.elapsed_ms,
         )
         llm_usage = watch.usage_dict()
     _record_usage(result, llm_usage)
@@ -548,7 +574,19 @@ def answer_sync(runner: StepRunner, request: Any) -> Any:
         if execute is None:
             return None
         with llm_role(action_llm_role(request.action)), llm_usage_scope(request.usage):
-            return call_with_injections(execute, request.world_state)
+            timeout_s = _timeout_of(request.action)
+            if timeout_s is None:
+                return call_with_injections(execute, request.world_state)
+            # Read the runtime here, in the run's context.
+            with _timed_state(request.world_state) as state:
+                return call_with_deadline(
+                    partial(execute, **injections_for(execute)),
+                    state,
+                    timeout_s=timeout_s,
+                    on_timeout=partial(
+                        ActionTimeoutError, request.action.name, timeout_s
+                    ),
+                )
     if isinstance(request, _Sleep):
         return time.sleep(request.seconds)
     if isinstance(request, _Runnable):
@@ -578,7 +616,17 @@ async def answer_async(runner: StepRunner, request: Any) -> Any:
         return await runner._observation.answer_async(request)
     if isinstance(request, _Attempt):
         with llm_role(action_llm_role(request.action)), llm_usage_scope(request.usage):
-            return await async_execute_action(request.action, request.world_state)
+            timeout_s = _timeout_of(request.action)
+            if timeout_s is None:
+                return await async_execute_action(request.action, request.world_state)
+            with _timed_state(request.world_state) as state:
+                return await await_with_deadline(
+                    _aexecute(request.action, state, run_in_daemon),
+                    timeout_s=timeout_s,
+                    on_timeout=partial(
+                        ActionTimeoutError, request.action.name, timeout_s
+                    ),
+                )
     if isinstance(request, _Sleep):
         return await asyncio.sleep(request.seconds)
     if isinstance(request, _Runnable):
@@ -742,6 +790,36 @@ def _retry_steps(
         ok((yield Hook("action_retry", (action, attempt, error, backoff_ms))))
         ok((yield _Sleep(backoff_ms / 1000.0)))
     raise AssertionError("unreachable: should_retry is False on the last attempt")
+
+
+@contextmanager
+def _timed_state(world_state: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """A copy of *world_state* for a call that may outlive its deadline.
+
+    An abandoned call keeps running, so it must not hold the run's dict.  A
+    call that ends in time (returning or raising) gets its in-place changes
+    copied back, as if it had been handed the dict itself.
+    """
+    state = dict(world_state)
+    try:
+        yield state
+    except ActionTimeoutError:
+        raise
+    except BaseException:
+        _write_back(world_state, state)
+        raise
+    _write_back(world_state, state)
+
+
+def _write_back(world_state: dict[str, Any], state: dict[str, Any]) -> None:
+    if state != world_state:
+        world_state.clear()
+        world_state.update(state)
+
+
+def _timeout_of(action: ActionSpec) -> float | None:
+    """``action.qos.timeout_s``: how long one attempt may run, if limited."""
+    return action.qos.timeout_s if action.qos is not None else None
 
 
 def _check_sync_runnable(action: ActionSpec) -> None:
@@ -949,6 +1027,15 @@ async def async_execute_action(action: ActionSpec, world_state: dict[str, Any]) 
     This is a public helper so that advanced callers (e.g. custom executors,
     test utilities) can reuse the resolution logic without duplicating it.
     """
+    return await _aexecute(action, world_state, run_in_worker)
+
+
+async def _aexecute(
+    action: ActionSpec,
+    world_state: dict[str, Any],
+    run_sync: Callable[..., Awaitable[Any]],
+) -> Any:
+    """:func:`async_execute_action`, a sync ``execute`` run by *run_sync*."""
     if action.aexecute is not None:
         return await call_with_injections(action.aexecute, world_state)
     if action.execute is not None:
@@ -956,7 +1043,7 @@ async def async_execute_action(action: ActionSpec, world_state: dict[str, Any]) 
             return await call_with_injections(action.execute, world_state)
         # Read the runtime here, in the run's context, not in the worker.
         injected = injections_for(action.execute)
-        return await run_in_worker(partial(action.execute, **injected), world_state)
+        return await run_sync(partial(action.execute, **injected), world_state)
     return None
 
 

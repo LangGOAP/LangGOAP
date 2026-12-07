@@ -53,6 +53,17 @@ class ActionQos:
         retryable_exceptions: Tuple of exception types that are safe to
             retry even for non-idempotent actions (network hiccups,
             timeouts).  Default: ``(TimeoutError,)``.
+        timeout_s: Seconds one attempt may run before the executor stops
+            waiting for it and records a failed attempt
+            (``failure_kind="timeout"``).  The error is an
+            :class:`ActionTimeoutError`, a :class:`TimeoutError`, so the
+            default ``retryable_exceptions`` retry it.  ``None`` (the
+            default) waits as long as the call takes.  An async callable is
+            cancelled; a sync one cannot be, so it is left to finish in a
+            background thread while the run moves on: give a timeout to a
+            sync action only when running it twice is harmless
+            (``idempotent`` or ``read_only``).  ``validate_domain`` warns
+            otherwise.
     """
 
     max_attempts: int = 1
@@ -62,6 +73,7 @@ class ActionQos:
     jitter: float = 0.1
     idempotent: bool = False
     retryable_exceptions: tuple[type[BaseException], ...] = (TimeoutError,)
+    timeout_s: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise to a JSON-native dict.
@@ -80,6 +92,7 @@ class ActionQos:
             "jitter": self.jitter,
             "idempotent": self.idempotent,
             "retryable_exceptions": [e.__name__ for e in self.retryable_exceptions],
+            "timeout_s": self.timeout_s,
         }
 
     @classmethod
@@ -92,6 +105,9 @@ class ActionQos:
             backoff_max_ms=float(data.get("backoff_max_ms", 30_000.0)),
             jitter=float(data.get("jitter", 0.1)),
             idempotent=bool(data.get("idempotent", False)),
+            timeout_s=(
+                None if data.get("timeout_s") is None else float(data["timeout_s"])
+            ),
         )
 
     def __post_init__(self) -> None:
@@ -112,6 +128,8 @@ class ActionQos:
             )
         if not (0.0 <= self.jitter <= 1.0):
             raise ValueError(f"jitter must be in [0, 1], got {self.jitter}")
+        if self.timeout_s is not None and not self.timeout_s > 0:
+            raise ValueError(f"timeout_s must be > 0 or None, got {self.timeout_s}")
 
     def compute_backoff_ms(
         self, attempt: int, *, rng: random.Random | None = None
@@ -136,6 +154,23 @@ class ActionQos:
         return isinstance(exception, self.retryable_exceptions)
 
 
+class ActionTimeoutError(TimeoutError):
+    """An attempt ran past its action's :attr:`ActionQos.timeout_s`.
+
+    Recorded on the failed ``ActionResult`` with ``failure_kind="timeout"``.
+    Being a :class:`TimeoutError`, it is retried under the default
+    ``retryable_exceptions``.
+    """
+
+    def __init__(self, action_name: str, timeout_s: float) -> None:
+        super().__init__(
+            f"Action {action_name!r} did not finish within its "
+            f"{timeout_s:g}s timeout (ActionQos.timeout_s)"
+        )
+        self.action_name = action_name
+        self.timeout_s = timeout_s
+
+
 FIRE_ONCE: ActionQos = ActionQos(max_attempts=1)
 """Single attempt, no retry."""
 
@@ -153,6 +188,7 @@ DEFAULT_RETRY_POLICY: ActionQos = ActionQos(
 
 __all__ = [
     "ActionQos",
+    "ActionTimeoutError",
     "DEFAULT_RETRY_POLICY",
     "FIRE_ONCE",
 ]
