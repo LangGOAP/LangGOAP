@@ -92,10 +92,18 @@ def test_independent_os_threads_overlap() -> None:
     assert [r.status for r in results] == ["goal_achieved"] * 3
 
 
-def _approval_domain(gate: Any, *, use_async: bool) -> GoapGraph:
-    """``work`` blocks on *gate*, then ``ship`` asks for approval."""
+def _approval_domain(
+    gate: Any, *, use_async: bool, entered: threading.Event | None = None
+) -> GoapGraph:
+    """``work`` blocks on *gate*, then ``ship`` asks for approval.
+
+    *entered*, when given, is set once the sync ``work`` is running: the run
+    holds its thread's turn from then on.
+    """
 
     def work(ws: dict[str, Any]) -> None:
+        if entered is not None:
+            entered.set()
         assert gate.wait(timeout=5)
 
     async def awork(ws: dict[str, Any]) -> None:
@@ -251,10 +259,13 @@ def test_a_sync_timeout_bounds_the_wait_in_the_queue() -> None:
     """A sync run cannot be interrupted; ``timeout`` bounds the time a sync
     call waits for its turn, and a call that timed out never runs."""
     gate = threading.Event()
-    g = _approval_domain(gate, use_async=False)
+    entered = threading.Event()
+    g = _approval_domain(gate, use_async=False, entered=entered)
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(g.start, {"worked": False, "shipped": False}, thread_id="o")
-        time.sleep(0.05)
+        # Wait until the first run holds the thread's turn; a fixed sleep
+        # lost that race on a slow CI runner.
+        assert entered.wait(timeout=5)
         with pytest.raises(TimeoutError):
             g.resume(True, thread_id="o", timeout=0.05)
         gate.set()
