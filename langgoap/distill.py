@@ -48,15 +48,18 @@ code, gated by replay and review, never applied automatically.
 
 from __future__ import annotations
 
+import ast
 import enum
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
 from langgraph.errors import GraphBubbleUp
 
 from langgoap.actions import ActionSpec
+from langgoap.calibration import _since
 from langgoap.goals import GoalSpec
 from langgoap.lint import LintFinding, LintSeverity, validate_domain
 from langgoap.planner.astar import plan
@@ -76,12 +79,18 @@ MAX_FACT_STRING = 64
 
 @dataclass(frozen=True)
 class TraceStep:
-    """One node run: the state it received and the update it wrote."""
+    """One node run: the state it received and the update it wrote.
+
+    ``run_id`` is the recorded run behind the step, when the trace was
+    read from telemetry (:func:`traces_from_langsmith`): provenance only,
+    not compared.
+    """
 
     node: str
     before: Mapping[str, Any]
     update: Mapping[str, Any]
     error: str | None = None
+    run_id: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -89,13 +98,15 @@ class Trace:
     """One run of a graph: its start state, node runs and final state.
 
     ``error`` is the exception that ended the run, if one did; the node
-    run that raised it is the step whose ``error`` is set.
+    run that raised it is the step whose ``error`` is set.  ``run_id`` is
+    the recorded root run, when read from telemetry (not compared).
     """
 
     initial: Mapping[str, Any]
     steps: tuple[TraceStep, ...]
     final: Mapping[str, Any]
     error: str | None = None
+    run_id: str | None = field(default=None, compare=False, repr=False)
 
 
 class _Recorder:
@@ -175,6 +186,255 @@ async def arecord_trace(graph: Any, input: Any, config: Any = None) -> Trace:
     except Exception as exc:
         return recorder.trace(exc)
     return recorder.trace()
+
+
+# ---------------------------------------------------------------------------
+# Importing recorded runs
+# ---------------------------------------------------------------------------
+
+#: A ``Send`` task: its input is the payload, not the graph state.
+_PUSH_TRIGGER = "__pregel_push"
+#: The prefix of a paused node run's error.
+_INTERRUPT_ERRORS = ("GraphInterrupt", "NodeInterrupt")
+#: The fields of a serialized ``langgraph.types.Command``.
+_COMMAND_FIELDS = frozenset({"graph", "update", "resume", "goto"})
+
+
+def traces_from_runs(
+    runs: Iterable[Any], *, keys: Iterable[str] | None = None
+) -> list[Trace]:
+    """Rebuild :class:`Trace` s from recorded LangSmith-format runs.
+
+    LangGraph's tracing writes one run per graph invocation and, under it,
+    one run per node run, with ``langgraph_step`` and ``langgraph_node`` in
+    its metadata, the state the node saw as its inputs and the update it
+    wrote as its outputs.  *runs* are such ``Run`` objects (from
+    ``langsmith.Client.list_runs``, or LangChain's
+    ``RunCollectorCallbackHandler``), as a flat list or as trees with
+    ``child_runs``; runs that are not part of a graph run are ignored.
+
+    Each invocation is one trace, as :func:`record_trace` gives:
+
+    * **The state before a step** is the state after the previous
+      superstep: rebuilt from the invocation's input and the updates so
+      far, overlaid with what the step's nodes recorded seeing (so values
+      merged by reducers come out as the graph merged them).  Nodes of
+      one superstep ran on the same state and share it; a ``Send`` task,
+      whose input is its payload, gets it too.
+    * **A subgraph** run as a node is one step; its inner nodes are not.
+    * **An interrupted node run** wrote nothing and is skipped; the
+      resumed invocation is a trace of its own.
+    * **A failing node** carries its error, and so does the trace.
+    * Each step and trace keeps its ``run_id`` for provenance.
+
+    ``keys`` keeps only those state keys, everywhere: read only what
+    planning needs from production state.
+
+    The runs went through JSON: an enum or message comes back as its
+    serialized form, so the fact/data split can differ from a
+    :func:`record_trace` of the same run when the state holds such values.
+    """
+    allowed = None if keys is None else frozenset(keys)
+    by_id: dict[str, Any] = {}
+    for run in runs:
+        for each in _walk(run):
+            by_id.setdefault(str(each.id), each)
+    children: dict[str, list[Any]] = {}
+    for run in by_id.values():
+        parent = getattr(run, "parent_run_id", None)
+        if parent is not None:
+            children.setdefault(str(parent), []).append(run)
+    traces = []
+    for run in sorted(by_id.values(), key=_run_order):
+        nodes = [c for c in children.get(str(run.id), ()) if _is_node_run(c)]
+        if nodes:
+            traces.append(_trace_of(run, nodes, allowed))
+    return traces
+
+
+def traces_from_langsmith(
+    client: Any,
+    project_name: str,
+    *,
+    since: datetime | str | None = None,
+    filter: str | None = None,
+    limit: int | None = None,
+    keys: Iterable[str] | None = None,
+) -> list[Trace]:
+    """The traces of a graph's invocations recorded in a LangSmith project.
+
+    Lists the project's root runs (``since``, ``filter`` and ``limit`` go
+    to ``list_runs``: ``filter`` is a LangSmith filter expression, such as
+    ``'eq(status, "success")'``), reads each one's runs, and rebuilds the
+    traces with :func:`traces_from_runs`, oldest first.
+
+    Args:
+        client: A ``langsmith.Client``.
+        project_name: The project the agent's runs were sent to.
+        since: Only invocations started at or after this time (with a time
+            zone).
+        filter: A LangSmith filter expression for the root runs.
+        limit: At most this many invocations.
+        keys: Keep only these state keys (see :func:`traces_from_runs`).
+    """
+    moment = _since(since)
+    roots = list(
+        client.list_runs(
+            project_name=project_name,
+            is_root=True,
+            start_time=moment,
+            filter=filter,
+            limit=limit,
+        )
+    )
+    runs: list[Any] = []
+    for root in sorted(roots, key=_run_order):
+        runs.extend(
+            client.list_runs(
+                project_name=project_name, trace_id=getattr(root, "trace_id", root.id)
+            )
+        )
+    return traces_from_runs(runs, keys=keys)
+
+
+def _walk(run: Any) -> Iterable[Any]:
+    yield run
+    for child in getattr(run, "child_runs", None) or ():
+        yield from _walk(child)
+
+
+def _run_order(run: Any) -> tuple[str, str]:
+    return (str(getattr(run, "dotted_order", None) or ""), str(run.start_time))
+
+
+def _metadata(run: Any) -> Mapping[str, Any]:
+    extra = getattr(run, "extra", None) or {}
+    metadata = extra.get("metadata") if isinstance(extra, Mapping) else None
+    return metadata if isinstance(metadata, Mapping) else {}
+
+
+def _is_node_run(run: Any) -> bool:
+    """A node run of the graph its parent invoked.
+
+    Runs inside a node (its branch functions, model calls, a subgraph)
+    inherit the node's metadata; the node run itself is named after the
+    node and owns its checkpoint namespace.  A subgraph's nodes have a
+    nested namespace (``parent:id|child:id``).  LangGraph's ``__start__``
+    run writes the input: it is not a step.
+    """
+    meta = _metadata(run)
+    node = meta.get("langgraph_node")
+    namespace = str(meta.get("langgraph_checkpoint_ns", ""))
+    return (
+        node is not None
+        and "langgraph_step" in meta
+        and run.name == node
+        and not str(node).startswith("__")
+        and "|" not in namespace
+        and namespace.startswith(f"{node}:")
+    )
+
+
+def _first_line(error: str) -> str:
+    """The error without its traceback (LangSmith appends it)."""
+    head = error.partition("Traceback (most recent call last)")[0].strip()
+    return head.splitlines()[0] if head else error.strip()
+
+
+def _error_parts(error: str) -> tuple[str, str]:
+    """``("RuntimeError", "kaput")`` from LangSmith's ``RuntimeError('kaput')``."""
+    line = _first_line(error)
+    name, paren, rest = line.partition("(")
+    if paren and name.isidentifier() and rest.endswith(")"):
+        args = rest[:-1]
+        try:
+            value = ast.literal_eval(args) if args else ""
+        except (ValueError, SyntaxError):
+            return name, args
+        return name, str(value[0] if isinstance(value, tuple) and value else value)
+    return "", line
+
+
+def _kept(state: Any, allowed: frozenset[str] | None) -> dict[str, Any]:
+    if not isinstance(state, Mapping):
+        return {}
+    if allowed is None:
+        return dict(state)
+    return {k: v for k, v in state.items() if k in allowed}
+
+
+def _is_state_input(inputs: Any) -> bool:
+    """Whether a root run's inputs are a state (not a resume ``Command``)."""
+    if not isinstance(inputs, Mapping):
+        return False
+    if set(inputs) == {"input"}:
+        # A resume: the Command itself, or its serialized form.
+        value = inputs["input"]
+        if type(value).__name__ == "Command" or str(value).startswith("Command("):
+            return False
+        if isinstance(value, Mapping) and value and set(value) <= _COMMAND_FIELDS:
+            return False
+    return True
+
+
+def _trace_of(root: Any, nodes: list[Any], allowed: frozenset[str] | None) -> Trace:
+    supersteps: dict[int, list[Any]] = {}
+    for node in nodes:
+        supersteps.setdefault(int(_metadata(node)["langgraph_step"]), []).append(node)
+
+    def seen(node: Any) -> dict[str, Any] | None:
+        """The state a node recorded seeing, unless it is a Send payload."""
+        triggers = _metadata(node).get("langgraph_triggers") or ()
+        if any(_PUSH_TRIGGER in str(t) for t in triggers):
+            return None
+        return _kept(node.inputs, allowed) if isinstance(node.inputs, Mapping) else None
+
+    inputs = getattr(root, "inputs", None)
+    state = _kept(inputs, allowed) if _is_state_input(inputs) else {}
+    first = sorted(supersteps[min(supersteps)], key=_run_order)
+    for node in first:
+        view = seen(node)
+        if view is not None:
+            state = {**view, **state} if _is_state_input(inputs) else view
+            break
+    initial = dict(state)
+
+    steps: list[TraceStep] = []
+    failed = False
+    for number in sorted(supersteps):
+        before = dict(state)
+        for node in supersteps[number]:
+            view = seen(node)
+            if view is not None:
+                before.update(view)
+        updates: list[Mapping[str, Any]] = []
+        for node in sorted(supersteps[number], key=_run_order):
+            error = getattr(node, "error", None)
+            if error and _first_line(error).startswith(_INTERRUPT_ERRORS):
+                continue
+            update = _kept(node.outputs, allowed)
+            message = None if not error else _error_parts(error)[1]
+            if message is not None:
+                failed = True
+                update = {}
+            steps.append(TraceStep(node.name, before, update, message, str(node.id)))
+            updates.append(update)
+        state = before
+        if not failed:
+            state = dict(before)
+            for update in updates:
+                state.update(update)
+
+    root_error = getattr(root, "error", None)
+    outputs = getattr(root, "outputs", None)
+    final = dict(state)
+    if not root_error and isinstance(outputs, Mapping) and outputs:
+        final = _kept(outputs, allowed)
+    error = None
+    if root_error:
+        name, message = _error_parts(root_error)
+        error = f"{name}: {message}" if name else message
+    return Trace(initial, tuple(steps), final, error, str(root.id))
 
 
 # ---------------------------------------------------------------------------
@@ -774,4 +1034,6 @@ __all__ = [
     "record_trace",
     "render_catalog",
     "replay_fidelity",
+    "traces_from_langsmith",
+    "traces_from_runs",
 ]
