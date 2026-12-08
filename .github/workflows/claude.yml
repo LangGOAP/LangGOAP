@@ -35,6 +35,6 @@ jobs:
       - name: Run Claude Code
         id: claude
         # Pinned to the commit the ``beta`` tag pointed at on 2026-11-15 (v0.0.63).
-        uses: anthropics/claude-code-action@79726e053e92242dd7646f03bbe761ca2a2a6aa6
+        uses: anthropics/claude-code-action@55f40d5a5f8e26ab89392273c9ba4aa91db07a19
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
