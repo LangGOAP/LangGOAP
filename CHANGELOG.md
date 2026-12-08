@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- What-if simulation through the real runtime (`langgoap.simulation`, #272).
+  - A `Twin` holds what each action really does: an `ActionTruth` with failure rate, cost, latency and outcomes, fixed or a function of the state. It can be built from a `CalibrationSnapshot` of real runs, per context.
+  - A `Scenario` changes that world with deltas, each for a window of runs and optionally under conditions:
+    - `PriceChange` is unknown by default, so only what is paid changes. With `known=True` it is also a `price_factor.<action>` fact that the planner's cost reads, as when the change is announced and a sensor or price feed enters it.
+    - `FailureRate`, `Latency`, `SetFact` and `RandomFact`.
+  - A `Policy` is a configuration under comparison: catalog changes, graph options, and optional recalibration from what it observed.
+  - `simulate` / `asimulate` run every scenario × policy × seed through a compiled `GoapGraph`, so planning, replanning, guards and termination behave as in production. Draws use common random numbers across scenarios and policies.
+  - `SimulationReport` gives success rate, cost per success, p50/p95/CVaR cost, latency p95, plan counts, and paired bootstrap comparisons over seeds.
+  - `price_break_even` finds the price factor at which the planner stops choosing an action.
+
+  In a pre-registered study (a cheap supplier raising prices 2.5×, 30 seeds × 600 runs), entering the announced rise as a known fact brought cost per success in the 100 runs after it to within 1% of an oracle. Learning the rise from observations cost about 6% more.
+
 - Model calls by role reach the tracers. `ActionResult.llm_usage` records
   the calls each action made while it ran, by role (`{role: {"calls",
   "tokens", "cost_usd"}}`, summed over its QoS tries, a failed try

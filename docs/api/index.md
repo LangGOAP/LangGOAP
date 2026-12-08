@@ -726,6 +726,34 @@ Constants:
    langgoap.shadow.tool_calls
 ```
 
+### `langgoap.simulation`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.simulation.ActionTruth
+   langgoap.simulation.asimulate
+   langgoap.simulation.BreakEven
+   langgoap.simulation.Comparison
+   langgoap.simulation.Delta
+   langgoap.simulation.FailureRate
+   langgoap.simulation.Latency
+   langgoap.simulation.Policy
+   langgoap.simulation.price_break_even
+   langgoap.simulation.PriceChange
+   langgoap.simulation.RandomFact
+   langgoap.simulation.RunRecord
+   langgoap.simulation.Scenario
+   langgoap.simulation.SetFact
+   langgoap.simulation.simulate
+   langgoap.simulation.SimulatedFailure
+   langgoap.simulation.SimulationReport
+   langgoap.simulation.SummaryRow
+   langgoap.simulation.Twin
+```
+
 ### `langgoap.state`
 
 ```{eval-rst}
