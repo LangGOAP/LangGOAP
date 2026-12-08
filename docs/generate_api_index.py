@@ -128,6 +128,16 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "llm_usage_scope",
         "LLMUsage",
     ),
+    "langgoap.changepoint": (
+        "BernoulliModel",
+        "ChangeAlert",
+        "ChangeDetector",
+        "ChangePoint",
+        "ChangeWatch",
+        "ConjugateModel",
+        "STREAMS",
+        "StudentTModel",
+    ),
     "langgoap.compound": (
         "compound_action",
         "CompoundActionFailed",

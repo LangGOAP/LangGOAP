@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Change detection for calibration (`langgoap.changepoint`, #272). It runs Bayesian online change-point detection (Adams & MacKay, 2007) on each action's failure, cost and duration streams, in pure Python:
+  - `BernoulliModel` and `StudentTModel` (log scale for costs and durations) are the conjugate models;
+  - `ChangeDetector` handles one stream;
+  - `ChangeWatch` keeps one detector per (action, stream, context).
+
+  `CalibrationTracer(watch=...)` feeds the watch every observation it records. A `ChangeAlert` says when the change began (`since`), so the next snapshot can be built from `load_observations(store, since=alert.since)`. Each alert gives the stream's mean before and after the change, and `on_change` hears every alert. The recursion is tested against the exact posterior over segmentations. Unlike the reference implementation, a run longer than `max_run_length` is merged into the longest bucket rather than dropped, since dropping it raised false changes at the boundary.
+
+  In a pre-registered study (an unannounced 2.5× supplier price rise, 30 seeds × 600 runs), recalibrating from the detected change cut cost per success in the 100 runs after the rise by 3% compared with a fixed 150-run window (CI excluding zero). It detected the rise within 10 runs in 29 of 30 seeds, with 0.1 false alarms per seed.
 - What-if simulation through the real runtime (`langgoap.simulation`, #272).
   - A `Twin` holds what each action really does: an `ActionTruth` with failure rate, cost, latency and outcomes, fixed or a function of the state. It can be built from a `CalibrationSnapshot` of real runs, per context.
   - A `Scenario` changes that world with deltas, each for a window of runs and optionally under conditions:
