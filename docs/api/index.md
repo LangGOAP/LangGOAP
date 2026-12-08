@@ -196,6 +196,26 @@ Constants:
 
 - `langgoap.callbacks.DEFAULT_COST_PER_1K_TOKENS` (`dict`)
 
+### `langgoap.changepoint`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.changepoint.BernoulliModel
+   langgoap.changepoint.ChangeAlert
+   langgoap.changepoint.ChangeDetector
+   langgoap.changepoint.ChangePoint
+   langgoap.changepoint.ChangeWatch
+   langgoap.changepoint.ConjugateModel
+   langgoap.changepoint.StudentTModel
+```
+
+Constants:
+
+- `langgoap.changepoint.STREAMS` (`tuple`)
+
 ### `langgoap.compound`
 
 ```{eval-rst}

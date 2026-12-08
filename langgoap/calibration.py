@@ -48,6 +48,7 @@ from typing import Any, TypeGuard, Union
 from langgraph.store.base import BaseStore, GetOp
 
 from langgoap.actions import ActionSpec
+from langgoap.changepoint import ChangeWatch
 from langgoap.graph.state import ActionResult
 from langgoap.planner.transitions import DivergencePolicy
 from langgoap.tracing._context import current_thread_id
@@ -857,6 +858,12 @@ class CalibrationTracer(NullTracer):
             well, for :func:`load_observations`: the history a deployment
             already keeps, shared by every process that writes to it.
         namespace: Where in *store* (default :data:`DEFAULT_NAMESPACE`).
+        watch: A :class:`~langgoap.changepoint.ChangeWatch` to hand every
+            observation to, so a change in an action's failures, costs or
+            durations raises an alert saying when it began (rebuild the
+            snapshot from ``load_observations(store, since=alert.since)``).
+            It is called outside the tracer's lock, so its ``on_change`` may
+            call :meth:`snapshot`.
 
     In a store, each tracer writes its observations under keys of its own
     (``(*namespace, "obs", <writer>)``, numbered from zero), so recording an
@@ -880,8 +887,10 @@ class CalibrationTracer(NullTracer):
         cost_name: str | None = None,
         store: BaseStore | None = None,
         namespace: Sequence[str] = DEFAULT_NAMESPACE,
+        watch: ChangeWatch | None = None,
     ) -> None:
         self.by = tuple(by)
+        self.watch = watch
         self.path = Path(path) if path is not None else None
         self.max_observations = max_observations
         self.cost = cost
@@ -921,6 +930,7 @@ class CalibrationTracer(NullTracer):
         records = result.get("execution_history") if isinstance(result, dict) else None
         thread = current_thread_id()
         stored: list[tuple[str, dict[str, Any]]] = []
+        observed: list[dict[str, Any]] = []
         for record in records or ():
             observation = _observation(
                 record,
@@ -933,6 +943,7 @@ class CalibrationTracer(NullTracer):
             if observation is None:
                 continue
             line = _canonical(observation) + "\n"
+            observed.append(observation)
             with self._lock:
                 self.observations.append(observation)
                 if self.path is not None:
@@ -941,6 +952,9 @@ class CalibrationTracer(NullTracer):
                 if self.store is not None:
                     stored.append((_obs_key(self._next_key), {_OBS_FIELD: line}))
                     self._next_key += 1
+        if self.watch is not None:
+            for observation in observed:
+                self.watch.observe(observation)
         return stored
 
     def _register(self) -> None:
