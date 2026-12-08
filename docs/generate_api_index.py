@@ -169,6 +169,7 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "ReplayReport",
         "Trace",
         "traces_from_langsmith",
+        "traces_from_otel",
         "traces_from_runs",
         "TraceStep",
     ),

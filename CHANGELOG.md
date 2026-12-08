@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `keys=` reads only the named state keys.
   - Each `TraceStep` and `Trace` keeps the `run_id` behind it, for provenance; it is not compared.
   - The support agent's traces, served back through a LangSmith-format client, distill to identical candidates and replay reports.
+  - `traces_from_otel(spans)` does the same from OpenTelemetry spans of graph runs, so runs exported to any OTLP backend can be distilled. It takes SDK spans, an OTLP JSON export or OTLP span objects, with hex or base64 IDs. It reads both conventions LangGraph runs are exported in:
+    - LangSmith's OTel export (`gen_ai.prompt` / `gen_ai.completion`, `langsmith.metadata.*`);
+    - OpenInference, as Arize Phoenix receives it (`input.value` / `output.value`, `metadata`). OpenInference writes a one-key dict as its bare value, so the key is recovered from the state the next nodes recorded seeing. A value that changed nothing stays unknown, with a warning.
+
+    Both conventions, on real spans, give the same traces as `record_trace` for every graph shape above and identical candidates for the support agent. The dev group gains `opentelemetry-exporter-otlp-proto-common` and `openinference-instrumentation-langchain`, used only to produce those fixtures.
 - Change detection for calibration (`langgoap.changepoint`, #272). It runs Bayesian online change-point detection (Adams & MacKay, 2007) on each action's failure, cost and duration streams, in pure Python:
   - `BernoulliModel` and `StudentTModel` (log scale for costs and durations) are the conjugate models;
   - `ChangeDetector` handles one stream;

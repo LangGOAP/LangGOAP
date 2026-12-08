@@ -49,8 +49,13 @@ code, gated by replay and review, never applied automatically.
 from __future__ import annotations
 
 import ast
+import base64
+import dataclasses
 import enum
+import json
+import logging
 import math
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -70,6 +75,8 @@ if TYPE_CHECKING:
 
 #: Strings longer than this are data, not planning facts.
 MAX_FACT_STRING = 64
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +304,217 @@ def traces_from_langsmith(
     return traces_from_runs(runs, keys=keys)
 
 
+def traces_from_otel(
+    spans: Iterable[Any] | Mapping[str, Any], *, keys: Iterable[str] | None = None
+) -> list[Trace]:
+    """Rebuild :class:`Trace` s from OpenTelemetry spans of graph runs.
+
+    *spans* are OpenTelemetry SDK spans (``ReadableSpan``, as an exporter
+    receives them), an OTLP JSON export (a mapping with ``resourceSpans``,
+    as a collector's file exporter writes it), or OTLP JSON span objects.
+    Span and trace ids may be hex (the OTLP/JSON encoding) or base64
+    (protobuf's JSON mapping).
+
+    Two conventions for LangGraph runs are read:
+
+    * LangSmith's OTel export: inputs and outputs as JSON in
+      ``gen_ai.prompt`` / ``gen_ai.completion``, metadata as
+      ``langsmith.metadata.<key>``;
+    * OpenInference (``openinference-instrumentation-langchain``, as Arize
+      Phoenix receives it): ``input.value`` / ``output.value`` and a JSON
+      ``metadata`` attribute.  OpenInference writes a one-key dict as its
+      bare value, so such an update's key is recovered from the state the
+      next nodes recorded seeing (the key that changed to that value); a
+      value that changed nothing stays unknown, with a warning.
+
+    The spans become runs and go through :func:`traces_from_runs`, so the
+    traces are what :func:`record_trace` would have recorded; each step's
+    ``run_id`` is its span id (hex).
+    """
+    return traces_from_runs([_SpanRun.of(s) for s in _otel_spans(spans)], keys=keys)
+
+
+#: Attributes holding a span's inputs and outputs, by convention.
+_INPUT_ATTRIBUTES = ("gen_ai.prompt", "input.value")
+_OUTPUT_ATTRIBUTES = ("gen_ai.completion", "output.value")
+_LANGSMITH_METADATA = "langsmith.metadata."
+#: An error written as ``Name('message')`` (LangSmith's form).
+_REPR_ERROR = re.compile(r"[A-Za-z_]\w*\(")
+
+
+@dataclass(frozen=True)
+class _SpanRun:
+    """A span read as the run fields :func:`traces_from_runs` uses."""
+
+    id: str
+    trace_id: str
+    parent_run_id: str | None
+    name: str
+    start_time: int
+    inputs: Any
+    outputs: Any
+    error: str | None
+    extra: Mapping[str, Any]
+
+    @property
+    def dotted_order(self) -> str:
+        return f"{self.start_time:024d}"
+
+    @classmethod
+    def of(cls, span: Mapping[str, Any]) -> _SpanRun:
+        attributes = span["attributes"]
+        metadata: dict[str, Any] = {}
+        raw = attributes.get("metadata")
+        if isinstance(raw, str):
+            decoded = _json_or_none(raw)
+            if isinstance(decoded, Mapping):
+                metadata.update(decoded)
+        for key, value in attributes.items():
+            if key.startswith(_LANGSMITH_METADATA):
+                decoded = _json_or_none(value) if isinstance(value, str) else None
+                metadata[key[len(_LANGSMITH_METADATA) :]] = (
+                    decoded if isinstance(decoded, list) else value
+                )
+        return cls(
+            id=span["span_id"],
+            trace_id=span["trace_id"],
+            parent_run_id=span["parent_id"],
+            name=span["name"],
+            start_time=span["start"],
+            inputs=_io_value(attributes, _INPUT_ATTRIBUTES),
+            outputs=_io_value(attributes, _OUTPUT_ATTRIBUTES),
+            error=span["error"],
+            extra={"metadata": metadata},
+        )
+
+
+def _json_or_none(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def _io_value(attributes: Mapping[str, Any], names: Sequence[str]) -> Any:
+    """A JSON mapping, else the bare value (see :class:`_BareValue`)."""
+    for name in names:
+        text = attributes.get(name)
+        if text is None:
+            continue
+        decoded = _json_or_none(str(text))
+        if isinstance(decoded, Mapping):
+            return dict(decoded)
+        return _BareValue(str(text))
+    return None
+
+
+def _otel_spans(spans: Iterable[Any] | Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Normalize SDK spans and OTLP JSON to plain span records."""
+    if isinstance(spans, Mapping):
+        spans = [
+            span
+            for resource in spans.get("resourceSpans", ())
+            for scope in resource.get("scopeSpans", ())
+            for span in scope.get("spans", ())
+        ]
+    return [_otlp_span(s) if isinstance(s, Mapping) else _sdk_span(s) for s in spans]
+
+
+def _sdk_span(span: Any) -> dict[str, Any]:
+    failed = getattr(span.status, "status_code", None) is not None and (
+        span.status.status_code.name == "ERROR"
+    )
+    error = _span_error(
+        [(e.name, dict(e.attributes or {})) for e in span.events],
+        span.status.description,
+        failed,
+    )
+    parent = span.parent
+    return {
+        "span_id": format(span.context.span_id, "016x"),
+        "trace_id": format(span.context.trace_id, "032x"),
+        "parent_id": None if parent is None else format(parent.span_id, "016x"),
+        "name": span.name,
+        "start": int(span.start_time or 0),
+        "attributes": dict(span.attributes or {}),
+        "error": error,
+    }
+
+
+def _otlp_span(span: Mapping[str, Any]) -> dict[str, Any]:
+    status = span.get("status") or {}
+    events = [
+        (e.get("name"), _otlp_attributes(e.get("attributes") or ()))
+        for e in span.get("events") or ()
+    ]
+    error = _span_error(
+        events,
+        status.get("message"),
+        status.get("code") in (2, "2", "STATUS_CODE_ERROR"),
+    )
+    parent = span.get("parentSpanId") or None
+    return {
+        "span_id": _otlp_id(span["spanId"], 8),
+        "trace_id": _otlp_id(span["traceId"], 16),
+        "parent_id": None if parent is None else _otlp_id(parent, 8),
+        "name": span["name"],
+        "start": int(span.get("startTimeUnixNano") or 0),
+        "attributes": _otlp_attributes(span.get("attributes") or ()),
+        "error": error,
+    }
+
+
+def _otlp_id(value: str, size: int) -> str:
+    """A span or trace id as hex, from hex or base64."""
+    if len(value) == 2 * size and all(c in "0123456789abcdefABCDEF" for c in value):
+        return value.lower()
+    return base64.b64decode(value).hex()
+
+
+def _otlp_attributes(items: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    return {item["key"]: _otlp_value(item.get("value") or {}) for item in items}
+
+
+def _otlp_value(value: Mapping[str, Any]) -> Any:
+    if "stringValue" in value:
+        return value["stringValue"]
+    if "intValue" in value:
+        return int(value["intValue"])
+    if "doubleValue" in value:
+        return float(value["doubleValue"])
+    if "boolValue" in value:
+        return bool(value["boolValue"])
+    if "arrayValue" in value:
+        return [_otlp_value(v) for v in value["arrayValue"].get("values", ())]
+    return None
+
+
+def _span_error(
+    events: Sequence[tuple[Any, Mapping[str, Any]]],
+    description: str | None,
+    failed: bool,
+) -> str | None:
+    """The error text of a span, from its exception event if any.
+
+    LangSmith's export puts the run's ``Name('message')`` error in the
+    event's message under the type ``Exception``; OpenInference records the
+    exception's own (qualified) type and message.  A span that did not
+    fail has no error, except a paused node: OpenInference marks it OK but
+    records the ``GraphInterrupt``, which is how it is told apart.
+    """
+    for name, attributes in events:
+        if name != "exception":
+            continue
+        kind = str(attributes.get("exception.type") or "").rpartition(".")[2]
+        message = str(attributes.get("exception.message") or "")
+        if not failed and kind not in _INTERRUPT_ERRORS:
+            continue
+        if _REPR_ERROR.match(message) or not kind or kind == "Exception":
+            return message or kind
+        return f"{kind}: {message}"
+    return (description or "error") if failed else None
+
+
 def _walk(run: Any) -> Iterable[Any]:
     yield run
     for child in getattr(run, "child_runs", None) or ():
@@ -342,7 +560,8 @@ def _first_line(error: str) -> str:
 
 
 def _error_parts(error: str) -> tuple[str, str]:
-    """``("RuntimeError", "kaput")`` from LangSmith's ``RuntimeError('kaput')``."""
+    """``("RuntimeError", "kaput")`` from LangSmith's ``RuntimeError('kaput')``
+    or from ``RuntimeError: kaput``."""
     line = _first_line(error)
     name, paren, rest = line.partition("(")
     if paren and name.isidentifier() and rest.endswith(")"):
@@ -352,6 +571,9 @@ def _error_parts(error: str) -> tuple[str, str]:
         except (ValueError, SyntaxError):
             return name, args
         return name, str(value[0] if isinstance(value, tuple) and value else value)
+    name, colon, rest = line.partition(": ")
+    if colon and name.isidentifier():
+        return name, rest
     return "", line
 
 
@@ -367,6 +589,8 @@ def _is_state_input(inputs: Any) -> bool:
     """Whether a root run's inputs are a state (not a resume ``Command``)."""
     if not isinstance(inputs, Mapping):
         return False
+    if set(inputs) == _COMMAND_FIELDS:
+        return False  # OpenInference records the Command's fields themselves
     if set(inputs) == {"input"}:
         # A resume: the Command itself, or its serialized form.
         value = inputs["input"]
@@ -377,16 +601,104 @@ def _is_state_input(inputs: Any) -> bool:
     return True
 
 
+@dataclass(frozen=True)
+class _BareValue:
+    """An update recorded as its value alone (OpenInference writes a one-key
+    dict that way): the key has to be recovered from a later state."""
+
+    text: str
+
+
+def _resolve_bare(
+    steps: list[TraceStep],
+    pending: list[tuple[int, str]],
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    allowed: frozenset[str] | None,
+) -> None:
+    """Give each pending bare update the one key that changed to its value.
+
+    *before* is the state the pending steps saw, *after* the next recorded
+    state.  A key written by a sibling's full update is not a candidate.
+    A value that changed no key, or that matches several, stays unknown
+    (an empty update), with a warning; keys left out by ``keys=`` are not
+    warned about.
+    """
+    if not pending:
+        return
+    explained = {
+        key
+        for step in steps
+        if step.before is before  # the pending steps' superstep
+        for key in step.update
+    }
+    changed = {
+        key: value
+        for key, value in after.items()
+        if key not in explained
+        and (key not in before or not strict_equal(before[key], value))
+    }
+    for index, text in pending:
+        keys = [k for k, v in changed.items() if text in _spellings(v)]
+        step = steps[index]
+        if len(keys) == 1:
+            key = keys[0]
+            steps[index] = dataclasses.replace(step, update={key: changed[key]})
+        elif allowed is None:
+            logger.warning(
+                "node %r recorded its update as the bare value %r and %s: "
+                "its update is left empty",
+                step.node,
+                text,
+                (
+                    "no later state shows which key it wrote"
+                    if not keys
+                    else f"several keys changed to it ({', '.join(sorted(keys))})"
+                ),
+            )
+
+
+def _spellings(value: Any) -> set[str]:
+    """How a value can read when written bare: ``str`` and JSON."""
+    spellings = {str(value)}
+    try:
+        spellings.add(json.dumps(value))
+    except (TypeError, ValueError):
+        pass
+    return spellings
+
+
 def _trace_of(root: Any, nodes: list[Any], allowed: frozenset[str] | None) -> Trace:
     supersteps: dict[int, list[Any]] = {}
     for node in nodes:
         supersteps.setdefault(int(_metadata(node)["langgraph_step"]), []).append(node)
 
-    def seen(node: Any) -> dict[str, Any] | None:
-        """The state a node recorded seeing, unless it is a Send payload."""
+    def pushed(node: Any) -> bool:
         triggers = _metadata(node).get("langgraph_triggers") or ()
-        if any(_PUSH_TRIGGER in str(t) for t in triggers):
+        return any(_PUSH_TRIGGER in str(t) for t in triggers)
+
+    root_outputs = getattr(root, "outputs", None)
+
+    def later_state(number: int) -> Mapping[str, Any] | None:
+        """The first full state recorded after superstep *number*."""
+        for later in sorted(n for n in supersteps if n > number):
+            for node in supersteps[later]:
+                if not pushed(node) and isinstance(node.inputs, Mapping):
+                    return cast(Mapping[str, Any], node.inputs)
+        return root_outputs if isinstance(root_outputs, Mapping) else None
+
+    def seen(node: Any) -> dict[str, Any] | None:
+        """The state a node recorded seeing, unless it is a Send payload.
+
+        A state recorded as a bare value (OpenInference writes a one-key
+        state that way) is the one key a later state holds that value in.
+        """
+        if pushed(node):
             return None
+        if isinstance(node.inputs, _BareValue):
+            later = later_state(int(_metadata(node)["langgraph_step"])) or {}
+            keys = [k for k, v in later.items() if node.inputs.text in _spellings(v)]
+            return _kept({keys[0]: later[keys[0]]}, allowed) if len(keys) == 1 else None
         return _kept(node.inputs, allowed) if isinstance(node.inputs, Mapping) else None
 
     inputs = getattr(root, "inputs", None)
@@ -400,6 +712,10 @@ def _trace_of(root: Any, nodes: list[Any], allowed: frozenset[str] | None) -> Tr
     initial = dict(state)
 
     steps: list[TraceStep] = []
+    # Steps whose update was recorded as a bare value, waiting for the next
+    # recorded state to show which key it wrote.
+    bare: list[tuple[int, str]] = []
+    bare_before: dict[str, Any] = {}
     failed = False
     for number in sorted(supersteps):
         before = dict(state)
@@ -407,12 +723,16 @@ def _trace_of(root: Any, nodes: list[Any], allowed: frozenset[str] | None) -> Tr
             view = seen(node)
             if view is not None:
                 before.update(view)
+        _resolve_bare(steps, bare, bare_before, before, allowed)
+        bare, bare_before = [], before
         updates: list[Mapping[str, Any]] = []
         for node in sorted(supersteps[number], key=_run_order):
             error = getattr(node, "error", None)
             if error and _first_line(error).startswith(_INTERRUPT_ERRORS):
                 continue
             update = _kept(node.outputs, allowed)
+            if isinstance(node.outputs, _BareValue):
+                bare.append((len(steps), node.outputs.text))
             message = None if not error else _error_parts(error)[1]
             if message is not None:
                 failed = True
@@ -430,6 +750,7 @@ def _trace_of(root: Any, nodes: list[Any], allowed: frozenset[str] | None) -> Tr
     final = dict(state)
     if not root_error and isinstance(outputs, Mapping) and outputs:
         final = _kept(outputs, allowed)
+    _resolve_bare(steps, bare, bare_before, final, allowed)
     error = None
     if root_error:
         name, message = _error_parts(root_error)
@@ -1035,5 +1356,6 @@ __all__ = [
     "render_catalog",
     "replay_fidelity",
     "traces_from_langsmith",
+    "traces_from_otel",
     "traces_from_runs",
 ]
