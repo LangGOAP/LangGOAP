@@ -383,6 +383,7 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "RunRecord",
         "Scenario",
         "SetFact",
+        "SIMULATED_EPOCH",
         "SimulatedFailure",
         "simulate",
         "SimulationReport",

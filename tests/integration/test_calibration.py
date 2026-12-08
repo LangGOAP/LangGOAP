@@ -20,6 +20,7 @@ import threading
 import time
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -678,3 +679,126 @@ def test_the_cli_reports_bad_observations_without_a_traceback(
     assert isinstance(result.exception, SystemExit), result.exception
     assert "Traceback" not in result.output
     assert message in result.output
+
+
+# -- a window per (action, stream) ------------------------------------------
+
+
+def _at(minute: int) -> str:
+    return f"2026-12-08T10:{minute:02d}:00+00:00"
+
+
+def _obs(
+    minute: int,
+    *,
+    success: bool = True,
+    cost: float = 1.0,
+    duration: float = 100.0,
+    action: str = "fetch",
+    outcome: int = 1,
+    peak: bool = False,
+) -> dict[str, Any]:
+    return {
+        "action": action,
+        "success": success,
+        "cost": cost,
+        "cost_metric": "usd",
+        "duration_ms": duration,
+        "context": {"peak": peak},
+        "outcome": {"rows": outcome} if success else None,
+        "recorded_at": _at(minute),
+    }
+
+
+#: Ten minutes of one action: the first five fail one in two, cost 1 and
+#: take 100 ms, return 1 row; the last five always succeed, cost 3, take
+#: 300 ms and return 2 rows.
+SHIFTING = [_obs(m, success=m % 2 == 1) for m in range(5)] + [
+    _obs(m, cost=3.0, duration=300.0, outcome=2) for m in range(5, 10)
+]
+
+
+def test_a_cost_window_cuts_only_the_cost() -> None:
+    stats = build_snapshot(SHIFTING, since={("fetch", "cost"): _at(5)}).stats("fetch")
+    assert stats.mean_cost == pytest.approx(3.0)
+    assert (stats.attempts, stats.failures) == (10, 3)
+    assert stats.mean_duration_ms == pytest.approx(200.0)
+    assert dict((o["rows"], n) for o, n in stats.outcomes) == {1: 2, 2: 5}
+
+
+def test_a_failure_window_cuts_reliability_and_outcomes() -> None:
+    stats = build_snapshot(SHIFTING, since={("fetch", "failure"): _at(5)}).stats(
+        "fetch"
+    )
+    assert (stats.attempts, stats.failures) == (5, 0)
+    assert stats.outcomes == [({"rows": 2}, 5)]
+    # The other streams keep all history.  The mean cost is over every
+    # attempt, failures included.
+    assert stats.mean_cost == pytest.approx(2.0)
+    assert stats.mean_duration_ms == pytest.approx(200.0)
+
+
+def test_a_duration_window_cuts_only_the_durations() -> None:
+    stats = build_snapshot(
+        SHIFTING,
+        since={
+            ("fetch", "duration_ms"): datetime(2026, 12, 8, 10, 5, tzinfo=timezone.utc)
+        },
+    ).stats("fetch")
+    assert stats.mean_duration_ms == pytest.approx(300.0)
+    assert stats.p95_duration_ms == pytest.approx(300.0)
+    assert stats.mean_cost == pytest.approx(2.0)
+    assert stats.attempts == 10
+
+
+def test_windows_apply_to_contexts_and_other_actions_keep_all_history() -> None:
+    observations = [
+        {**o, "context": {"peak": o["recorded_at"] >= _at(5)}} for o in SHIFTING
+    ] + [_obs(m, action="other", cost=7.0) for m in range(10)]
+    snapshot = build_snapshot(
+        observations, by=("peak",), since={("fetch", "cost"): _at(3)}
+    )
+    assert snapshot.stats("fetch", {"peak": False}).mean_cost == pytest.approx(1.0)
+    assert snapshot.stats("fetch", {"peak": False}).attempts == 5
+    assert snapshot.stats("fetch", {"peak": True}).mean_cost == pytest.approx(3.0)
+    assert snapshot.stats("fetch").mean_cost == pytest.approx((2 * 1 + 5 * 3) / 7)
+    assert snapshot.stats("other").attempts == 10
+
+
+def test_an_action_with_nothing_in_any_window_is_left_out() -> None:
+    later = _at(59)
+    snapshot = build_snapshot(
+        SHIFTING,
+        since={
+            ("fetch", stream): later for stream in ("failure", "cost", "duration_ms")
+        },
+    )
+    assert "fetch" not in snapshot.actions
+    with pytest.raises(KeyError):
+        snapshot.stats("fetch")
+
+
+def test_windows_change_the_version() -> None:
+    whole = build_snapshot(SHIFTING)
+    cut = build_snapshot(SHIFTING, since={("fetch", "cost"): _at(5)})
+    assert whole.version != cut.version
+    assert build_snapshot(SHIFTING, since={}).version == whole.version
+
+
+@pytest.mark.parametrize(
+    ("since", "observations", "message"),
+    [
+        ({("fetch", "latency"): _at(5)}, SHIFTING, "unknown stream 'latency'"),
+        ({("fetch", "cost"): "2026-12-08T10:05:00"}, SHIFTING, "no time zone"),
+        (
+            {("fetch", "cost"): _at(5)},
+            [{**SHIFTING[0], "recorded_at": None}],
+            "has no recorded_at",
+        ),
+    ],
+)
+def test_bad_windows_are_refused(
+    since: Any, observations: list[dict[str, Any]], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        build_snapshot(observations, since=since)

@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 from langgoap import ActionSpec, GoalSpec
 from langgoap.calibration import build_snapshot
+from langgoap.changepoint import ChangeWatch
 from langgoap.simulation import (
+    SIMULATED_EPOCH,
     ActionTruth,
     FailureRate,
     Latency,
@@ -345,6 +348,93 @@ class TestPolicies:
         choices = first_choices(report)
         assert choices[0] == "answer_fast"
         assert set(choices[10:]) == {"answer_strong"}
+
+    def test_observations_carry_a_simulated_clock(self) -> None:
+        seen: list[list[dict[str, Any]]] = []
+
+        def recalibrate(
+            actions: list[ActionSpec], observations: list[dict[str, Any]]
+        ) -> list[ActionSpec]:
+            seen.append(observations)
+            return actions
+
+        twin = Twin(truths={"answer_fast": ActionTruth(failure_rate=0.5)})
+        policy = Policy("look", recalibrate_every=1, recalibrate=recalibrate)
+        report = simulate(
+            providers(),
+            GOAL,
+            start=START,
+            twin=twin,
+            policies=[policy],
+            runs=20,
+            seeds=2,
+        )
+        again = simulate(
+            providers(),
+            GOAL,
+            start=START,
+            twin=twin,
+            policies=[policy],
+            runs=20,
+            seeds=2,
+        )
+
+        assert report.records == again.records
+        last = seen[18]  # seed 0, before run 19
+        times = [datetime.fromisoformat(o["recorded_at"]) for o in last]
+        assert times == sorted(times) and len(set(times)) == len(times)
+        assert times[0] == SIMULATED_EPOCH
+        assert all(
+            SIMULATED_EPOCH + timedelta(minutes=o["run"])
+            <= t
+            < SIMULATED_EPOCH + timedelta(minutes=o["run"] + 1)
+            for o, t in zip(last, times)
+        )
+        # The same seed gives the same clock.
+        assert seen[18] == seen[18 + 2 * 19]
+
+    def test_a_change_window_from_the_watch_cuts_the_simulated_history(self) -> None:
+        # The cheap provider fails 30% of the time and its price quadruples
+        # at run 40, unannounced: 0.040 / 0.7 per success is then dearer
+        # than the strong provider.  A policy that recalibrates from the
+        # watch's windows switches within a few runs; one over all history
+        # still averages the old price in at run 45.
+        twin = Twin(truths={"answer_fast": ActionTruth(failure_rate=0.3)})
+        scenario = Scenario("rise", [PriceChange("answer_fast", 4.0, start=40)])
+
+        def watching(windowed: bool) -> Policy:
+            watch = ChangeWatch(streams=("failure", "cost"))
+            fed = [0]
+
+            def recalibrate(
+                actions: list[ActionSpec], observations: list[dict[str, Any]]
+            ) -> list[ActionSpec]:
+                watch.observe_all(observations[fed[0] :])
+                fed[0] = len(observations)
+                since = watch.since() if windowed else None
+                snapshot = build_snapshot(observations, since=since)
+                return snapshot.apply_costs(providers(), account_for_failures=True)
+
+            name = "windowed" if windowed else "all history"
+            return Policy(name, recalibrate_every=1, recalibrate=recalibrate)
+
+        report = simulate(
+            providers(),
+            GOAL,
+            start=START,
+            twin=twin,
+            scenarios=[scenario],
+            policies=[watching(True), watching(False)],
+            runs=70,
+            seeds=1,
+        )
+
+        windowed = first_choices(report, policy="windowed")
+        stale = first_choices(report, policy="all history")
+        assert set(windowed[:40]) == {"answer_fast"}
+        assert set(windowed[50:]) == {"answer_strong"}
+        # About 57 attempts at 0.010, then about 7 at 0.040: 0.019 per success.
+        assert stale[45] == "answer_fast"
 
     def test_policies_get_their_own_graph_options(self) -> None:
         # One replan at most: when the fallback also fails, the run ends.

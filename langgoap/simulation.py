@@ -48,6 +48,7 @@ import statistics
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Union
 
 from langchain_core.runnables import RunnableConfig
@@ -75,6 +76,7 @@ __all__ = [
     "PriceChange",
     "RandomFact",
     "RunRecord",
+    "SIMULATED_EPOCH",
     "Scenario",
     "SetFact",
     "SimulatedFailure",
@@ -88,6 +90,15 @@ __all__ = [
 
 #: The world-state key a known price change sets for ``action``.
 PRICE_FACTOR_KEY = "price_factor.{action}"
+
+#: Where the simulated clock of observations' ``recorded_at`` starts.
+SIMULATED_EPOCH = datetime(2000, 1, 1, tzinfo=timezone.utc)
+
+
+def _simulated_time(run: int, attempt: int) -> str:
+    """Run *run*'s *attempt*-th attempt on the simulated clock."""
+    moment = SIMULATED_EPOCH + timedelta(minutes=run, seconds=attempt)
+    return moment.isoformat()
 
 
 class SimulatedFailure(RuntimeError):
@@ -471,7 +482,12 @@ class Policy:
             (``action``, ``success``, ``cost`` with ``cost_metric``
             ``"simulated_cost"``, ``duration_ms``, ``context``, ``outcome``,
             plus ``run``), so ``build_snapshot(obs).apply_costs(actions)``
-            is today's calibration.
+            is today's calibration.  ``recorded_at`` is a simulated clock
+            (one minute per run from :data:`SIMULATED_EPOCH`, one second
+            per attempt within it), so the same seed gives the same times
+            and ``build_snapshot(since=...)`` windows and
+            :meth:`~langgoap.changepoint.ChangeWatch.since` work as on
+            recorded runs.
         calibrate_by: State keys recorded as each observation's ``context``.
 
     Under a *known* :class:`PriceChange`, observed costs already include the
@@ -876,6 +892,7 @@ class _Simulation:
                 effects = rng.choices(values, [w for _, w in truth.outcomes])[0]
             else:
                 effects = dict(original.get_effects(state))
+            recorded_at = _simulated_time(run.run, len(run.attempts))
             run.attempts.append((action.name, not failed, cost, truth.latency_ms))
             run.observations.append(
                 {
@@ -887,6 +904,7 @@ class _Simulation:
                     "context": {key: state.get(key) for key in by},
                     "outcome": effects if not failed else None,
                     "run": run.run,
+                    "recorded_at": recorded_at,
                 }
             )
             if failed:

@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from langgraph.store.memory import InMemoryStore
 
-from langgoap import ActionSpec, GoalSpec, GoapGraph
+from langgoap import ActionSpec, GoalPolicy, GoalSpec, GoapGraph
 from langgoap.calibration import CalibrationTracer, build_snapshot, load_observations
 from langgoap.changepoint import ChangeAlert, ChangeWatch
 
@@ -105,3 +105,56 @@ async def test_the_async_path_feeds_the_watch_too() -> None:
 
     assert tracer.watch is not None
     assert [a.start for a in tracer.watch.alerts] == [SHOCK]
+
+
+def test_a_cost_change_keeps_the_failure_history() -> None:
+    # A flaky supplier (one attempt in five fails) raises its price.  The
+    # cost alert says where the new price starts; the failure record never
+    # changed, so it is kept whole.  Cutting everything at the alert would
+    # relearn reliability from a handful of attempts.
+    store = InMemoryStore()
+    price = {"now": 0.010}
+    attempt = {"n": 0}
+
+    def answer(world_state: dict[str, Any]) -> dict[str, Any]:
+        attempt["n"] += 1
+        if attempt["n"] % 5 == 0:
+            raise RuntimeError("supplier timeout")
+        return {"answered": True}
+
+    action = ActionSpec(
+        name="answer",
+        preconditions={"answered": False},
+        effects={"answered": True},
+        cost=0.01,
+        execute=answer,
+    )
+    watch = ChangeWatch(streams=("failure", "cost"))
+    tracer = CalibrationTracer(
+        cost=lambda record, before: price["now"],
+        cost_name="usd",
+        store=store,
+        watch=watch,
+    )
+    graph = GoapGraph([action], tracer=tracer)
+    goal = GoalSpec(conditions={"answered": True}, policy=GoalPolicy(max_replans=3))
+
+    for run in range(SHOCK + 20):
+        price["now"] = 0.010 if run < SHOCK else 0.025
+        graph.invoke(goal, {"answered": False})
+
+    assert [(a.action, a.stream) for a in watch.alerts] == [("answer", "cost")]
+    cuts = watch.since()
+    assert set(cuts) == {("answer", "cost")}
+
+    observations = load_observations(store)
+    per_stream = build_snapshot(observations, since=cuts).stats("answer")
+    cut_all = build_snapshot(
+        load_observations(store, since=cuts[("answer", "cost")])
+    ).stats("answer")
+
+    assert per_stream.mean_cost == pytest.approx(0.025)
+    assert per_stream.attempts == len(observations)
+    assert per_stream.failure_rate == pytest.approx(0.2, abs=0.01)
+    assert cut_all.mean_cost == pytest.approx(0.025)
+    assert cut_all.attempts < per_stream.attempts / 3
