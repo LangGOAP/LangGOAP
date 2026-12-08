@@ -26,6 +26,35 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra checkpoint-postgres --extra checkpoint-redis
 
+      # Every badge is written to the gist as a finished SVG (the action
+      # renders one when the filename ends in .svg). GitHub's image proxy
+      # gives up on a README image after about four seconds, and shields.io
+      # rendering a badge from a JSON endpoint on a cache miss often takes
+      # longer, which left the badges blank. A raw gist file answers at once.
+      - name: Read supported Python versions
+        id: pyversions
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import tomllib
+          meta = tomllib.load(open("pyproject.toml", "rb"))["project"]
+          prefix = "Programming Language :: Python :: 3."
+          minors = sorted(
+              int(c[len(prefix):]) for c in meta["classifiers"]
+              if c.startswith(prefix) and c[len(prefix):].isdigit()
+          )
+          print("message=" + " | ".join(f"3.{m}" for m in minors))
+          PY
+
+      - name: Create Python versions Badge
+        uses: schneegans/dynamic-badges-action@v1.9.0
+        with:
+          auth: ${{ secrets.GIST_TOKEN }}
+          gistID: ${{ secrets.GIST_ID }}
+          filename: langgoap-python.svg
+          label: python
+          message: ${{ steps.pyversions.outputs.message }}
+          color: blue
+
       # MFCQI runs before the test suite so a failing test never leaves a
       # stale quality number on the README. The message and colour are taken
       # from mfcqi's own badge generator, so the README shows exactly what
@@ -46,7 +75,7 @@ jobs:
         with:
           auth: ${{ secrets.GIST_TOKEN }}
           gistID: ${{ secrets.GIST_ID }}
-          filename: langgoap-mfcqi.json
+          filename: langgoap-mfcqi.svg
           label: MFCQI
           message: ${{ steps.mfcqi.outputs.message }}
           color: ${{ steps.mfcqi.outputs.color }}
@@ -75,7 +104,7 @@ jobs:
         with:
           auth: ${{ secrets.GIST_TOKEN }}
           gistID: ${{ secrets.GIST_ID }}
-          filename: langgoap-coverage.json
+          filename: langgoap-coverage.svg
           label: Coverage
           message: ${{ env.COVERAGE }}%
           color: ${{ env.COLOR }}

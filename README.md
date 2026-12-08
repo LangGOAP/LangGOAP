@@ -13,14 +13,14 @@
 </div>
 
 <div align="center">
-  <a href="https://github.com/LangGOAP/LangGOAP/blob/main/LICENSE" target="_blank"><img src="https://img.shields.io/pypi/l/langgoap?cacheSeconds=3600" alt="License"></a>
-  <a href="https://pypi.org/project/langgoap/" target="_blank"><img src="https://img.shields.io/pypi/v/langgoap?cacheSeconds=3600" alt="PyPI version"></a>
-  <a href="https://github.com/LangGOAP/LangGOAP/blob/main/pyproject.toml" target="_blank"><img src="https://img.shields.io/pypi/pyversions/langgoap?cacheSeconds=3600" alt="Python versions"></a>
-  <a href="https://pepy.tech/projects/langgoap" target="_blank"><img src="https://img.shields.io/pepy/dt/langgoap" alt="Downloads"></a>
-  <a href="https://github.com/LangGOAP/LangGOAP/actions/workflows/test.yml" target="_blank"><img src="https://img.shields.io/github/actions/workflow/status/LangGOAP/LangGOAP/test.yml?branch=main&label=tests" alt="Tests"></a>
-  <a href="https://github.com/LangGOAP/LangGOAP/actions/workflows/docs.yml" target="_blank"><img src="https://img.shields.io/github/actions/workflow/status/LangGOAP/LangGOAP/docs.yml?branch=main&label=docs" alt="Docs"></a>
-  <a href="https://gist.github.com/bsbodden/a3f945dce7217013798b24206fb5cd64" target="_blank"><img src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/bsbodden/a3f945dce7217013798b24206fb5cd64/raw/langgoap-coverage.json" alt="Coverage"></a>
-  <a href="https://github.com/integrallis/mfcqi-python" target="_blank"><img src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/bsbodden/a3f945dce7217013798b24206fb5cd64/raw/langgoap-mfcqi.json" alt="MFCQI Score"></a>
+  <a href="https://github.com/LangGOAP/LangGOAP/blob/main/LICENSE" target="_blank"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
+  <a href="https://pypi.org/project/langgoap/" target="_blank"><img src="https://gist.githubusercontent.com/bsbodden/a3f945dce7217013798b24206fb5cd64/raw/langgoap-pypi.svg" alt="PyPI version"></a>
+  <a href="https://github.com/LangGOAP/LangGOAP/blob/main/pyproject.toml" target="_blank"><img src="https://gist.githubusercontent.com/bsbodden/a3f945dce7217013798b24206fb5cd64/raw/langgoap-python.svg" alt="Python versions"></a>
+  <a href="https://pepy.tech/projects/langgoap" target="_blank"><img src="https://static.pepy.tech/badge/langgoap" alt="Downloads"></a>
+  <a href="https://github.com/LangGOAP/LangGOAP/actions/workflows/test.yml" target="_blank"><img src="https://github.com/LangGOAP/LangGOAP/actions/workflows/test.yml/badge.svg?branch=main&event=push" alt="Tests"></a>
+  <a href="https://github.com/LangGOAP/LangGOAP/actions/workflows/docs.yml" target="_blank"><img src="https://github.com/LangGOAP/LangGOAP/actions/workflows/docs.yml/badge.svg?branch=main&event=push" alt="Docs"></a>
+  <a href="https://gist.github.com/bsbodden/a3f945dce7217013798b24206fb5cd64" target="_blank"><img src="https://gist.githubusercontent.com/bsbodden/a3f945dce7217013798b24206fb5cd64/raw/langgoap-coverage.svg" alt="Coverage"></a>
+  <a href="https://github.com/integrallis/mfcqi-python" target="_blank"><img src="https://gist.githubusercontent.com/bsbodden/a3f945dce7217013798b24206fb5cd64/raw/langgoap-mfcqi.svg" alt="MFCQI Score"></a>
 </div>
 
 <br>

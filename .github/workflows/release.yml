@@ -314,6 +314,18 @@ jobs:
           print-hash: true
           attestations: false
 
+      # The README's version badge is a gist SVG, not a shields.io PyPI
+      # lookup, which is often too slow for GitHub's image proxy.
+      - name: Update PyPI version badge
+        uses: schneegans/dynamic-badges-action@v1.9.0
+        with:
+          auth: ${{ secrets.GIST_TOKEN }}
+          gistID: ${{ secrets.GIST_ID }}
+          filename: langgoap-pypi.svg
+          label: pypi
+          message: v${{ needs.verify-version.outputs.version }}
+          color: blue
+
 
   # Create or update GitHub release
   mark-release:
