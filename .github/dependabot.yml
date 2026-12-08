@@ -1,9 +1,13 @@
 version: 2
 updates:
+  # Dependabot labels its own pull requests: the release-drafter autolabeler
+  # runs on pull_request, where a Dependabot pull request's token is
+  # read-only, so it cannot label them.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    labels: ["maintenance", "dependencies"]
     groups:
       actions:
         patterns: ["*"]
@@ -11,6 +15,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    labels: ["maintenance", "dependencies"]
     groups:
       python-dependencies:
         patterns: ["*"]

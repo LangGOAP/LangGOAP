@@ -98,11 +98,38 @@ class TestReleaseDrafterPolicy:
         assert "documentation" in labelled
 
     def test_autolabeler_runs_on_pull_requests(self) -> None:
+        """On ``pull_request``: every ``pull_request_target`` run here has
+        ended in ``startup_failure`` since 2026-12-02, before a job starts."""
         workflow = yaml.safe_load(_read(".github/workflows/release-drafter.yml"))
         triggers = workflow.get(True) or workflow.get(
             "on"
         )  # PyYAML parses bare `on` as True
-        assert "pull_request_target" in triggers or "pull_request" in triggers
+        assert "pull_request" in triggers
+        assert "pull_request_target" not in triggers
+
+    def test_dependabot_labels_its_pull_requests_into_one_category(self) -> None:
+        """A Dependabot pull request's token cannot write labels, so the
+        autolabeler skips it and Dependabot applies the label itself."""
+        dependabot = yaml.safe_load(_read(".github/dependabot.yml"))
+        config = yaml.safe_load(_read(".github/release-drafter-config.yml"))
+        categorised = {
+            label
+            for cat in config["categories"]
+            for label in (cat.get("labels") or [cat.get("label")])
+        }
+        for update in dependabot["updates"]:
+            labels = set(update["labels"])
+            assert labels & categorised == {"maintenance"}, update["package-ecosystem"]
+
+    def test_autolabeler_skips_tokens_that_cannot_write_labels(self) -> None:
+        workflow = yaml.safe_load(_read(".github/workflows/release-drafter.yml"))
+        (step,) = [
+            s
+            for s in workflow["jobs"]["update_release_draft"]["steps"]
+            if s["uses"].startswith("release-drafter/release-drafter/autolabeler")
+        ]
+        assert "head.repo.full_name == github.repository" in step["if"]
+        assert "dependabot[bot]" in step["if"]
 
 
 def _autolabels(config: dict, title: str) -> set[str]:

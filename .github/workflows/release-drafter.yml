@@ -4,9 +4,14 @@ on:
   push:
     branches:
       - main
-  # The autolabeler only sees pull requests; pull_request_target keeps the
-  # write token for forks while running the action from the base branch.
-  pull_request_target:
+  # The autolabeler only sees pull requests. It runs on pull_request, not
+  # pull_request_target: since 2026-12-02 every pull_request_target run here
+  # ended in startup_failure before a job was created, and pull requests are
+  # opened from branches of this repository, whose pull_request token can
+  # write labels. Dependabot's pull requests get a read-only token, so
+  # dependabot.yml labels those itself. A fork's pull request gets a
+  # read-only token too; it goes unlabeled and is labeled by hand.
+  pull_request:
     types: [opened, reopened, synchronize, edited]
 
 permissions: {}
@@ -26,9 +31,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # From release-drafter v7 the autolabeler is its own action; it reads the
-      # same config and labels pull requests from their titles.
+      # same config and labels pull requests from their titles. Skipped where
+      # the token cannot write labels (forks, Dependabot), not failed.
       - uses: release-drafter/release-drafter/autolabeler@v7
-        if: github.event_name == 'pull_request_target'
+        if: >-
+          github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.actor != 'dependabot[bot]'
         with:
           config-name: release-drafter-config.yml
         env:
