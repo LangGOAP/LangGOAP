@@ -34,6 +34,7 @@ Short primers — each notebook exercises a single mechanic.
 - `stochastic_gridworld.ipynb` — `TransitionModel` separating declared effects from sampled dynamics on FrozenLake-4x4.
 - `mcts_vs_astar_stochastic.ipynb` — When to use `MCTSStrategy` instead of A* on stochastic domains.
 - `what_if_simulation.ipynb` — What-if analysis with `langgoap.simulation`: a carrier's peak-season surcharge, an outage and a break-even price, run through the real `GoapGraph`.
+- `distill_from_recorded_runs.ipynb` — Distilling an agent's action model from its recorded runs (LangSmith run trees, OpenTelemetry spans) with `traces_from_runs`, `traces_from_langsmith` and `traces_from_otel`, no re-run needed.
 
 ## Tutorials
 
@@ -106,6 +107,7 @@ basics/tracing
 basics/stochastic_gridworld
 basics/mcts_vs_astar_stochastic
 basics/what_if_simulation
+basics/distill_from_recorded_runs
 ```
 
 ```{toctree}
