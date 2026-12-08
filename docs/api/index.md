@@ -274,6 +274,7 @@ Constants:
    langgoap.distill.ReplayReport
    langgoap.distill.Trace
    langgoap.distill.traces_from_langsmith
+   langgoap.distill.traces_from_otel
    langgoap.distill.traces_from_runs
    langgoap.distill.TraceStep
 ```
