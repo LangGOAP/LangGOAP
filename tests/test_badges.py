@@ -5,6 +5,12 @@ that said ``0.90`` while CI measured ``0.81``.  The badge now comes from the
 same gist as the coverage badge, written on every push to ``main`` by the
 badge workflow from ``mfcqi badge langgoap`` output.  These tests pin that
 wiring so the number cannot silently go stale again.
+
+Every badge is served by something that answers well within the four
+seconds GitHub's image proxy waits for a README image: the gist holds
+finished SVGs, and nothing asks shields.io to look a value up (PyPI, the
+GitHub API, a JSON endpoint), which on a cache miss often took longer and
+left badges blank.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ import yaml  # type: ignore[import-untyped]
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
 WORKFLOW = ROOT / ".github" / "workflows" / "coverage-gist.yml"
+RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 STATIC_BADGE = ROOT / ".github" / "badges" / "mfcqi.json"
 BADGE_ACTION = "schneegans/dynamic-badges-action"
 GIST_RAW = re.compile(
@@ -30,15 +37,38 @@ GIST_RAW = re.compile(
 
 
 def _badge_steps() -> list[dict]:
-    workflow = yaml.safe_load(WORKFLOW.read_text())
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     (job,) = workflow["jobs"].values()
     return job["steps"]
+
+
+def _published(path: Path) -> set[str]:
+    """The gist files a workflow's badge steps write."""
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return {
+        step["with"]["filename"]
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("uses", "").startswith(BADGE_ACTION)
+    }
+
+
+def _readme_badges() -> dict[str, str]:
+    """Map README badge ``alt`` text to its image URL."""
+    return {
+        alt: src
+        for src, alt in re.findall(
+            r'<img src="([^"]+)" alt="([^"]+)"', README.read_text(encoding="utf-8")
+        )
+    }
 
 
 def _gist_badges() -> dict[str, tuple[str, str]]:
     """Map README badge ``alt`` text to the (gist id, file) it reads."""
     found: dict[str, tuple[str, str]] = {}
-    for match in re.finditer(r'<img src="([^"]+)" alt="([^"]+)"', README.read_text()):
+    for match in re.finditer(
+        r'<img src="([^"]+)" alt="([^"]+)"', README.read_text(encoding="utf-8")
+    ):
         src, alt = match.groups()
         gist = GIST_RAW.search(src)
         if gist:
@@ -51,16 +81,41 @@ class TestNoHandMaintainedBadge:
         assert not STATIC_BADGE.exists(), "the MFCQI badge must not be a committed file"
 
     def test_readme_reads_no_badge_from_the_repository_tree(self) -> None:
-        assert ".github/badges/" not in README.read_text()
+        assert ".github/badges/" not in README.read_text(encoding="utf-8")
 
 
 class TestReadmeBadge:
     def test_mfcqi_badge_reads_the_coverage_gist(self) -> None:
         badges = _gist_badges()
-        assert badges["MFCQI Score"][1] == "langgoap-mfcqi.json"
+        assert badges["MFCQI Score"][1] == "langgoap-mfcqi.svg"
         assert (
             badges["MFCQI Score"][0] == badges["Coverage"][0]
         ), "both badges share one gist"
+
+    def test_every_gist_badge_is_a_file_a_workflow_publishes(self) -> None:
+        files = {file for _, file in _gist_badges().values()}
+        assert files == {
+            "langgoap-coverage.svg",
+            "langgoap-mfcqi.svg",
+            "langgoap-python.svg",
+            "langgoap-pypi.svg",
+        }
+        assert files <= _published(WORKFLOW) | _published(RELEASE)
+        assert all(file.endswith(".svg") for file in files), "finished SVGs only"
+
+    def test_no_badge_asks_shields_to_look_a_value_up(self) -> None:
+        for alt, src in _readme_badges().items():
+            if src.startswith("https://img.shields.io/"):
+                assert src.startswith(
+                    "https://img.shields.io/badge/"
+                ), f"{alt}: a shields lookup is too slow for GitHub's image proxy"
+
+    def test_workflow_badges_come_from_github(self) -> None:
+        badges = _readme_badges()
+        for alt, workflow in (("Tests", "test.yml"), ("Docs", "docs.yml")):
+            assert badges[alt].startswith(
+                f"https://github.com/LangGOAP/LangGOAP/actions/workflows/{workflow}/badge.svg"
+            )
 
 
 class TestBadgeWorkflow:
@@ -72,7 +127,7 @@ class TestBadgeWorkflow:
             s
             for s in steps
             if s.get("uses", "").startswith(BADGE_ACTION)
-            and s["with"]["filename"] == "langgoap-mfcqi.json"
+            and s["with"]["filename"] == "langgoap-mfcqi.svg"
         ]
         assert publish["with"]["label"] == "MFCQI"
         assert publish["with"]["message"] == "${{ steps.mfcqi.outputs.message }}"
@@ -92,7 +147,27 @@ class TestBadgeWorkflow:
             for s in steps
             if s.get("uses", "").startswith(BADGE_ACTION)
         }
-        assert filenames == {"langgoap-coverage.json", "langgoap-mfcqi.json"}
+        assert filenames == {
+            "langgoap-coverage.svg",
+            "langgoap-mfcqi.svg",
+            "langgoap-python.svg",
+        }
+
+    def test_python_versions_badge_reads_the_classifiers(self) -> None:
+        (read,) = [s for s in _badge_steps() if s.get("id") == "pyversions"]
+        assert "pyproject.toml" in read["run"]
+        assert "Programming Language :: Python :: 3." in read["run"]
+
+    def test_release_publishes_the_version_it_released(self) -> None:
+        workflow = yaml.safe_load(RELEASE.read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["publish-pypi"]["steps"]
+        names = [s.get("name", "") for s in steps]
+        (badge,) = [s for s in steps if s.get("uses", "").startswith(BADGE_ACTION)]
+        assert badge["with"]["filename"] == "langgoap-pypi.svg"
+        assert badge["with"]["message"] == (
+            "v${{ needs.verify-version.outputs.version }}"
+        )
+        assert names.index(badge["name"]) > names.index("Publish to production PyPI")
 
 
 class TestMfcqiBadgeContract:
@@ -130,7 +205,7 @@ class TestMfcqiBadgeContract:
         assert (
             proc.returncode == 0
         ), f"mfcqi badge failed:\n{proc.stdout}\n{proc.stderr}"
-        badge = json.loads(out.read_text())
+        badge = json.loads(out.read_text(encoding="utf-8"))
         assert badge["schemaVersion"] == 1
         assert re.fullmatch(r"\d\.\d\d( \(\w+\))?", badge["message"]), badge["message"]
         assert isinstance(badge["color"], str) and badge["color"]
