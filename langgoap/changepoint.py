@@ -41,6 +41,7 @@ import threading
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Generic, Protocol, TypeVar
 
 __all__ = [
@@ -453,6 +454,28 @@ class ChangeWatch:
         """:meth:`observe` each, oldest first; every alert raised."""
         return [a for o in observations for a in self.observe(o)]
 
+    def since(self) -> dict[tuple[str, str], str]:
+        """Where each changed stream's current segment starts.
+
+        ``{(action, stream): recorded_at}``, the latest alert's
+        :attr:`ChangeAlert.since` per action and stream, in the form
+        :func:`~langgoap.calibration.build_snapshot` takes as ``since=``: a
+        cost change then cuts the costs and keeps the failure history.  A
+        change in one context cuts the stream in every context of the
+        action, since snapshot windows are per action.  Alerts without a
+        ``recorded_at`` are left out.
+        """
+        cuts: dict[tuple[str, str], str] = {}
+        with self._lock:
+            alerts = list(self.alerts)
+        for alert in alerts:
+            if alert.since is None:
+                continue
+            key = (alert.action, alert.stream)
+            if key not in cuts or _moment(alert.since) > _moment(cuts[key]):
+                cuts[key] = alert.since
+        return cuts
+
     def _new(self, stream: str) -> _Stream:
         model = self.models.get(stream) or _default_model(stream)
         detector: ChangeDetector[Any] = ChangeDetector(
@@ -493,6 +516,10 @@ class ChangeWatch:
             before=math.fsum(before) / len(before) if before else math.nan,
             after=math.fsum(after) / len(after),
         )
+
+
+def _moment(recorded_at: str) -> datetime:
+    return datetime.fromisoformat(recorded_at)
 
 
 def _value(observation: Mapping[str, Any], stream: str) -> float | None:

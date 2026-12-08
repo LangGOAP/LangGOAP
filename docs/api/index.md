@@ -774,6 +774,10 @@ Constants:
    langgoap.simulation.Twin
 ```
 
+Constants:
+
+- `langgoap.simulation.SIMULATED_EPOCH` (`datetime`)
+
 ### `langgoap.state`
 
 ```{eval-rst}

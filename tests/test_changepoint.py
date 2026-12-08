@@ -325,6 +325,44 @@ class TestChangeWatch:
         with pytest.raises(ValueError, match="tokens"):
             ChangeWatch(streams=("tokens",))
 
+    def test_since_gives_the_latest_change_per_action_and_stream(self) -> None:
+        watch = ChangeWatch(by=("peak",), streams=("cost", "duration_ms"))
+        for i in range(300):
+            peak = i % 2 == 0
+            # Off-peak costs change at 80 and peak costs at 160; one action's
+            # durations change at 200.  Another action never changes.
+            if peak:
+                cost = 0.01 if i < 160 else 0.05
+            else:
+                cost = 0.01 if i < 80 else 0.03
+            watch.observe(
+                _obs("a", i, cost=cost, duration_ms=200.0, context={"peak": peak})
+            )
+            watch.observe(
+                _obs("b", i, cost=0.02, duration_ms=200.0 if i < 200 else 800.0)
+            )
+
+        starts = sorted((a.action, a.stream, a.since) for a in watch.alerts)
+        assert starts == [
+            ("a", "cost", _obs("a", 81)["recorded_at"]),
+            ("a", "cost", _obs("a", 160)["recorded_at"]),
+            ("b", "duration_ms", _obs("b", 200)["recorded_at"]),
+        ]
+        assert watch.since() == {
+            ("a", "cost"): _obs("a", 160)["recorded_at"],
+            ("b", "duration_ms"): _obs("b", 200)["recorded_at"],
+        }
+
+    def test_since_is_empty_without_alerts_and_skips_untimed_ones(self) -> None:
+        watch = ChangeWatch(streams=("cost",))
+        assert watch.since() == {}
+        for i in range(60):
+            watch.observe(
+                {"action": "x", "success": True, "cost": 0.01 if i < 40 else 0.05}
+            )
+        assert len(watch.alerts) == 1 and watch.alerts[0].since is None
+        assert watch.since() == {}
+
 
 class TestChangeWatchOptions:
     def test_observe_all_takes_a_history_oldest_first(self) -> None:

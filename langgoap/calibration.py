@@ -48,7 +48,7 @@ from typing import Any, TypeGuard, Union
 from langgraph.store.base import BaseStore, GetOp
 
 from langgoap.actions import ActionSpec
-from langgoap.changepoint import ChangeWatch
+from langgoap.changepoint import STREAMS, ChangeWatch
 from langgoap.graph.state import ActionResult
 from langgoap.planner.transitions import DivergencePolicy
 from langgoap.tracing._context import current_thread_id
@@ -183,31 +183,45 @@ class ActionStats:
 
     @classmethod
     def of(
-        cls, observations: Sequence[Mapping[str, Any]], *, with_cost: bool = True
+        cls,
+        observations: Sequence[Mapping[str, Any]],
+        *,
+        with_cost: bool = True,
+        since: Mapping[str, datetime] | None = None,
     ) -> ActionStats:
         """Aggregate observations of one action.
 
         ``with_cost=False`` ignores recorded costs (a snapshot without a
-        cost metric has no costs).
+        cost metric has no costs).  ``since`` maps a stream
+        (``"failure"``, ``"cost"`` or ``"duration_ms"``) to the moment its
+        statistics start: attempts, failures and outcomes follow
+        ``"failure"``, the mean cost ``"cost"``, durations
+        ``"duration_ms"``.
         """
-        failures = sum(1 for o in observations if not o.get("success"))
+        cuts = since or {}
+        tried = _window(observations, cuts.get("failure"))
+        failures = sum(1 for o in tried if not o.get("success"))
         costs = (
-            [float(o["cost"]) for o in observations if o.get("cost") is not None]
+            [
+                float(o["cost"])
+                for o in _window(observations, cuts.get("cost"))
+                if o.get("cost") is not None
+            ]
             if with_cost
             else []
         )
         durations = sorted(
             float(o["duration_ms"])
-            for o in observations
+            for o in _window(observations, cuts.get("duration_ms"))
             if o.get("duration_ms") is not None
         )
         outcomes = Counter(
             _canonical(o["outcome"])
-            for o in observations
+            for o in tried
             if o.get("success") and o.get("outcome") is not None
         )
         return cls(
-            attempts=len(observations),
+            attempts=len(tried),
             failures=failures,
             # fsum: the mean, and with it the version, must not depend on
             # the order the observations were read in.
@@ -622,24 +636,44 @@ def build_snapshot(
     by: Sequence[str] = (),
     previous: CalibrationSnapshot | None = None,
     cost_metric: str | None = None,
+    since: Mapping[tuple[str, str], datetime | str] | None = None,
 ) -> CalibrationSnapshot:
     """Aggregate observations (as :class:`CalibrationTracer` records them).
 
     Each observation is a mapping with ``action``, ``success`` and,
     optionally, ``cost``, ``cost_metric``, ``duration_ms``, ``context``
-    (values of the ``by`` keys) and ``outcome`` (the effect keys' values
-    after a success).
+    (values of the ``by`` keys), ``outcome`` (the effect keys' values
+    after a success) and ``recorded_at``.
 
     ``cost_metric`` names what ``cost`` measures; by default it is the one
     the observations record.  Without either, costs are ignored and the
     snapshot has none.
 
+    ``since`` gives one stream of one action a window of its own:
+    ``{(action, stream): moment}`` keeps only that stream's observations
+    recorded at or after *moment*, for the action-wide statistics and every
+    context.  The streams are ``"failure"`` (attempts, failures and
+    outcomes), ``"cost"`` and ``"duration_ms"``.  After a price change,
+    the costs then start at the change while the failure record keeps its
+    whole history; :meth:`~langgoap.changepoint.ChangeWatch.since` gives
+    the windows its alerts imply.  An action (or context) with nothing in
+    any of its windows is left out, as if never observed.
+
     Raises:
         ValueError: The observations record several cost metrics, or one
-            other than ``cost_metric``.
+            other than ``cost_metric``; a window names an unknown stream or
+            a moment without a time zone; or an observation of a windowed
+            action has no ``recorded_at``.
     """
     obs_list = list(observations)
     metric = _resolve_metric(obs_list, cost_metric)
+    windows = _windows(since)
+    for obs in obs_list:
+        if str(obs["action"]) in windows and not obs.get("recorded_at"):
+            raise ValueError(
+                f"an observation of {obs['action']!r} has no recorded_at, so it "
+                "cannot be placed in a since= window"
+            )
     by_keys = tuple(by)
     per_action: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     per_context: dict[_ContextKey, list[Mapping[str, Any]]] = defaultdict(list)
@@ -656,12 +690,14 @@ def build_snapshot(
             per_context[(name, _context_values(context, by_keys))].append(obs)
     with_cost = metric is not None
     actions = {
-        name: ActionStats.of(obs, with_cost=with_cost)
+        name: ActionStats.of(obs, with_cost=with_cost, since=windows.get(name))
         for name, obs in sorted(per_action.items())
+        if _in_some_window(obs, windows.get(name))
     }
     contexts = {
-        key: ActionStats.of(obs, with_cost=with_cost)
+        key: ActionStats.of(obs, with_cost=with_cost, since=windows.get(key[0]))
         for key, obs in per_context.items()
+        if _in_some_window(obs, windows.get(key[0]))
     }
     return CalibrationSnapshot(
         version=_version(by_keys, metric, actions, contexts),
@@ -1032,14 +1068,51 @@ def _writers(item: Any) -> list[str]:
 
 
 def _since(since: datetime | str | None) -> datetime | None:
-    if since is None:
-        return None
+    return None if since is None else _aware(since)
+
+
+def _aware(since: datetime | str) -> datetime:
     moment = datetime.fromisoformat(since) if isinstance(since, str) else since
     if moment.tzinfo is None:
         raise ValueError(
             f"since={since!r} has no time zone; observations are recorded in UTC"
         )
     return moment
+
+
+def _windows(
+    since: Mapping[tuple[str, str], datetime | str] | None,
+) -> dict[str, dict[str, datetime]]:
+    """``{(action, stream): moment}`` as ``{action: {stream: moment}}``."""
+    windows: dict[str, dict[str, datetime]] = defaultdict(dict)
+    for (action, stream), moment in (since or {}).items():
+        if stream not in STREAMS:
+            raise ValueError(
+                f"unknown stream {stream!r} in since=; choose from {', '.join(STREAMS)}"
+            )
+        windows[action][stream] = _aware(moment)
+    return dict(windows)
+
+
+def _window(
+    observations: Sequence[Mapping[str, Any]], since: datetime | None
+) -> Sequence[Mapping[str, Any]]:
+    """*observations* recorded at or after *since* (all of them without)."""
+    if since is None:
+        return observations
+    return [
+        o for o in observations if datetime.fromisoformat(o["recorded_at"]) >= since
+    ]
+
+
+def _in_some_window(
+    observations: Sequence[Mapping[str, Any]], windows: Mapping[str, datetime] | None
+) -> bool:
+    """Whether any observation falls in the window of at least one stream."""
+    if not windows or set(STREAMS) - set(windows):
+        return bool(observations)
+    start = min(windows.values())
+    return any(datetime.fromisoformat(o["recorded_at"]) >= start for o in observations)
 
 
 def _keep(
