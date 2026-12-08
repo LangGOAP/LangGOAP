@@ -168,6 +168,8 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "replay_fidelity",
         "ReplayReport",
         "Trace",
+        "traces_from_langsmith",
+        "traces_from_runs",
         "TraceStep",
     ),
     "langgoap.drift": (

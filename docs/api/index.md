@@ -273,6 +273,8 @@ Constants:
    langgoap.distill.replay_fidelity
    langgoap.distill.ReplayReport
    langgoap.distill.Trace
+   langgoap.distill.traces_from_langsmith
+   langgoap.distill.traces_from_runs
    langgoap.distill.TraceStep
 ```
 

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Distill from runs recorded in LangSmith (`langgoap.distill`, #268). It needs no re-run of the agent.
+  - `traces_from_runs(runs)` rebuilds the `Trace`s that `record_trace` would have recorded from the run tree LangGraph's tracing writes: one root run per invocation and one child run per node. The runs can come from `langsmith.Client.list_runs` or from LangChain's `RunCollectorCallbackHandler`, as a flat list or as trees.
+  - `traces_from_langsmith(client, project_name, since=, filter=, limit=, keys=)` reads a project's invocations.
+  - Coverage: parallel supersteps, `Send` tasks, subgraphs (one step each), failing nodes and interrupted threads (a trace per invocation). The state before each step includes values merged by reducers.
+  - `keys=` reads only the named state keys.
+  - Each `TraceStep` and `Trace` keeps the `run_id` behind it, for provenance; it is not compared.
+  - The support agent's traces, served back through a LangSmith-format client, distill to identical candidates and replay reports.
 - Change detection for calibration (`langgoap.changepoint`, #272). It runs Bayesian online change-point detection (Adams & MacKay, 2007) on each action's failure, cost and duration streams, in pure Python:
   - `BernoulliModel` and `StudentTModel` (log scale for costs and durations) are the conjugate models;
   - `ChangeDetector` handles one stream;
@@ -16,9 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   `CalibrationTracer(watch=...)` feeds the watch every observation it records. A `ChangeAlert` says when the change began (`since`), so the next snapshot can be built from `load_observations(store, since=alert.since)`. Each alert gives the stream's mean before and after the change, and `on_change` hears every alert. The recursion is tested against the exact posterior over segmentations. Unlike the reference implementation, a run longer than `max_run_length` is merged into the longest bucket rather than dropped, since dropping it raised false changes at the boundary.
 
-  `build_snapshot(since={(action, stream): moment})` gives one stream of one action a window of its own. Attempts, failures and outcomes follow `"failure"`, the mean cost follows `"cost"`, and durations follow `"duration_ms"`. `ChangeWatch.since()` returns the windows its alerts imply, so after a price change the costs start at the change while the failure record keeps its whole history. Observations from `simulate()` now carry a `recorded_at` on a simulated clock (one minute per run from `SIMULATED_EPOCH`), so these windows work in simulation and the same seed gives the same times. In the same pre-registered study, cutting only the stream that changed recovered 78% of the post-rise loss, where cutting all of an action's history recovered 53%: −0.47 cost per success (USD × 1000), CI [−0.72, −0.23].
-
   In a pre-registered study (an unannounced 2.5× supplier price rise, 30 seeds × 600 runs), recalibrating from the detected change cut cost per success in the 100 runs after the rise by 3% compared with a fixed 150-run window (CI excluding zero). It detected the rise within 10 runs in 29 of 30 seeds, with 0.1 false alarms per seed.
+
+  `build_snapshot(since={(action, stream): moment})` gives one stream of one action a window of its own. Attempts, failures and outcomes follow `"failure"`, the mean cost follows `"cost"`, and durations follow `"duration_ms"`. `ChangeWatch.since()` returns the windows its alerts imply, so after a price change the costs start at the change while the failure record keeps its whole history. Observations from `simulate()` now carry a `recorded_at` on a simulated clock (one minute per run from `SIMULATED_EPOCH`), so these windows work in simulation and the same seed gives the same times. In the same pre-registered study, cutting only the stream that changed recovered 78% of the post-rise loss, where cutting all of an action's history recovered 53%: −0.47 cost per success (USD × 1000), CI [−0.72, −0.23].
 - What-if simulation through the real runtime (`langgoap.simulation`, #272).
   - A `Twin` holds what each action really does: an `ActionTruth` with failure rate, cost, latency and outcomes, fixed or a function of the state. It can be built from a `CalibrationSnapshot` of real runs, per context.
   - A `Scenario` changes that world with deltas, each for a window of runs and optionally under conditions:
