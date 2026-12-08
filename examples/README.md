@@ -35,6 +35,7 @@ Single-mechanic primers, each runnable end-to-end without an LLM unless explicit
 - [`basics/stochastic_gridworld.ipynb`](basics/stochastic_gridworld.ipynb) — `TransitionModel` separating declared effects from sampled dynamics on FrozenLake-4x4.
 - [`basics/mcts_vs_astar_stochastic.ipynb`](basics/mcts_vs_astar_stochastic.ipynb) — When to use `MCTSStrategy` instead of A* on stochastic domains.
 - [`basics/what_if_simulation.ipynb`](basics/what_if_simulation.ipynb) — What-if analysis with `langgoap.simulation`: a carrier's peak-season surcharge, an outage and a break-even price, run through the real `GoapGraph`.
+- [`basics/distill_from_recorded_runs.ipynb`](basics/distill_from_recorded_runs.ipynb) — Distilling an agent's action model from its recorded runs (LangSmith run trees, OpenTelemetry spans) with `traces_from_runs`, `traces_from_langsmith` and `traces_from_otel`, no re-run needed.
 
 ## Tutorials
 
