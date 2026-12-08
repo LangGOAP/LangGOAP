@@ -33,6 +33,7 @@ Short primers — each notebook exercises a single mechanic.
 - `tracing.ipynb` — Observability hooks with `LoggingTracer`, `LangSmithTracer`, and `MultiTracer`.
 - `stochastic_gridworld.ipynb` — `TransitionModel` separating declared effects from sampled dynamics on FrozenLake-4x4.
 - `mcts_vs_astar_stochastic.ipynb` — When to use `MCTSStrategy` instead of A* on stochastic domains.
+- `what_if_simulation.ipynb` — What-if analysis with `langgoap.simulation`: a carrier's peak-season surcharge, an outage and a break-even price, run through the real `GoapGraph`.
 
 ## Tutorials
 
@@ -104,6 +105,7 @@ basics/goap_subgraph
 basics/tracing
 basics/stochastic_gridworld
 basics/mcts_vs_astar_stochastic
+basics/what_if_simulation
 ```
 
 ```{toctree}
