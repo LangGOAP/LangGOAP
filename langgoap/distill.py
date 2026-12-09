@@ -56,6 +56,7 @@ import json
 import logging
 import math
 import re
+import textwrap
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -240,6 +241,12 @@ def traces_from_runs(
     The runs went through JSON: an enum or message comes back as its
     serialized form, so the fact/data split can differ from a
     :func:`record_trace` of the same run when the state holds such values.
+    Two more differences: a node's recorded input includes managed values
+    (``remaining_steps``), which ``keys`` can leave out; and a superstep
+    of ``Send`` tasks only (a ReAct agent's parallel tool calls) shows no
+    node the full state, so its ``before`` is rebuilt by assignment and a
+    reducer-merged key there (``messages``) holds only the last update.
+    :func:`tool_steps` reads such traces the same either way.
     """
     allowed = None if keys is None else frozenset(keys)
     by_id: dict[str, Any] = {}
@@ -707,7 +714,7 @@ def _trace_of(root: Any, nodes: list[Any], allowed: frozenset[str] | None) -> Tr
     for node in first:
         view = seen(node)
         if view is not None:
-            state = {**view, **state} if _is_state_input(inputs) else view
+            state = {**state, **view} if _is_state_input(inputs) else view
             break
     initial = dict(state)
 
@@ -765,7 +772,7 @@ def _trace_of(root: Any, nodes: list[Any], allowed: frozenset[str] | None) -> Tr
 
 @dataclass(frozen=True)
 class ActionCandidate:
-    """A proposed action for one graph node.
+    """A proposed action for one graph node, or one tool of an agent.
 
     Attributes:
         name: The node's name.
@@ -775,6 +782,8 @@ class ActionCandidate:
             sometimes), each distinct combination observed.
         data_keys: Keys it wrote that are data, not planning facts.
         observations: How many runs the candidate is induced from.
+        tool: For a tool of a message-based agent
+            (:func:`distill_tool_actions`), the evidence about it.
     """
 
     name: str
@@ -783,6 +792,7 @@ class ActionCandidate:
     outcomes: tuple[dict[str, Any], ...] = ()
     data_keys: tuple[str, ...] = ()
     observations: int = 0
+    tool: ToolEvidence | None = None
 
     def determinized(self) -> list[ActionSpec]:
         """One ``ActionSpec`` per observed outcome (just one without outcomes)."""
@@ -907,6 +917,564 @@ def distill_actions(
                 data_keys=tuple(own_data),
                 observations=len(steps),
             )
+        )
+    return candidates
+
+
+# ---------------------------------------------------------------------------
+# Tool-level traces (#269)
+# ---------------------------------------------------------------------------
+
+#: The pseudo-tool for a model turn that calls no tool: an answer to the user.
+RESPOND = "respond"
+
+#: A string argument shorter than this is never matched to a source.
+MIN_SPECIFIC_LENGTH = 5
+#: A number with fewer significant digits than this is never matched.
+MIN_SPECIFIC_DIGITS = 4
+
+#: The prefix ``ToolNode`` (and τ²-bench's environment) give an error result.
+_ERROR_PREFIX = "Error: "
+
+#: Error kinds, tried in order: (kind, exception names, message pattern).
+_ERROR_KINDS: tuple[tuple[str, frozenset[str], re.Pattern[str]], ...] = (
+    (
+        "transient",
+        frozenset({"TimeoutError", "ConnectionError", "RateLimitError"}),
+        re.compile(
+            r"timed? ?out|temporar|rate.?limit|service unavailable|try again"
+            r"|connection (?:reset|refused|error|aborted)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "not_found",
+        frozenset({"KeyError", "FileNotFoundError", "LookupError"}),
+        re.compile(
+            r"not found|no such|does not exist|doesn't exist"
+            r"|(?:cannot|can't|could not|couldn't) find",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "refused",
+        frozenset({"PermissionError"}),
+        re.compile(
+            r"cannot|can't|can not|not allowed|forbidden|denied|permission",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "validation",
+        frozenset({"ValidationError", "TypeError", "ToolInvocationError"}),
+        re.compile(
+            r"invalid|required|missing|must be|should be|expected|validation",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+
+@dataclass(frozen=True)
+class ArgumentSource:
+    """Where an argument value was seen before the call that used it.
+
+    Evidence, not fact: the value matched, so the agent *may* have taken
+    it from there.  ``source`` is a tool name or ``"user"``; ``field`` the
+    path of the value in that tool's result (``None`` for text);
+    ``position`` the message's index in the conversation.
+    """
+
+    argument: str
+    value: Any
+    source: str
+    field: str | None
+    position: int
+
+
+@dataclass(frozen=True)
+class ToolStep:
+    """One tool call of a message-based agent, or one answer to the user.
+
+    Attributes:
+        tool: The tool's name, or :data:`RESPOND` for a model turn that
+            called no tool.
+        args: The call's arguments (empty for a response).
+        result: The tool's output, JSON-decoded when it is JSON; the
+            answer's text for a response; ``None`` when the call failed.
+        error: ``"ValueError: User not found"`` for a failed call.
+        error_kind: ``"not_found"``, ``"validation"``, ``"refused"``,
+            ``"transient"`` or ``"error"``, from the exception name and
+            message (no model involved).
+        call_id: The tool call's id.
+        position: The index of the model message that made the call.
+        superstep: The index of that message among the model's messages:
+            calls made by one message (a parallel tool step) share it.
+        turn: How many user messages came before the call, minus one.
+        sources: Earlier values the arguments match, see
+            :class:`ArgumentSource`.
+    """
+
+    tool: str
+    args: Mapping[str, Any]
+    result: Any
+    error: str | None
+    error_kind: str | None
+    call_id: str | None
+    position: int
+    superstep: int
+    turn: int
+    sources: tuple[ArgumentSource, ...] = ()
+
+
+@dataclass(frozen=True)
+class DataDependency:
+    """How often a tool's argument matched a value from ``source``.
+
+    ``calls`` counts the tool's calls that passed ``argument`` a value
+    specific enough to match; ``observed`` those where it matched one
+    from ``source`` (a tool or ``"user"``), at ``field`` in its result.
+    """
+
+    argument: str
+    source: str
+    field: str | None
+    observed: int
+    calls: int
+
+    @property
+    def always(self) -> bool:
+        """Every call took the argument from this source."""
+        return self.observed == self.calls
+
+
+@dataclass(frozen=True)
+class ToolEvidence:
+    """What the traces show about one tool, next to its declared contract.
+
+    Attributes:
+        description: The tool's docstring, when the tool was given.
+        args_schema: Its argument JSON schema, when the tool was given.
+        arguments: The argument names seen in calls.
+        outcomes: Calls per outcome: ``"ok"`` or an error kind.
+        errors: Calls per error message.
+        result_shapes: Successful calls per result shape: the sorted keys
+            of a JSON object, ``"list"``, ``"text"`` or a type name.
+        dependencies: See :class:`DataDependency`; the most observed
+            first for each argument.
+    """
+
+    description: str | None
+    args_schema: Mapping[str, Any] | None
+    arguments: tuple[str, ...]
+    outcomes: Mapping[str, int]
+    errors: Mapping[str, int]
+    result_shapes: Mapping[str, int]
+    dependencies: tuple[DataDependency, ...] = ()
+
+
+@dataclass(frozen=True)
+class _Message:
+    """The fields of a chat message that tool steps need, whatever its form."""
+
+    type: str
+    content: Any
+    id: str | None
+    tool_calls: tuple[Mapping[str, Any], ...]
+    tool_call_id: str | None
+    name: str | None
+    status: str | None
+
+    @property
+    def key(self) -> Any:
+        # A tool message's id is assigned by the reducer, after the update
+        # was recorded; its call id is set when it is made.
+        if self.type == "tool" and self.tool_call_id:
+            return ("tool", self.tool_call_id)
+        if self.id:
+            return self.id
+        return (self.type, json.dumps(self.content, sort_keys=True, default=repr))
+
+
+#: Message class names in LangChain's serialized (``lc``) form.
+_MESSAGE_CLASSES = {
+    "AIMessage": "ai",
+    "AIMessageChunk": "ai",
+    "HumanMessage": "human",
+    "HumanMessageChunk": "human",
+    "SystemMessage": "system",
+    "ToolMessage": "tool",
+    "ToolMessageChunk": "tool",
+}
+
+
+def _message(value: Any) -> _Message | None:
+    """A message object, or one serialized by LangSmith, OpenInference
+    (``{"type", "data"}``) or ``dumpd`` (``{"lc", "kwargs"}``)."""
+    if isinstance(value, Mapping):
+        if value.get("lc") and isinstance(value.get("kwargs"), Mapping):
+            kind = _MESSAGE_CLASSES.get(str((value.get("id") or [""])[-1]))
+            fields: Mapping[str, Any] = value["kwargs"]
+        elif isinstance(value.get("data"), Mapping):
+            kind, fields = value.get("type"), value["data"]
+        else:
+            kind, fields = value.get("type"), value
+        get: Callable[[str], Any] = fields.get
+    else:
+        kind = getattr(value, "type", None)
+
+        def get(name: str) -> Any:
+            return getattr(value, name, None)
+
+    if kind not in ("ai", "human", "system", "tool"):
+        return None
+    return _Message(
+        type=kind,
+        content=get("content"),
+        id=get("id"),
+        tool_calls=tuple(get("tool_calls") or ()),
+        tool_call_id=get("tool_call_id"),
+        name=get("name"),
+        status=get("status"),
+    )
+
+
+def _messages(value: Any) -> list[_Message]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return []
+    return [m for m in map(_message, value) if m is not None]
+
+
+def _merge(known: list[_Message], keys: set[Any], new: list[_Message], at: int) -> None:
+    """Insert ``new`` messages into ``known``, keeping their order.
+
+    A message already known moves the cursor past it; an unknown one goes
+    in at the cursor.  So a full history merged into a shorter one fills in
+    what came before, and an update merged at the end is appended.
+    """
+    position = {m.key: i for i, m in enumerate(known)}
+    for message in new:
+        if message.key in keys:
+            at = position[message.key] + 1
+            continue
+        known.insert(at, message)
+        keys.add(message.key)
+        position = {m.key: i for i, m in enumerate(known)}
+        at += 1
+
+
+def _conversation(trace: Trace, key: str) -> tuple[list[_Message], set[Any]]:
+    """Every message the trace saw, in order, and the keys of those its
+    steps wrote."""
+    known: list[_Message] = []
+    keys: set[Any] = set()
+    written: set[Any] = set()
+    _merge(known, keys, _messages(trace.initial.get(key)), 0)
+    for step in trace.steps:
+        _merge(known, keys, _messages(step.before.get(key)), 0)
+        update = _messages(step.update.get(key))
+        _merge(known, keys, update, len(known))
+        written.update(m.key for m in update)
+    return known, written
+
+
+def _text(content: Any) -> str:
+    """The text of a message's content (a string or content blocks)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, Sequence):
+        return "".join(
+            str(b.get("text", "")) if isinstance(b, Mapping) else str(b)
+            for b in content
+        )
+    return "" if content is None else str(content)
+
+
+def _tool_result(message: _Message) -> tuple[Any, str | None]:
+    """The result, and the error if the call failed."""
+    text = _text(message.content)
+    if message.status == "error" or text.startswith(_ERROR_PREFIX):
+        body = text[len(_ERROR_PREFIX) :] if text.startswith(_ERROR_PREFIX) else text
+        name, detail = _error_parts(body)
+        return None, f"{name}: {detail}" if name else detail
+    try:
+        return json.loads(text), None
+    except ValueError:
+        return text, None
+
+
+def _error_kind(error: str) -> str:
+    name, _, message = error.partition(": ")
+    if not message:
+        name, message = "", error
+    for kind, names, pattern in _ERROR_KINDS:
+        if name in names or pattern.search(message):
+            return kind
+    return "error"
+
+
+def _specific(value: Any) -> bool:
+    """Whether matching ``value`` elsewhere says anything: ids, emails,
+    amounts and phrases do; ``1``, ``"yes"`` and ``True`` do not."""
+    if isinstance(value, bool) or value is None:
+        return False
+    if isinstance(value, (int, float)):
+        if not math.isfinite(value):
+            return False
+        text = repr(abs(value))
+        if text.endswith(".0"):
+            text = text[:-2]
+        return len(text.replace(".", "").lstrip("0")) >= MIN_SPECIFIC_DIGITS
+    if isinstance(value, str):
+        text = value.strip()
+        return len(text) >= MIN_SPECIFIC_LENGTH and bool(
+            re.search(r"[\d@#_./:\-\s]", text)
+        )
+    return False
+
+
+def _leaves(value: Any, path: str = "") -> Iterable[tuple[str, Any]]:
+    """``(path, value)`` for every scalar in a JSON value: ``a.b`` for a key,
+    ``a[]`` for list elements."""
+    if isinstance(value, Mapping):
+        for k, v in value.items():
+            yield from _leaves(v, f"{path}.{k}" if path else str(k))
+    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        for v in value:
+            yield from _leaves(v, f"{path}[]")
+    else:
+        yield path, value
+
+
+def _in_text(value: Any, text: str) -> bool:
+    """``value`` appears in ``text`` as a whole token."""
+    needle = re.escape(str(value).strip())
+    return re.search(rf"(?<![\w.@#-]){needle}(?![\w@#-]|\.\w)", text, re.I) is not None
+
+
+def _same_value(a: Any, b: Any) -> bool:
+    if isinstance(a, str) and isinstance(b, str):
+        return a.strip().casefold() == b.strip().casefold()
+    return strict_equal(a, b)
+
+
+def _matches(value: Any, message: _Message) -> list[str | None]:
+    """The fields of an earlier message ``value`` appears at."""
+    if message.type == "human":
+        return [None] if _in_text(value, _text(message.content)) else []
+    result, error = _tool_result(message)
+    if error is not None:
+        return []
+    if isinstance(result, str):
+        return [None] if _in_text(value, result) else []
+    fields: list[str | None] = []
+    for field_path, leaf in _leaves(result):
+        if _same_value(value, leaf) and field_path not in fields:
+            fields.append(field_path)
+    return fields
+
+
+def _sources_of(
+    args: Mapping[str, Any], earlier: Sequence[tuple[int, _Message]]
+) -> tuple[ArgumentSource, ...]:
+    found: list[ArgumentSource] = []
+    for argument, value in _leaves(args):
+        if not _specific(value):
+            continue
+        for position, message in earlier:
+            source = "user" if message.type == "human" else str(message.name)
+            for field_path in _matches(value, message):
+                found.append(
+                    ArgumentSource(argument, value, source, field_path, position)
+                )
+    return tuple(found)
+
+
+def tool_steps(
+    trace: Trace, *, messages: str = "messages", respond: str | None = RESPOND
+) -> tuple[ToolStep, ...]:
+    """The tool calls in a message-based agent's trace, as steps.
+
+    Reads the ``messages`` list of a trace from :func:`record_trace`,
+    :func:`traces_from_langsmith` or :func:`traces_from_otel`: every
+    tool call a model message in the trace made, paired with its tool
+    message by call id, and, unless ``respond`` is ``None``, every model
+    message that called no tool as a step of that name.  A trace that
+    continues a thread (a later turn) gives only its own calls, but the
+    earlier conversation counts for positions, turns and sources.
+
+    A tool message with ``status="error"``, or whose text starts with
+    ``Error: `` (as ``ToolNode`` and τ²-bench write a caught exception), is
+    a failed call.
+
+    Each step's arguments are matched against the user's messages and
+    the successful tool results before the call, see
+    :class:`ArgumentSource`.  Only values at least
+    :data:`MIN_SPECIFIC_LENGTH` characters long with a digit, symbol or
+    space, or numbers with :data:`MIN_SPECIFIC_DIGITS` significant digits,
+    are matched: ``"yes"`` or ``2`` would match anything.
+    """
+    conversation, written = _conversation(trace, messages)
+    results = {
+        m.tool_call_id: (i, m)
+        for i, m in enumerate(conversation)
+        if m.type == "tool" and m.tool_call_id
+    }
+    steps: list[ToolStep] = []
+    superstep = turn = -1
+    for position, message in enumerate(conversation):
+        if message.type == "human":
+            turn += 1
+            continue
+        if message.type != "ai":
+            continue
+        superstep += 1
+        if message.key not in written:
+            continue
+        earlier = [
+            (i, m)
+            for i, m in enumerate(conversation[:position])
+            if m.type in ("human", "tool")
+        ]
+        if not message.tool_calls:
+            if respond is not None:
+                steps.append(
+                    ToolStep(
+                        respond,
+                        {},
+                        _text(message.content),
+                        None,
+                        None,
+                        None,
+                        position,
+                        superstep,
+                        max(turn, 0),
+                    )
+                )
+            continue
+        for call in message.tool_calls:
+            args = dict(call.get("args") or {})
+            call_id = call.get("id")
+            result, error = None, None
+            if call_id in results:
+                result, error = _tool_result(results[call_id][1])
+            steps.append(
+                ToolStep(
+                    str(call.get("name")),
+                    args,
+                    result,
+                    error,
+                    None if error is None else _error_kind(error),
+                    call_id,
+                    position,
+                    superstep,
+                    max(turn, 0),
+                    _sources_of(args, earlier),
+                )
+            )
+    return tuple(steps)
+
+
+def _shape(result: Any) -> str:
+    if isinstance(result, Mapping):
+        return "{" + ", ".join(sorted(map(str, result))) + "}"
+    if isinstance(result, str):
+        return "text"
+    if isinstance(result, Sequence):
+        return "list"
+    return type(result).__name__
+
+
+def _contract(tool: Any) -> tuple[str, str | None, Mapping[str, Any] | None]:
+    """A tool's name, description and argument schema."""
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+
+    function = convert_to_openai_tool(tool)["function"]
+    return (
+        str(function["name"]),
+        function.get("description"),
+        function.get("parameters"),
+    )
+
+
+def _dependencies(steps: Sequence[ToolStep]) -> tuple[DataDependency, ...]:
+    """One dependency per (argument, source), with the field seen most."""
+    calls: dict[str, int] = {}
+    observed: dict[tuple[str, str], int] = {}
+    fields: dict[tuple[str, str], dict[str | None, int]] = {}
+    for step in steps:
+        for argument in {a for a, v in _leaves(step.args) if _specific(v)}:
+            calls[argument] = calls.get(argument, 0) + 1
+        for pair in {(s.argument, s.source) for s in step.sources}:
+            observed[pair] = observed.get(pair, 0) + 1
+        for field_key in {(s.argument, s.source, s.field) for s in step.sources}:
+            counts = fields.setdefault(field_key[:2], {})
+            counts[field_key[2]] = counts.get(field_key[2], 0) + 1
+    found = []
+    for (argument, source), count in observed.items():
+        counts = fields[(argument, source)]
+        field_path = max(counts, key=lambda f: counts[f])
+        found.append(
+            DataDependency(argument, source, field_path, count, calls[argument])
+        )
+    return tuple(sorted(found, key=lambda d: (d.argument, -d.observed, d.source)))
+
+
+def distill_tool_actions(
+    traces: Iterable[Trace],
+    *,
+    tools: Iterable[Any] = (),
+    messages: str = "messages",
+    respond: str | None = RESPOND,
+) -> list[ActionCandidate]:
+    """One :class:`ActionCandidate` per tool a message-based agent called.
+
+    The unit of action in a ReAct agent (``create_react_agent``, an agent
+    ↔ tools graph) is the tool call, not the node: see :func:`tool_steps`.
+    Each candidate carries :class:`ToolEvidence` (outcomes, errors, result
+    shapes and data dependencies) and no preconditions or effects yet: the
+    traces hold messages, not planning facts.  The dependencies are what
+    preconditions will be made from once facts exist.
+
+    ``tools`` (``BaseTool`` s or anything ``convert_to_openai_tool``
+    takes) adds each tool's own description and argument schema, so the
+    contract sits next to the evidence in :func:`render_catalog`.  Model
+    turns that call no tool are one more candidate named ``respond``
+    (``None`` leaves them out).  Candidates come in order of first call.
+    """
+    contracts = {}
+    for tool in tools:
+        name, description, schema = _contract(tool)
+        contracts[name] = (description, schema)
+    by_tool: dict[str, list[ToolStep]] = {}
+    for trace in traces:
+        for step in tool_steps(trace, messages=messages, respond=respond):
+            by_tool.setdefault(step.tool, []).append(step)
+    candidates = []
+    for name, steps in by_tool.items():
+        outcomes: dict[str, int] = {}
+        errors: dict[str, int] = {}
+        shapes: dict[str, int] = {}
+        for step in steps:
+            outcome = step.error_kind or "ok"
+            outcomes[outcome] = outcomes.get(outcome, 0) + 1
+            if step.error is not None:
+                errors[step.error] = errors.get(step.error, 0) + 1
+            else:
+                shape = _shape(step.result)
+                shapes[shape] = shapes.get(shape, 0) + 1
+        description, schema = contracts.get(name, (None, None))
+        evidence = ToolEvidence(
+            description=description,
+            args_schema=schema,
+            arguments=tuple(sorted({k for s in steps for k in s.args})),
+            outcomes=outcomes,
+            errors=errors,
+            result_shapes=shapes,
+            dependencies=_dependencies(steps),
+        )
+        candidates.append(
+            ActionCandidate(name, {}, {}, observations=len(steps), tool=evidence)
         )
     return candidates
 
@@ -1246,8 +1814,11 @@ def render_catalog(
 
     Each action carries a comment with its evidence: how often its node
     was observed, the data keys it also writes, and whether it is one of
-    several observed outcomes.  Wire ``execute=`` to the node's function
-    and adjust what the evidence got wrong before using it.
+    several observed outcomes.  A tool candidate (:func:`distill_tool_actions`)
+    also shows the tool's own description and arguments, its outcomes,
+    result shapes and data dependencies.  Wire ``execute=`` to the node's
+    function or the tool and adjust what the evidence got wrong before
+    using it.
 
     *findings* (``DistillReport.findings``, or ``validate_domain``'s) are
     written as comments under the module docstring, so a generated catalog
@@ -1260,11 +1831,12 @@ def render_catalog(
     """
     imports: set[str] = set()
     lines = [
-        '"""Candidate actions distilled from StateGraph traces.',
+        '"""Candidate actions distilled from agent traces.',
         "",
         "Proposed, not verified: review the preconditions (they are as",
         "strong as the traces that produced them), wire execute= to each",
-        "node's function, and check with replay_fidelity on held-out traces.",
+        "node's function or tool, and check with replay_fidelity on",
+        "held-out traces.",
         '"""',
         "",
         *_finding_comments(findings),
@@ -1277,6 +1849,8 @@ def render_catalog(
         if candidate.outcomes:
             note += f"; one action per observed outcome ({len(candidate.outcomes)})"
         lines.append(f"    {note}")
+        if candidate.tool is not None:
+            lines.extend(f"    # {line}" for line in _evidence_lines(candidate.tool))
         if candidate.data_keys:
             lines.append(
                 "    # also writes data, not planning facts: "
@@ -1297,6 +1871,49 @@ def render_catalog(
     body = lines[len(header) :]
     import_lines = [f"import {module}" for module in sorted(imports)]
     return "\n".join(header + import_lines + body) + "\n"
+
+
+#: Width of a wrapped tool description in a rendered catalog.
+_COMMENT_WIDTH = 72
+
+
+def _evidence_lines(evidence: ToolEvidence) -> list[str]:
+    """Comment lines for a tool candidate: contract first, then evidence."""
+    lines: list[str] = []
+    if evidence.description:
+        lines += textwrap.wrap(evidence.description, _COMMENT_WIDTH)
+    properties = (evidence.args_schema or {}).get("properties") or {}
+    if properties:
+        lines.append("arguments:")
+        for name, schema in properties.items():
+            line = f"  {name}: {_schema_type(schema)}"
+            if schema.get("description"):
+                line += f" - {schema['description']}"
+            lines += textwrap.wrap(line, _COMMENT_WIDTH, subsequent_indent="      ")
+    elif evidence.arguments:
+        lines.append("arguments seen: " + ", ".join(evidence.arguments))
+    lines.append("outcomes: " + _counts(evidence.outcomes))
+    for error, count in evidence.errors.items():
+        lines.append(f"  {error} ({count})")
+    if evidence.result_shapes:
+        lines.append("results: " + _counts(evidence.result_shapes))
+    for dep in evidence.dependencies:
+        source = dep.source if dep.field is None else f"{dep.source}.{dep.field}"
+        lines.append(f"{dep.argument} <- {source} ({dep.observed}/{dep.calls})")
+    return lines
+
+
+def _counts(counts: Mapping[str, int]) -> str:
+    return ", ".join(f"{name} {count}" for name, count in counts.items())
+
+
+def _schema_type(schema: Mapping[str, Any]) -> str:
+    kind = schema.get("type")
+    if kind == "array":
+        return f"array of {_schema_type(schema.get('items') or {})}"
+    if kind is None and "anyOf" in schema:
+        return " | ".join(_schema_type(s) for s in schema["anyOf"])
+    return str(kind or "any")
 
 
 def _finding_comments(findings: Sequence[LintFinding]) -> list[str]:
@@ -1343,18 +1960,27 @@ def _value_source(key: str, value: Any, imports: set[str]) -> str:
 
 __all__ = [
     "ActionCandidate",
+    "ArgumentSource",
+    "DataDependency",
     "DistillReport",
     "MAX_FACT_STRING",
     "MIN_DATA_OBSERVATIONS",
+    "MIN_SPECIFIC_DIGITS",
+    "MIN_SPECIFIC_LENGTH",
+    "RESPOND",
     "ReplayReport",
+    "ToolEvidence",
+    "ToolStep",
     "Trace",
     "TraceStep",
     "arecord_trace",
     "check_distilled",
     "distill_actions",
+    "distill_tool_actions",
     "record_trace",
     "render_catalog",
     "replay_fidelity",
+    "tool_steps",
     "traces_from_langsmith",
     "traces_from_otel",
     "traces_from_runs",

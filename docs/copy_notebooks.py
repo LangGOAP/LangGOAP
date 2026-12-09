@@ -49,6 +49,7 @@ CATALOG: dict[str, list[str]] = {
         "mcts_vs_astar_stochastic.ipynb",
         "what_if_simulation.ipynb",
         "distill_from_recorded_runs.ipynb",
+        "distill_tool_actions.ipynb",
     ],
     "tutorials": [
         # Tier 1 — Primers
