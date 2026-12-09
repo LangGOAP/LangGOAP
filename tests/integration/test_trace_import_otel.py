@@ -26,6 +26,7 @@ import json
 import logging
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from google.protobuf.json_format import MessageToDict
@@ -34,6 +35,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 from langsmith import Client
+from langsmith._internal._background_thread import TracingQueueItem
 from openinference.instrumentation.langchain import LangChainInstrumentor
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
@@ -76,6 +78,24 @@ def _invoke(graph: Any, input: Any, config: dict[str, Any]) -> None:
         pass  # a failing node: its span is still exported
 
 
+def _run_start_first(self: TracingQueueItem, other: TracingQueueItem) -> bool:
+    """LangSmith's queue order, with a run's start before its end.
+
+    The client's tracing queue is a priority queue keyed on the run's
+    dotted order, which a run's ``post`` and ``patch`` share.  When both
+    are queued before the background thread drains, the ``patch`` can come
+    out first; the OTel exporter then never ends that span and it is never
+    exported (seen with langsmith 0.14 on a ReAct agent's last model turn).
+    The fixtures test the importer on exports as LangSmith means them.
+    """
+
+    def key(item: TracingQueueItem) -> tuple[str, str, int]:
+        operation = getattr(item.item, "operation", "")
+        return (item.priority, item.item.__class__.__name__, operation != "post")
+
+    return key(self) < key(other)
+
+
 def langsmith_spans(graph: Any, invocations: list[Invocation]) -> list[ReadableSpan]:
     """LangSmith's own OTel export, into an in-memory exporter (no network)."""
     provider, exporter = _provider()
@@ -83,10 +103,11 @@ def langsmith_spans(graph: Any, invocations: list[Invocation]) -> list[ReadableS
         api_key="unused", tracing_mode="otel", otel_tracer_provider=provider
     )
     tracer = LangChainTracer(client=client, project_name="otel")
-    for input, config in invocations:
-        _invoke(graph, input, {**(config or {}), "callbacks": [tracer]})
-    tracer.wait_for_futures()
-    client.flush()
+    with patch.object(TracingQueueItem, "__lt__", _run_start_first):
+        for input, config in invocations:
+            _invoke(graph, input, {**(config or {}), "callbacks": [tracer]})
+        tracer.wait_for_futures()
+        client.flush()
     provider.force_flush()
     return list(exporter.get_finished_spans())
 

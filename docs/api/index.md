@@ -265,13 +265,19 @@ Constants:
 
    langgoap.distill.ActionCandidate
    langgoap.distill.arecord_trace
+   langgoap.distill.ArgumentSource
    langgoap.distill.check_distilled
+   langgoap.distill.DataDependency
    langgoap.distill.distill_actions
+   langgoap.distill.distill_tool_actions
    langgoap.distill.DistillReport
    langgoap.distill.record_trace
    langgoap.distill.render_catalog
    langgoap.distill.replay_fidelity
    langgoap.distill.ReplayReport
+   langgoap.distill.tool_steps
+   langgoap.distill.ToolEvidence
+   langgoap.distill.ToolStep
    langgoap.distill.Trace
    langgoap.distill.traces_from_langsmith
    langgoap.distill.traces_from_otel

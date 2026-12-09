@@ -100,6 +100,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it (7.8 ms, 77 ms and 430 ms); `precompute=False` keeps only the answers
   searched on misses.
 
+- Tool-level distillation for ReAct agents (`langgoap.distill`, #269). A `create_react_agent` (or any agent ↔ tools graph) has two nodes and a `messages` list, so node-level distillation finds no actions worth planning with and no facts. The unit of action there is the tool call.
+  - `tool_steps(trace)` reads a trace as `ToolStep`s: the tool, its arguments, its result (JSON-decoded) or error, and the call's position, superstep and user turn. Calls made by one model message (a parallel tool step) share a superstep. A model turn that calls no tool is a `respond` step (`RESPOND`; `respond=None` leaves it out). A trace that continues a thread gives only its own calls; the earlier conversation still counts for positions, turns and sources. Messages are read as objects or in the forms LangSmith, OpenInference and `dumpd` serialize them.
+  - Error results (`status="error"`, or `ToolNode`'s `Error: ...` text) are classified without a model, from the exception name and message: `not_found`, `validation`, `refused`, `transient` or `error`.
+  - Each argument value is matched against the user's messages and the successful tool results before the call (`ArgumentSource`: the source tool or `"user"`, and the field in its result). Only specific values are matched: strings of at least `MIN_SPECIFIC_LENGTH` characters with a digit, symbol or space, and numbers with at least `MIN_SPECIFIC_DIGITS` significant digits. A match is recorded as evidence, not fact.
+  - `distill_tool_actions(traces, tools=...)` returns one `ActionCandidate` per tool. Each carries `ToolEvidence`: outcome and error counts, result shapes, `DataDependency`s ("`order_id` came from an earlier `get_user_details` in 9 of 9 calls"), and, when the tools are given, each tool's description and argument schema. `render_catalog` writes the contract and the evidence above each action.
+  - Acceptance: a `create_react_agent` over six of τ²-bench's retail tools (MIT) on scenarios from τ²-bench retail tasks, with real gpt-4o-mini calls recorded once and replayed from a cassette (`tutorial_examples.retail_support`). Tool steps, supersteps and dependencies come out the same from `record_trace`, from LangSmith runs and from OpenTelemetry spans in both conventions. New notebook: `basics/distill_tool_actions.ipynb`.
+
 ### Changed
 
 - The `mcp` extra accepts mcp 2 (`mcp>=1.10,<3`). `langgoap mcp` and
@@ -113,6 +120,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A trace read from recorded runs or spans (`traces_from_runs`, `traces_from_otel`) starts from the state the first node saw, with the invocation's input only filling in keys that node did not see. Before, the input overrode it, so on a later turn of a thread the initial `messages` held only the new message instead of the whole conversation.
 - A calibration snapshot's mean cost is summed with `math.fsum`, so the
   snapshot, and with it its version, no longer depends on the order the
   observations were read in.

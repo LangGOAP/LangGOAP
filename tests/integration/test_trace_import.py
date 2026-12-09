@@ -30,6 +30,7 @@ from langchain_core.tracers.run_collector import RunCollectorCallbackHandler
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, Send, interrupt
+from langsmith._internal._serde import dumps_json
 
 from langgoap.distill import (
     Trace,
@@ -64,7 +65,11 @@ def _flatten(run: Any) -> Iterator[Any]:
 
 
 def _stored(run: Any) -> dict[str, Any]:
-    """*run* as LangSmith stores it: JSON, no nested child runs."""
+    """*run* as LangSmith stores it: JSON, no nested child runs.
+
+    Serialized with the LangSmith client's own encoder, which is how a
+    run's inputs and outputs reach the server (messages become dicts).
+    """
     return {
         "id": str(run.id),
         "trace_id": str(run.trace_id),
@@ -73,10 +78,10 @@ def _stored(run: Any) -> dict[str, Any]:
         "name": run.name,
         "run_type": run.run_type,
         "start_time": run.start_time.isoformat(),
-        "inputs": json.loads(json.dumps(run.inputs, default=str)),
-        "outputs": json.loads(json.dumps(run.outputs, default=str)),
+        "inputs": json.loads(dumps_json(run.inputs)),
+        "outputs": json.loads(dumps_json(run.outputs)),
         "error": run.error,
-        "extra": json.loads(json.dumps(run.extra, default=str)),
+        "extra": json.loads(dumps_json(run.extra)),
         "tags": list(run.tags or []),
     }
 
