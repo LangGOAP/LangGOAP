@@ -158,6 +158,7 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "ConstraintChain",
     ),
     "langgoap.distill": (
+        "backfill",
         "ActionCandidate",
         "arecord_trace",
         "ArgumentSource",

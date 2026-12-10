@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `distill.backfill(trace)`: each observed fact holds from the start until it is first seen (the frame assumption). In traces labelled from what an agent saw, a lookup then reads as no change, and goals and preconditions see changes rather than discoveries. Goals inferred from a ReAct agent's τ²-bench retail runs (#271, pre-registered in `research/experiments/2026-12-09-goal-inference-tau2.md`, test `test_goal_inference_tau2.py`):
+  - **precision 1.000** against τ²'s ground-truth end states, and every recovered goal is plannable with the distilled catalog;
+  - a run that changed nothing gets no goal;
+  - **recall 0.333**, which misses the pre-registered 0.90. Fields that a write itself adds (`cancel_reason`, `return_items`) are back-filled away, and the refund in `payment_history` is not a catalog fact. #299 tracks both.
 - Goals inferred from traces (`langgoap.goal_inference.infer_goals`, #271). A distilled catalog is half a planning model; this proposes the other half.
   - The candidates are the closed sets of what successful runs changed: their end state less their start.
   - A candidate that a failed run also reached is too weak, and is rejected along with the runs that reject it. Success defaults to "no error"; pass `succeeded=` to use an evaluator score or feedback.
