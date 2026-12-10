@@ -1,0 +1,30 @@
+# Third-party data
+
+## `retail_db.json`, `retail_support_cassette.json`
+
+`retail_db.json` is three customers and their orders from the retail database
+of [τ²-bench](https://github.com/sierra-research/tau2-bench)
+(`data/tau2/domains/retail/db.json`), MIT License, Copyright (c) 2025 Sierra
+Research. `retail_support_cassette.json` holds gpt-4o-mini's answers to the
+support agent in `retail_support.py`, recorded once; re-record with
+`python -m tutorial_examples.retail_support`.
+
+## `exgentic_tau2_retail.json.gz`
+
+Seven τ²-bench retail conversations from the
+[agent-llm-traces](https://huggingface.co/datasets/DiscoPosse/agent-llm-traces)
+dataset collected by [Exgentic](https://www.exgentic.ai/), licensed under the
+[Community Data License Agreement – Permissive, Version 2.0](https://cdla.dev/permissive-2-0/).
+They are OpenTelemetry GenAI model-call spans of Claude Opus 4.5 and Gemini 3
+Pro running the Claude Code harness against τ²'s retail tools over MCP.
+
+Changes from the source, made by `traces[].spans` selection only:
+
+- the sessions ending `5294f42f`, `55e1045b`, `a54fa260`, `56a29ac3`,
+  `680ef044`, `b094a948` and `a1a7bb8c` from shards 26–28;
+- only the `gen_ai.*` attributes listed in the file are kept, and
+  `gen_ai.tool.definitions` only on each conversation's first span;
+- `b094a948` and `a1a7bb8c` keep only their first and last spans (each span
+  repeats the conversation so far, so the last one holds it all).
+
+Span contents are otherwise unchanged.

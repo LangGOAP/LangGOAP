@@ -107,6 +107,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `distill_tool_actions(traces, tools=...)` returns one `ActionCandidate` per tool. Each carries `ToolEvidence`: outcome and error counts, result shapes, `DataDependency`s ("`order_id` came from an earlier `get_user_details` in 9 of 9 calls"), and, when the tools are given, each tool's description and argument schema. `render_catalog` writes the contract and the evidence above each action.
   - Acceptance: a `create_react_agent` over six of τ²-bench's retail tools (MIT) on scenarios from τ²-bench retail tasks, with real gpt-4o-mini calls recorded once and replayed from a cassette (`tutorial_examples.retail_support`). Tool steps, supersteps and dependencies come out the same from `record_trace`, from LangSmith runs and from OpenTelemetry spans in both conventions. New notebook: `basics/distill_tool_actions.ipynb`.
 
+- Distill from OpenTelemetry GenAI model-call spans (`langgoap.distill`). Most agents, LangGraph or not, are traced at the model call: one span per call with `gen_ai.input.messages`, `gen_ai.output.messages` and `gen_ai.tool.definitions`.
+  - `traces_from_genai(spans)` reads such spans as one `Trace` per conversation, so `tool_steps` and `distill_tool_actions` work on any agent exported that way. It takes SDK spans, OTLP JSON, or span records as JSON (as span datasets and `ReadableSpan.to_json()` write them).
+  - A conversation is the model calls of one trace that start from the same first message, so a sub-agent or simulated user traced alongside gets its own trace. Messages are merged from every call, so sampled-away spans lose nothing. Messages carry no ids; a tool-calling reply is keyed on its call ids, which survive exporters re-rendering its text.
+  - Both `tool_call_response` spellings are read (`response`, and `result` as some exporters write it), in `tool` or `user` messages. A failed model call is a failed `model` step.
+  - `tools_from_genai(spans)` returns the declared tools, ready for `distill_tool_actions(tools=...)`.
+  - `tool_steps` also matches an argument value found inside a text field of a structured result (a customer's reply in `{"message": "..."}`), and reads `MCP error ...` results as failed calls (a closed connection is `transient`).
+  - Acceptance on seven real τ²-bench retail conversations of Claude Opus 4.5 and Gemini 3 Pro from Exgentic's agent-llm-traces dataset (CDLA-Permissive-2.0), with expectations read off the raw spans. They show, among others, a Gemini run that looked orders up before authenticating the customer. `basics/distill_tool_actions.ipynb` gains a section on them.
+
 ### Changed
 
 - The `mcp` extra accepts mcp 2 (`mcp>=1.10,<3`). `langgoap mcp` and

@@ -277,8 +277,10 @@ Constants:
    langgoap.distill.ReplayReport
    langgoap.distill.tool_steps
    langgoap.distill.ToolEvidence
+   langgoap.distill.tools_from_genai
    langgoap.distill.ToolStep
    langgoap.distill.Trace
+   langgoap.distill.traces_from_genai
    langgoap.distill.traces_from_langsmith
    langgoap.distill.traces_from_otel
    langgoap.distill.traces_from_runs
