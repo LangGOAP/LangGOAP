@@ -71,6 +71,7 @@ Complete end-to-end walkthroughs across three tiers of complexity.
 20. `flexible_job_shop.ipynb` — Every v0.1.0 feature in one notebook.
 21. `supply_chain_disruption_mediator.ipynb` — Stuck handlers and goal relaxation under cascading disruption.
 22. `code_review_agent_mcp_deployment.ipynb` — `langgoap deploy-init` scaffolds a `langgraph dev`-ready deployment with an `/mcp` endpoint.
+23. `supply_chain_what_if.ipynb` — What-if simulation (peak surcharge, carrier outage, silent price rise) and a multi-objective knob search.
 
 ```{toctree}
 :hidden:
@@ -152,5 +153,6 @@ tutorials/content_builder_agent
 tutorials/temporal_match_cellar
 tutorials/flexible_job_shop
 tutorials/supply_chain_disruption_mediator
+tutorials/supply_chain_what_if
 tutorials/code_review_agent_mcp_deployment
 ```

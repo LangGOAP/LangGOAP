@@ -483,6 +483,25 @@ Constants:
    langgoap.lint.validate_domain
 ```
 
+### `langgoap.optimization`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.optimization.aoptimize
+   langgoap.optimization.catalog_hash
+   langgoap.optimization.dominates
+   langgoap.optimization.OptimizationReport
+   langgoap.optimization.optimize
+   langgoap.optimization.TrialResult
+```
+
+Constants:
+
+- `langgoap.optimization.OBJECTIVES` (`dict`)
+
 ### `langgoap.planner`
 
 ```{eval-rst}

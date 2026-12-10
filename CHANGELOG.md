@@ -75,6 +75,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `transition_model()` draws outcomes and failures from the posterior predictive for MCTS rollouts.
 
   Default planning keeps the point snapshot: no pre-registered study has shown posterior costs to plan better as defaults.
+- Multi-objective search over deployment knobs (`langgoap.optimization`, #272; new `optimize` extra, Optuna ≥ 4).
+  - `optimize` / `aoptimize` search knobs in the simulator, such as cost weights, which actions to plan with, recalibration, `max_actions` and graph options, and return the Pareto front.
+  - The search space is written define-by-run: `space(trial)` returns a `Policy`, so one knob can depend on another.
+  - Every trial runs the same goal, start states, scenarios and seeds with common random numbers.
+  - Objectives have directions (`OBJECTIVES`: maximize success, minimize cost per success, p95 latency and others) and are never summed with weights. `budgets=` are constraints: an upper bound for a minimized metric, a lower bound for a maximized one.
+  - Each `TrialResult` records:
+    - a 95% bootstrap interval over seeds per objective;
+    - the seeds;
+    - `catalog_hash` of the catalog;
+    - the snapshot version and the sampler seed.
+
+    `storage=` saves each trial as it finishes, and the study resumes from there.
+  - `baseline=` measures a hand configuration on the same draws, and `OptimizationReport.beats_baseline()` lists the front trials that dominate it.
+  - The sampler is Optuna's multi-objective TPE with constraints. The sync and async variants share one step function.
+- `examples/tutorials/supply_chain_what_if.ipynb` (with `test_supply_chain_what_if.py`) runs the supply-chain screencast's catalog through three what-if scenarios, then searches its knobs:
+  - an announced peak-season surcharge, which the planner reads and ships express for the season;
+  - a standard-carrier outage, which it survives by replanning;
+  - a silent vendor price rise, which only a recalibrating policy notices.
+
+  The search finds configurations that dominate the hand configuration.
 - What-if simulation through the real runtime (`langgoap.simulation`, #272).
   - A `Twin` holds what each action really does: an `ActionTruth` with failure rate, cost, latency and outcomes, fixed or a function of the state. It can be built from a `CalibrationSnapshot` of real runs, per context.
   - A `Scenario` changes that world with deltas, each for a window of runs and optionally under conditions:

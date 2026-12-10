@@ -48,6 +48,7 @@ Every primitive in one notebook.
 20. [`flexible_job_shop.ipynb`](flexible_job_shop.ipynb) — Full feature showcase: NL intake, A*→CSP, hard/soft scoring, `MultiGoal`, tracing, visualization, execution history, and parallel fan-out via LangGraph `Send`.
 21. [`supply_chain_disruption_mediator.ipynb`](supply_chain_disruption_mediator.ipynb) — Stuck handlers (`MulticastStuckHandler`) and goal relaxation when the planner runs out of options. Backed by [`test_stuck_handler_loop.py`](../../tests/integration/test_stuck_handler_loop.py).
 22. [`code_review_agent_mcp_deployment.ipynb`](code_review_agent_mcp_deployment.ipynb) — Scaffold a `langgraph dev`-ready deployment with `langgoap deploy-init`; the generated `/mcp` endpoint makes the GOAP graph callable from any MCP client. Backed by [`test_langgraph_deploy_scaffold.py`](../../tests/integration/test_langgraph_deploy_scaffold.py).
+23. [`supply_chain_what_if.ipynb`](supply_chain_what_if.ipynb) — What-if analysis through the real runtime: a peak-season surcharge, a carrier outage and a silent price rise (`langgoap.simulation`), then a multi-objective search of deployment knobs (`langgoap.optimization`, Optuna). No API key needed. Backed by [`test_supply_chain_what_if.py`](../../tests/integration/test_supply_chain_what_if.py).
 
 ## Comparison notebooks
 

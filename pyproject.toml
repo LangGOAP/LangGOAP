@@ -48,6 +48,7 @@ fuzz = [
     "hypothesis>=6.100",
 ]
 mcp = ["mcp>=1.10,<3"]
+optimize = ["optuna>=4.0,<5"]
 otel = [
     "opentelemetry-api>=1.27",
 ]
@@ -126,6 +127,7 @@ dev = [
     "langgraph-checkpoint-sqlite>=3.0.3,<4.0.0",
     "opentelemetry-exporter-otlp-proto-common>=1.46.1",
     "openinference-instrumentation-langchain>=0.1.91",
+    "optuna>=4.0,<5",
 ]
 
 [tool.pytest.ini_options]
