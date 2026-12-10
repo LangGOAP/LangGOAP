@@ -226,3 +226,25 @@ class TestMatching:
             "MCP error -32000: Connection closed",
             "transient",
         )
+
+
+class TestUserTools:
+    def test_without_user_tools_harness_text_counts_as_turns(self) -> None:
+        messages = [
+            _user("Context: help the customer."),
+            _call("message", {"content": "How can I help?"}, "m1"),
+            _response("m1", {"sender": "user", "message": "Find ord_40213."}),
+            _user("<reminder>be brief</reminder>"),
+            _call("lookup", {"order": "ord_40213"}, "c1"),
+        ]
+        (trace,) = traces_from_genai([_span(messages)])
+        plain = tool_steps(trace)
+        assert [s.tool for s in plain] == ["message", "lookup"]
+        assert plain[1].turn == 1  # the reminder
+        channel = tool_steps(trace, user_tools={"message"})
+        assert [(s.tool, s.result) for s in channel][:1] == [
+            (RESPOND, "How can I help?")
+        ]
+        lookup = channel[1]
+        assert lookup.turn == 1  # the customer's reply, not the reminder
+        assert [(s.source, s.field) for s in lookup.sources] == [("user", "message")]

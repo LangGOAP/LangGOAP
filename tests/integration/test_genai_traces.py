@@ -311,3 +311,66 @@ class TestSpanForms:
         otlp = MessageToDict(encode_spans(sdk))
         (from_otlp,) = traces_from_genai(otlp)
         assert tool_steps(from_otlp) == expected
+
+
+# ---------------------------------------------------------------------------
+# The user channel (#282)
+# ---------------------------------------------------------------------------
+
+
+class TestUserChannel:
+    """The harness's agent can only reach the customer through the message
+    tool, whose results are the customer's replies."""
+
+    def test_message_calls_are_responses(self, dataset: list[dict[str, Any]]) -> None:
+        steps = tool_steps(_trace(dataset, "5294f42f"), user_tools=(MESSAGE,))
+        assert [s.tool.removeprefix(MCP) for s in steps] == [
+            RESPOND,
+            "find_user_id_by_email",
+            "get_user_details",
+            "get_order_details",
+            "get_order_details",
+            "get_product_details",
+            RESPOND,
+            RESPOND,
+            "cancel_pending_order",
+            RESPOND,
+            RESPOND,
+        ]
+        assert steps[0].result.startswith("Hello! I'd be happy to help")
+        # The goodbye never arrived: the customer had hung up.
+        assert steps[-2].error_kind == "transient"
+
+    def test_what_the_customer_said_is_from_the_user(
+        self, dataset: list[dict[str, Any]]
+    ) -> None:
+        steps = tool_steps(_trace(dataset, "5294f42f"), user_tools=(MESSAGE,))
+        find = next(s for s in steps if s.tool == MCP + "find_user_id_by_email")
+        assert {(s.argument, s.source, s.field) for s in find.sources} == {
+            ("email", "user", "message")
+        }
+
+    def test_turns_follow_the_customers_replies(
+        self, dataset: list[dict[str, Any]]
+    ) -> None:
+        steps = tool_steps(_trace(dataset, "5294f42f"), user_tools=(MESSAGE,))
+        turns = {s.tool.removeprefix(MCP): s.turn for s in steps if s.tool != RESPOND}
+        # Email given (turn 1); "cancel the whole order" (2); "I confirm" (3).
+        assert turns["find_user_id_by_email"] == 1
+        assert turns["cancel_pending_order"] == 3
+        # Three replies, and the injected <system-reminder> user text
+        # starts no turn of its own.
+        assert max(s.turn for s in steps) == 3
+
+    def test_candidates_fold_the_channel_into_responding(
+        self, dataset: list[dict[str, Any]]
+    ) -> None:
+        spans = _spans(dataset)
+        names = [
+            c.name
+            for c in distill_tool_actions(
+                traces_from_genai(spans), user_tools=(MESSAGE,)
+            )
+        ]
+        assert MESSAGE not in names
+        assert RESPOND in names
