@@ -52,15 +52,18 @@ import ast
 import base64
 import dataclasses
 import enum
+import hashlib
 import json
 import logging
 import math
 import re
 import textwrap
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, cast
+from operator import attrgetter
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from langgraph.errors import GraphBubbleUp
 
@@ -73,6 +76,8 @@ from langgoap.predicates import strict_equal
 
 if TYPE_CHECKING:
     from langgoap.fuzz import FuzzFailure, FuzzReport
+
+_T = TypeVar("_T")
 
 #: Strings longer than this are data, not planning facts.
 MAX_FACT_STRING = 64
@@ -416,7 +421,7 @@ def _io_value(attributes: Mapping[str, Any], names: Sequence[str]) -> Any:
 
 
 def _otel_spans(spans: Iterable[Any] | Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Normalize SDK spans and OTLP JSON to plain span records."""
+    """Normalize SDK spans, OTLP JSON and JSON span records to plain records."""
     if isinstance(spans, Mapping):
         spans = [
             span
@@ -424,7 +429,42 @@ def _otel_spans(spans: Iterable[Any] | Mapping[str, Any]) -> list[dict[str, Any]
             for scope in resource.get("scopeSpans", ())
             for span in scope.get("spans", ())
         ]
-    return [_otlp_span(s) if isinstance(s, Mapping) else _sdk_span(s) for s in spans]
+    return [
+        (
+            (_otlp_span(s) if "spanId" in s else _json_span(s))
+            if isinstance(s, Mapping)
+            else _sdk_span(s)
+        )
+        for s in spans
+    ]
+
+
+def _json_span(span: Mapping[str, Any]) -> dict[str, Any]:
+    """A span record as JSON: ids at the top level (as span datasets keep
+    them) or under ``context`` (``ReadableSpan.to_json()``)."""
+    context = span.get("context") or {}
+    status = span.get("status") or {}
+    failed = status.get("code") in (2, "2", "STATUS_CODE_ERROR") or (
+        status.get("status_code") == "ERROR"
+    )
+    message = status.get("message") or status.get("description")
+    start = span.get("start_time") or span.get("start") or 0
+    if isinstance(start, str):
+        start = int(datetime.fromisoformat(start).timestamp() * 1_000_000_000)
+
+    def ident(name: str) -> str:
+        value = str(span.get(name) or context.get(name) or "")
+        return value[2:] if value.startswith("0x") else value
+
+    return {
+        "span_id": ident("span_id"),
+        "trace_id": ident("trace_id"),
+        "parent_id": span.get("parent_id") or None,
+        "name": span.get("name", ""),
+        "start": int(start),
+        "attributes": dict(span.get("attributes") or {}),
+        "error": (message or "error") if failed else None,
+    }
 
 
 def _sdk_span(span: Any) -> dict[str, Any]:
@@ -935,6 +975,8 @@ MIN_SPECIFIC_DIGITS = 4
 
 #: The prefix ``ToolNode`` (and τ²-bench's environment) give an error result.
 _ERROR_PREFIX = "Error: "
+#: The prefix of an MCP client's error for a failed tool call.
+_MCP_ERROR_PREFIX = "MCP error "
 
 #: Error kinds, tried in order: (kind, exception names, message pattern).
 _ERROR_KINDS: tuple[tuple[str, frozenset[str], re.Pattern[str]], ...] = (
@@ -943,7 +985,7 @@ _ERROR_KINDS: tuple[tuple[str, frozenset[str], re.Pattern[str]], ...] = (
         frozenset({"TimeoutError", "ConnectionError", "RateLimitError"}),
         re.compile(
             r"timed? ?out|temporar|rate.?limit|service unavailable|try again"
-            r"|connection (?:reset|refused|error|aborted)",
+            r"|connection (?:reset|refused|error|aborted|closed)",
             re.IGNORECASE,
         ),
     ),
@@ -1145,22 +1187,31 @@ def _messages(value: Any) -> list[_Message]:
     return [m for m in map(_message, value) if m is not None]
 
 
-def _merge(known: list[_Message], keys: set[Any], new: list[_Message], at: int) -> None:
+def _merge(
+    known: list[_T],
+    keys: set[Any],
+    new: Iterable[_T],
+    at: int,
+    key: Callable[[_T], Any] = attrgetter("key"),
+) -> int:
     """Insert ``new`` messages into ``known``, keeping their order.
 
     A message already known moves the cursor past it; an unknown one goes
     in at the cursor.  So a full history merged into a shorter one fills in
-    what came before, and an update merged at the end is appended.
+    what came before, and an update merged at the end is appended.  Returns
+    the cursor: just past the last of ``new``.
     """
-    position = {m.key: i for i, m in enumerate(known)}
+    position = {key(m): i for i, m in enumerate(known)}
     for message in new:
-        if message.key in keys:
-            at = position[message.key] + 1
+        k = key(message)
+        if k in keys:
+            at = position[k] + 1
             continue
         known.insert(at, message)
-        keys.add(message.key)
-        position = {m.key: i for i, m in enumerate(known)}
+        keys.add(k)
+        position = {key(m): i for i, m in enumerate(known)}
         at += 1
+    return at
 
 
 def _conversation(trace: Trace, key: str) -> tuple[list[_Message], set[Any]]:
@@ -1193,6 +1244,8 @@ def _text(content: Any) -> str:
 def _tool_result(message: _Message) -> tuple[Any, str | None]:
     """The result, and the error if the call failed."""
     text = _text(message.content)
+    if text.startswith(_MCP_ERROR_PREFIX):
+        return None, _first_line(text)
     if message.status == "error" or text.startswith(_ERROR_PREFIX):
         body = text[len(_ERROR_PREFIX) :] if text.startswith(_ERROR_PREFIX) else text
         name, detail = _error_parts(body)
@@ -1269,7 +1322,12 @@ def _matches(value: Any, message: _Message) -> list[str | None]:
         return [None] if _in_text(value, result) else []
     fields: list[str | None] = []
     for field_path, leaf in _leaves(result):
-        if _same_value(value, leaf) and field_path not in fields:
+        found = _same_value(value, leaf) or (
+            isinstance(leaf, str)
+            and len(leaf) > len(str(value))
+            and _in_text(value, leaf)
+        )
+        if found and field_path not in fields:
             fields.append(field_path)
     return fields
 
@@ -1477,6 +1535,237 @@ def distill_tool_actions(
             ActionCandidate(name, {}, {}, observations=len(steps), tool=evidence)
         )
     return candidates
+
+
+# ---------------------------------------------------------------------------
+# OpenTelemetry GenAI spans
+# ---------------------------------------------------------------------------
+
+#: The GenAI span attributes holding a model call's messages and tools.
+_GENAI_INPUT = "gen_ai.input.messages"
+_GENAI_OUTPUT = "gen_ai.output.messages"
+_GENAI_TOOLS = "gen_ai.tool.definitions"
+
+
+def traces_from_genai(spans: Iterable[Any] | Mapping[str, Any]) -> list[Trace]:
+    """Rebuild one :class:`Trace` per conversation from model-call spans.
+
+    Most agents, LangGraph or not, are traced at the model call, as the
+    OpenTelemetry GenAI conventions describe: one span per call, with the
+    conversation so far in ``gen_ai.input.messages`` and the reply in
+    ``gen_ai.output.messages``.  This reads such spans, so
+    :func:`tool_steps` and :func:`distill_tool_actions` work on any agent
+    exported that way.  (:func:`traces_from_otel` reads LangGraph's node
+    spans instead.)
+
+    *spans* are OpenTelemetry SDK spans, an OTLP JSON export, OTLP span
+    objects, or span records as JSON (``trace_id`` / ``span_id`` /
+    ``start_time`` / ``attributes`` / ``status``, top level or under
+    ``context`` as ``ReadableSpan.to_json()`` writes them).  Spans without
+    GenAI messages are ignored.
+
+    * **A conversation** is the model calls of one trace that start from
+      the same first message, so a sub-agent or a simulated user traced
+      alongside gives a trace of its own.
+    * **Its messages** are merged from every call: each repeats the
+      conversation so far, so spans sampled away or a history trimmed
+      later lose nothing the other calls hold.
+    * **Message parts** follow the conventions: ``text``, ``tool_call``
+      (``id``, ``name``, ``arguments``) and ``tool_call_response`` (``id``
+      and ``response``, or ``result`` as some exporters write it), in
+      ``user``, ``assistant``, ``tool`` and ``system`` messages.
+    * Each assistant message is a ``model`` step, each tool result a
+      ``tools`` step and each later user message a ``user`` step; a failed
+      model call (error status) is a ``model`` step with its error.
+    * The trace's ``run_id`` is the trace id.
+
+    The messages carry no ids, so each gets one from its content and how
+    many identical messages came before it.
+    """
+    records = [
+        r
+        for r in _otel_spans(spans)
+        if _GENAI_INPUT in r["attributes"] or _GENAI_OUTPUT in r["attributes"]
+    ]
+    records.sort(key=lambda r: (r["start"], r["span_id"]))
+    conversations: dict[tuple[str, Any], list[dict[str, Any]]] = {}
+    last_of_trace: dict[str, tuple[str, Any]] = {}
+    for record in records:
+        first = _genai_messages(record["attributes"].get(_GENAI_INPUT), {})[:1]
+        trace_id = record["trace_id"]
+        group = (
+            (trace_id, first[0]["id"])
+            if first
+            else last_of_trace.get(trace_id, (trace_id, None))
+        )
+        conversations.setdefault(group, []).append(record)
+        last_of_trace[trace_id] = group
+    return [
+        _genai_trace(trace_id, calls) for (trace_id, _), calls in conversations.items()
+    ]
+
+
+def tools_from_genai(spans: Iterable[Any] | Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The tools model-call spans declared (``gen_ai.tool.definitions``).
+
+    Each as ``{"name", "description", "parameters"}``, in order of first
+    appearance, ready for :func:`distill_tool_actions`'s ``tools=``.
+    """
+    found: dict[str, dict[str, Any]] = {}
+    for record in _otel_spans(spans):
+        raw = record["attributes"].get(_GENAI_TOOLS)
+        definitions = _json_or_none(raw) if isinstance(raw, str) else raw
+        for definition in definitions if isinstance(definitions, list) else ():
+            if not isinstance(definition, Mapping):
+                continue
+            function = definition.get("function", definition)
+            name = function.get("name")
+            if not name or name in found:
+                continue
+            found[name] = {
+                "name": name,
+                "description": function.get("description") or "",
+                "parameters": function.get("parameters")
+                or function.get("input_schema")
+                or {"type": "object", "properties": {}},
+            }
+    return list(found.values())
+
+
+def _genai_trace(trace_id: str, calls: Sequence[Mapping[str, Any]]) -> Trace:
+    names: dict[str, str] = {}
+    conversation: list[dict[str, Any]] = []
+    keys: set[Any] = set()
+
+    def key(message: Mapping[str, Any]) -> Any:
+        parsed = _message(message)
+        return None if parsed is None else parsed.key
+
+    failures: list[tuple[int, str]] = []
+    for call in calls:
+        attributes = call["attributes"]
+        inputs = _genai_messages(attributes.get(_GENAI_INPUT), names)
+        at = _merge(conversation, keys, inputs, 0, key)
+        if not inputs:
+            at = len(conversation)
+        if call["error"]:
+            failures.append((at, str(call["error"])))
+            continue
+        counts = Counter(m["id"].rsplit(":", 1)[0] for m in inputs)
+        outputs = _genai_messages(attributes.get(_GENAI_OUTPUT), names, counts)
+        _merge(conversation, keys, outputs, at, key)
+    start = next(
+        (i for i, m in enumerate(conversation) if m["type"] == "ai"),
+        len(conversation),
+    )
+    steps: list[tuple[int, TraceStep]] = []
+    for i in range(start, len(conversation)):
+        message = conversation[i]
+        node = {"ai": "model", "tool": "tools"}.get(message["type"], "user")
+        before = {"messages": conversation[:i]}
+        steps.append((i, TraceStep(node, before, {"messages": [message]})))
+    for at, error in failures:
+        before = {"messages": conversation[:at]}
+        steps.append((at, TraceStep("model", before, {}, error)))
+    steps.sort(key=lambda item: (item[0], item[1].error is None))
+    return Trace(
+        {"messages": conversation[:start]},
+        tuple(step for _, step in steps),
+        {"messages": list(conversation)},
+        None,
+        trace_id,
+    )
+
+
+def _genai_messages(
+    raw: Any, names: dict[str, str], counts: Counter[str] | None = None
+) -> list[dict[str, Any]]:
+    """GenAI messages as LangChain message dicts, each with a stable id.
+
+    ``names`` maps tool call ids to tool names, filled as calls are read;
+    ``counts`` continues the occurrence counts of a preceding list (the
+    input a call's output follows).
+    """
+    messages = _json_or_none(raw) if isinstance(raw, str) else raw
+    seen: Counter[str] = Counter(counts or {})
+    out: list[dict[str, Any]] = []
+
+    def add(message: dict[str, Any]) -> None:
+        call_ids = [c["id"] for c in message.get("tool_calls") or () if c["id"]]
+        if call_ids:
+            # Exporters re-render a reply's text when it comes back as
+            # input (a placeholder for empty text, say); its calls' ids
+            # stay the same.
+            digest = "\n".join(call_ids)
+        else:
+            digest = json.dumps(message, sort_keys=True, default=repr)
+        base = (
+            f"genai:{message['type']}:{hashlib.sha1(digest.encode()).hexdigest()[:16]}"
+        )
+        message["id"] = f"{base}:{seen[base]}"
+        seen[base] += 1
+        out.append(message)
+
+    for message in messages if isinstance(messages, list) else ():
+        if not isinstance(message, Mapping):
+            continue
+        role = message.get("role")
+        texts: list[str] = []
+        calls: list[dict[str, Any]] = []
+        responses: list[Mapping[str, Any]] = []
+        for part in message.get("parts") or ():
+            kind = part.get("type")
+            if kind == "text" and isinstance(part.get("content"), str):
+                texts.append(part["content"])
+            elif kind == "tool_call":
+                arguments = part.get("arguments")
+                if isinstance(arguments, str):
+                    arguments = _json_or_none(arguments)
+                call_id = part.get("id")
+                if call_id is not None:
+                    names[call_id] = str(part.get("name"))
+                calls.append(
+                    {
+                        "name": part.get("name"),
+                        "args": arguments if isinstance(arguments, Mapping) else {},
+                        "id": call_id,
+                        "type": "tool_call",
+                    }
+                )
+            elif kind == "tool_call_response":
+                responses.append(part)
+        text = "\n".join(texts)
+        if role == "assistant":
+            if text or calls:
+                add({"type": "ai", "content": text, "tool_calls": calls})
+            continue
+        for response in responses:
+            call_id = response.get("id")
+            add(
+                {
+                    "type": "tool",
+                    "content": _genai_result(
+                        response.get("response", response.get("result"))
+                    ),
+                    "tool_call_id": call_id,
+                    "name": names.get(call_id) if call_id is not None else None,
+                }
+            )
+        if text and role in ("user", "system"):
+            add({"type": "human" if role == "user" else "system", "content": text})
+    return out
+
+
+def _genai_result(value: Any) -> str:
+    """A tool response as text: content blocks joined, objects as JSON."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(
+            str(block.get("text", "")) if isinstance(block, Mapping) else str(block)
+            for block in value
+        )
+    return "" if value is None else json.dumps(value, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------
@@ -1981,6 +2270,8 @@ __all__ = [
     "render_catalog",
     "replay_fidelity",
     "tool_steps",
+    "tools_from_genai",
+    "traces_from_genai",
     "traces_from_langsmith",
     "traces_from_otel",
     "traces_from_runs",

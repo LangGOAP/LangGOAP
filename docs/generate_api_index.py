@@ -172,6 +172,8 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "ReplayReport",
         "tool_steps",
         "ToolEvidence",
+        "tools_from_genai",
+        "traces_from_genai",
         "ToolStep",
         "Trace",
         "traces_from_langsmith",
