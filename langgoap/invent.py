@@ -109,6 +109,7 @@ __all__ = [
     "apropose_facts",
     "apropose_requirements",
     "conversation_history",
+    "fact_families",
     "invent_facts",
     "label_traces",
     "propose_facts",
@@ -155,6 +156,12 @@ class ProposedFact(BaseModel):
         default=None,
         description="For a fact code cannot decide: a yes/no question a judge "
         "answers from the latest messages. Leave empty when code is given.",
+    )
+    entity: str | None = Field(
+        default=None,
+        description="For a fact about each entity of a kind (each order's "
+        "status), the tool argument that names the entity, e.g. order_id; "
+        "label(history) then returns a dict from entity id to value.",
     )
 
     @field_validator("values", mode="before")
@@ -308,6 +315,11 @@ class FactSpec:
         values: The values it takes (``(True, False)`` for a yes/no fact).
         code: Source of ``label(history)``, for a fact code decides.
         question: For a judged fact, the yes/no question a judge answers.
+        entity: For a fact family, one fact per entity (#294): the tool
+            argument that names the entity (``order_id``).  The labelling
+            function returns ``{entity_id: value}`` and labelled states
+            hold ``name[entity_id]`` keys, which
+            ``distill_actions(families=...)`` binds to each call.
     """
 
     name: str
@@ -315,6 +327,7 @@ class FactSpec:
     values: tuple[Any, ...] = (True, False)
     code: str | None = None
     question: str | None = None
+    entity: str | None = None
     _label: Callable[[list[dict[str, Any]]], Any] | None = field(
         default=None, init=False, repr=False, compare=False
     )
@@ -324,6 +337,8 @@ class FactSpec:
             raise LabellerError(f"{self.name}: give either code or a question")
         if self.question is not None and set(self.values) != {True, False}:
             raise LabellerError(f"{self.name}: a judged fact must be yes/no")
+        if self.question is not None and self.entity is not None:
+            raise LabellerError(f"{self.name}: a judged fact cannot be a family")
         if self.code is not None:
             try:
                 object.__setattr__(self, "_label", _compile(self.code))
@@ -352,10 +367,35 @@ class FactSpec:
             value = self._label(copy.deepcopy([dict(entry) for entry in history]))
         except Exception as exc:
             return None, f"raised {type(exc).__name__}: {exc}"
+        if self.entity is not None:
+            return self._per_entity(value)
         coerced = _coerce(value, self.values)
         if coerced is None:
             return None, f"returned {value!r}, not one of {list(self.values)}"
         return coerced, None
+
+    def _per_entity(self, value: Any) -> tuple[Any, str | None]:
+        """A family's answer: each entity's value; undeclared ones left out."""
+        if not isinstance(value, Mapping):
+            return None, f"returned {value!r}, not a dict of entity values"
+        kept: dict[str, Any] = {}
+        problem = None
+        for entity, raw in value.items():
+            coerced = _coerce(raw, self.values)
+            if coerced is None:
+                problem = problem or (
+                    f"returned {raw!r} for {entity}, not one of {list(self.values)}"
+                )
+                continue
+            kept[str(entity)] = coerced
+        return kept, problem
+
+    def keyed(self, value: Any) -> dict[str, Any]:
+        """A labelled value as state keys: ``{name: value}``, or for a
+        family ``{name[entity]: value}`` per entity."""
+        if self.entity is None:
+            return {self.name: value}
+        return {f"{self.name}[{e}]": v for e, v in (value or {}).items()}
 
     @classmethod
     def from_proposal(cls, proposed: ProposedFact) -> FactSpec:
@@ -372,6 +412,7 @@ class FactSpec:
             values,
             code=proposed.code or None,
             question=None if proposed.code else (proposed.question or None),
+            entity=proposed.entity or None,
         )
 
 
@@ -439,13 +480,30 @@ class _Ask:
 
 
 def _invoke(request: _Ask) -> Any:
-    return request.model.with_structured_output(request.schema).invoke(request.prompt)
+    return _answered(
+        request,
+        request.model.with_structured_output(request.schema).invoke(request.prompt),
+    )
 
 
 async def _ainvoke(request: _Ask) -> Any:
-    return await request.model.with_structured_output(request.schema).ainvoke(
-        request.prompt
+    return _answered(
+        request,
+        await request.model.with_structured_output(request.schema).ainvoke(
+            request.prompt
+        ),
     )
+
+
+def _answered(request: _Ask, answer: Any) -> Any:
+    """``answer``, unless the model gave none: tool-calling structured
+    output returns ``None`` when the model calls no tool, which is a
+    malformed answer like any other."""
+    if answer is None:
+        raise OutputParserException(
+            f"the model returned no {request.schema.__name__} (it called no tool)"
+        )
+    return answer
 
 
 def _render(entry: Mapping[str, Any], limit: int = _RESULT_CHARS) -> str:
@@ -528,7 +586,10 @@ def _label_steps(
         states = []
         for cut in cuts:
             prefix = history[:cut]
-            values = {f.name: f.label(prefix) for f in facts if not f.judged}
+            values: dict[str, Any] = {}
+            for fact in facts:
+                if not fact.judged:
+                    values.update(fact.keyed(fact.label(prefix)))
             for fact in judged:
                 values[fact.name] = cache[_judge_key(_judge_prompt(fact, prefix))]
             states.append(values)
@@ -542,6 +603,7 @@ def _label_steps(
                     before,
                     {k: v for k, v in after.items() if before.get(k) != v},
                     entry["error"],
+                    args=dict(entry["args"] or {}),
                 )
             )
         labelled.append(Trace(states[0], tuple(steps), states[-1], run_id=trace.run_id))
@@ -633,6 +695,14 @@ class Proposal:
     reasoning: str = ""
 
 
+_ENTITY_INSTRUCTIONS = """\
+When the policy speaks of each entity of a kind (an order can be cancelled
+only if *its* status is pending), make the fact a family: set entity to the
+tool argument that names the entity (order_id) and have label(history)
+return a dict from each entity id seen so far to its value. A call is then
+checked against the entity it names, not the last one seen.
+"""
+
 _INSTRUCTIONS = """\
 You design the planning facts for a tool-using agent, so a planner can
 state each tool's preconditions and effects over them.
@@ -687,8 +757,11 @@ def _proposal_prompt(
     budget: int,
     feedback: Sequence[str],
     previous: Sequence[FactSpec] | None = None,
+    entities: bool = False,
 ) -> str:
     parts = [_INSTRUCTIONS.format(budget=budget)]
+    if entities:
+        parts.append(_ENTITY_INSTRUCTIONS)
     if policy:
         parts.append(f"The agent's policy:\n{policy.strip()}")
     if tools:
@@ -716,12 +789,15 @@ def _propose_steps(
     messages: str,
     user_tools: Collection[str],
     previous: Sequence[FactSpec] | None = None,
+    entities: bool = False,
 ) -> Steps[Proposal]:
     histories = [
         conversation_history(t, messages=messages, user_tools=user_tools)
         for t in traces[:sample]
     ]
-    prompt = _proposal_prompt(histories, tools, policy, budget, feedback, previous)
+    prompt = _proposal_prompt(
+        histories, tools, policy, budget, feedback, previous, entities
+    )
     outcome = yield _Ask(model, FactProposal, prompt)
     if isinstance(outcome.error, (ValidationError, OutputParserException)):
         # A malformed answer is a problem to feed back, not a crash.
@@ -858,6 +934,11 @@ the facts and values below.
 """
 
 
+def _lifted(fact: FactSpec) -> str:
+    """How a requirement names the fact: a family by its lifted key."""
+    return fact.name if fact.entity is None else f"{fact.name}[{fact.entity}]"
+
+
 def _tool_name(tool: Any) -> str:
     if isinstance(tool, Mapping):
         return str(tool.get("function", tool).get("name"))
@@ -871,7 +952,7 @@ def _requirement_steps(
     names: Sequence[str],
     policy: str | None,
 ) -> Steps[Requirements]:
-    known = {f.name: f for f in facts}
+    known = {_lifted(f): f for f in facts}
     parts = [_REQUIREMENT_INSTRUCTIONS]
     if policy:
         parts.append(f"The agent's policy:\n{policy.strip()}")
@@ -881,7 +962,8 @@ def _requirement_steps(
     parts.append(
         "The facts:\n"
         + "\n".join(
-            f"- {f.name} ({', '.join(map(repr, f.values))}): {f.description}"
+            f"- {_lifted(f)} ({', '.join(map(repr, f.values))}): {f.description}"
+            + (f" (of the {f.entity} the call names)" if f.entity else "")
             for f in facts
         )
     )
@@ -1060,11 +1142,26 @@ def _feedback(
                     problem = fact.diagnose(history[:cut])[1]
                     if problem is not None:
                         why[problem] += 1
-        seen = [
-            state.get(fact.name)
+        states = [
+            state
             for trace in labelled
             for state in (trace.initial, *(s.before for s in trace.steps), trace.final)
         ]
+        if fact.entity is not None:
+            if not any(fact.entity in s.args for t in labelled for s in t.steps):
+                lines.append(
+                    f"{fact.name}: no call passes {fact.entity}, so it never binds"
+                )
+            # A family has no key for an entity not seen yet: that is not
+            # a missing value.
+            seen = [
+                v
+                for state in states
+                for k, v in state.items()
+                if k.startswith(f"{fact.name}[")
+            ] or [None]
+        else:
+            seen = [state.get(fact.name) for state in states]
         unknown = sum(v is None for v in seen)
         if seen and unknown == len(seen):
             reasons = "; ".join(p for p, _ in why.most_common(_MAX_REASONS))
@@ -1120,6 +1217,7 @@ def _invent_steps(
     user_tools: Collection[str],
     only: Collection[str] | None,
     requirements: bool,
+    entities: bool,
 ) -> Steps[InventionReport]:
     done: list[InventionRound] = []
     feedback: Sequence[str] = ()
@@ -1131,7 +1229,7 @@ def _invent_steps(
     for _ in range(1 + rounds):
         proposal = yield from _propose_steps(
             model, traces, tools, policy, budget, sample, feedback, messages,
-            user_tools, previous,
+            user_tools, previous, entities,
         )  # fmt: skip
         previous = proposal.facts
         labelled = yield from _label_steps(
@@ -1143,15 +1241,19 @@ def _invent_steps(
             required = yield from _requirement_steps(
                 model, proposal.facts, tools, _names(tools, histories), policy
             )
+        families = fact_families(proposal.facts)
         candidates = distill_actions(
             labelled,
             facts=names,
             requires=None if required is None else required.requires,
+            families=families,
         )
         # Runs that broke a policy requirement are the agent's violations,
         # not the vocabulary's flaws: gate without those requirements, or
         # the round whose prior requires least would look best.
-        report = check_distilled([_unbroken(c) for c in candidates], labelled)
+        report = check_distilled(
+            [_unbroken(c) for c in candidates], labelled, families=families
+        )
         feedback = tuple(_feedback(proposal, histories, labelled, report, candidates))
         done.append(
             InventionRound(
@@ -1179,6 +1281,7 @@ def invent_facts(
     user_tools: Collection[str] = (),
     actions: Collection[str] | None = None,
     requirements: bool = False,
+    entities: bool = False,
 ) -> InventionReport:
     """Propose facts, label ``traces``, induce actions and gate them, then
     feed the problems back for up to ``rounds`` more proposals.
@@ -1189,7 +1292,9 @@ def invent_facts(
     each round also asks ``model`` what the policy requires before each
     tool (:func:`propose_requirements`) and induces with that prior, so
     facts that merely held are not preconditions (#287); refusals no fact
-    explains are fed back.  The other arguments are as for
+    explains are fed back.  With ``entities``, the proposer may make a fact
+    a family, one fact per entity (#294); induction and the gates bind it
+    to each call's arguments.  The other arguments are as for
     :func:`propose_facts`.  Check the
     result on conversations it did not see: a vocabulary explains the
     traces it was fitted on by construction.
@@ -1198,7 +1303,7 @@ def invent_facts(
         _invent_steps(
             model, list(traces), list(tools), policy, judge, rounds, budget, sample,
             {} if cache is None else cache, messages, user_tools, actions,
-            requirements,
+            requirements, entities,
         ),
         _invoke,
     )  # fmt: skip
@@ -1219,16 +1324,23 @@ async def ainvent_facts(
     user_tools: Collection[str] = (),
     actions: Collection[str] | None = None,
     requirements: bool = False,
+    entities: bool = False,
 ) -> InventionReport:
     """Async :func:`invent_facts`."""
     return await drive_async(
         _invent_steps(
             model, list(traces), list(tools), policy, judge, rounds, budget, sample,
             {} if cache is None else cache, messages, user_tools, actions,
-            requirements,
+            requirements, entities,
         ),
         _ainvoke,
     )  # fmt: skip
+
+
+def fact_families(facts: Iterable[FactSpec]) -> dict[str, str]:
+    """The families among ``facts``, as ``distill_actions(families=...)``
+    takes them: fact name -> the argument that names its entity."""
+    return {f.name: f.entity for f in facts if f.entity is not None}
 
 
 def render_facts(facts: Iterable[FactSpec]) -> str:
@@ -1238,6 +1350,8 @@ def render_facts(facts: Iterable[FactSpec]) -> str:
     for fact in facts:
         values = ", ".join(map(repr, fact.values))
         head = f"# {fact.name} ({'judged' if fact.judged else 'code'}): {values}\n# {fact.description}"
+        if fact.entity is not None:
+            head += f"\n# entity: {fact.entity} (one fact per entity)"
         body = fact.code.strip() if fact.code else f"# judge: {fact.question}"
         blocks.append(f"{head}\n{body}")
     return "\n\n\n".join(blocks) + "\n"

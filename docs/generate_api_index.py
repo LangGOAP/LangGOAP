@@ -208,6 +208,7 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "apropose_facts",
         "apropose_requirements",
         "conversation_history",
+        "fact_families",
         "FactProposal",
         "FactSpec",
         "invent_facts",

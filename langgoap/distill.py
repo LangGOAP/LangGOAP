@@ -60,7 +60,7 @@ import re
 import textwrap
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
@@ -96,7 +96,9 @@ class TraceStep:
 
     ``run_id`` is the recorded run behind the step, when the trace was
     read from telemetry (:func:`traces_from_langsmith`): provenance only,
-    not compared.
+    not compared.  ``args`` are the call's arguments, for a step that is a
+    tool call (:func:`~langgoap.invent.label_traces`): what entity-keyed
+    facts bind to (``distill_actions(families=...)``).
     """
 
     node: str
@@ -104,6 +106,7 @@ class TraceStep:
     update: Mapping[str, Any]
     error: str | None = None
     run_id: str | None = field(default=None, compare=False, repr=False)
+    args: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -988,12 +991,85 @@ def _data_keys(runs: Mapping[str, list[TraceStep]]) -> set[str]:
 _REFUSED = "refused"
 
 
+def _family(key: str, families: Mapping[str, str]) -> str | None:
+    """The family an entity key like ``order_status[#W1]`` belongs to."""
+    if key.endswith("]"):
+        name = key.split("[", 1)[0]
+        if name in families:
+            return name
+    return None
+
+
+def _entity_key(family: str, entity: Any) -> str:
+    return f"{family}[{entity}]"
+
+
+def _bind(
+    state: Mapping[str, Any], args: Mapping[str, Any], families: Mapping[str, str]
+) -> dict[str, Any]:
+    """``state`` as the call with ``args`` sees it: each family's value for
+    the entity the call names, under the lifted key; other entities gone."""
+    bound = {k: v for k, v in state.items() if _family(k, families) is None}
+    for family, argument in families.items():
+        if argument in args:
+            key = _entity_key(family, args[argument])
+            if key in state:
+                bound[_entity_key(family, argument)] = state[key]
+    return bound
+
+
+def _bind_trace(trace: Trace, families: Mapping[str, str]) -> Trace:
+    steps = tuple(
+        replace(
+            step,
+            before=_bind(step.before, step.args, families),
+            update=_bind(step.update, step.args, families),
+        )
+        for step in trace.steps
+    )
+    return replace(
+        trace,
+        initial=_bind(trace.initial, {}, families),
+        steps=steps,
+        final=_bind(trace.final, {}, families),
+    )
+
+
+def _bound_keys(
+    state: Mapping[str, Any], args: Mapping[str, Any], families: Mapping[str, str]
+) -> dict[str, Any]:
+    """The part of a grounded ``state`` a call with ``args`` binds:
+    globals, and each family's key for the entity the call names."""
+    named = {_entity_key(f, args[a]) for f, a in families.items() if a in args}
+    return {
+        k: v for k, v in state.items() if _family(k, families) is None or k in named
+    }
+
+
+def _ground(
+    lifted: Mapping[str, Any], args: Mapping[str, Any], families: Mapping[str, str]
+) -> dict[str, Any]:
+    """Lifted keys made concrete for a call: ``order_status[order_id]`` is
+    ``order_status[#W1]`` when the call passes ``order_id="#W1"``; left as
+    it is when the call does not pass it (then nothing can match it)."""
+    grounded = {}
+    for key, value in lifted.items():
+        family = _family(key, families)
+        if family is not None:
+            argument = families[family]
+            if key == _entity_key(family, argument) and argument in args:
+                key = _entity_key(family, args[argument])
+        grounded[key] = value
+    return grounded
+
+
 def distill_actions(
     traces: Iterable[Trace],
     *,
     facts: Iterable[str] | None = None,
     requires: Mapping[str, Mapping[str, Any]] | None = None,
     trust: Literal["policy", "runs"] = "policy",
+    families: Mapping[str, str] | None = None,
 ) -> list[ActionCandidate]:
     """Induce one :class:`ActionCandidate` per node from ``traces``.
 
@@ -1036,7 +1112,22 @@ def distill_actions(
 
     Without ``requires``, or for a node it does not name, preconditions
     are the sound ones.
+
+    **Entity-keyed facts.**  ``families`` maps a fact family to the
+    argument that names its entity: ``{"order_status": "order_id"}`` for
+    states holding ``order_status[#W1]``, ``order_status[#W2]``, ....  Each
+    step is read through its call's arguments (:attr:`TraceStep.args`),
+    as lifted SAM binds facts to action parameters (Juba, Le and Stern,
+    KR 2021): ``order_status[order_id]`` is the status of the order the
+    call names.  Facts about other entities do not bind, and neither does
+    a family when the call does not pass its argument.  Preconditions,
+    effects, ``facts`` (by family name) and ``requires`` use the lifted
+    keys; check the catalog with ``replay_fidelity(families=...)``.
     """
+    if families:
+        traces = [_bind_trace(t, families) for t in traces]
+        if facts is not None:
+            facts = [f"{f}[{families[f]}]" if f in families else f for f in facts]
     runs: dict[str, list[TraceStep]] = {}
     failures: dict[str, list[TraceStep]] = {}
     for trace in traces:
@@ -2047,11 +2138,22 @@ class ReplayReport:
 
 
 def replay_fidelity(
-    candidates: Sequence[ActionCandidate], traces: Iterable[Trace]
+    candidates: Sequence[ActionCandidate],
+    traces: Iterable[Trace],
+    *,
+    families: Mapping[str, str] | None = None,
 ) -> ReplayReport:
-    """Check ``candidates`` against ``traces`` (see :class:`ReplayReport`)."""
+    """Check ``candidates`` against ``traces`` (see :class:`ReplayReport`).
+
+    With ``families`` (as for :func:`distill_actions`), the replayed state
+    keeps one key per entity, and each step's candidate is grounded with
+    the step's arguments before it is checked.  The planner cannot use a
+    lifted catalog until it is grounded per entity, so such a replay does
+    not plan: ``reproduced`` stays 0.
+    """
     by_name = {c.name: c for c in candidates}
-    facts = _fact_view(candidates)
+    families = dict(families or {})
+    facts = _fact_view(candidates, families)
     actions = [a for c in candidates for a in c.determinized()]
 
     checked = valid = reproduced = 0
@@ -2074,6 +2176,15 @@ def replay_fidelity(
                 problems.append(f"{where}: no candidate for this node")
                 ok = False
                 continue
+            if families:
+                candidate = replace(
+                    candidate,
+                    preconditions=_ground(candidate.preconditions, step.args, families),
+                    effects=_ground(candidate.effects, step.args, families),
+                    outcomes=tuple(
+                        _ground(o, step.args, families) for o in candidate.outcomes
+                    ),
+                )
             for key, value in candidate.preconditions.items():
                 # A missing key is not None: the planner cannot match it.
                 if key not in state or not strict_equal(state[key], value):
@@ -2084,16 +2195,22 @@ def replay_fidelity(
                     )
                     ok = False
             wrote = facts(step.update)
-            static = {k: wrote[k] for k in candidate.effects if k in wrote}
-            outcome = {k: v for k, v in wrote.items() if k not in candidate.effects}
+            # A call that mentions other entities (a user's reservations)
+            # discovers them: their keys join the state but are no effect
+            # of this call, which only binds the entity it names.
+            own = _bound_keys(wrote, step.args, families) if families else wrote
+            static = {k: own[k] for k in candidate.effects if k in own}
+            outcome = {k: v for k, v in own.items() if k not in candidate.effects}
             # Without outcomes, any write beyond the effects is unexplained.
             if not _same(static, candidate.effects) or not any(
                 _same(outcome, known) for known in candidate.outcomes or ({},)
             ):
-                problems.append(f"{where}: wrote {wrote!r}, never observed")
+                problems.append(f"{where}: wrote {own!r}, never observed")
                 ok = False
             state.update(wrote)
         valid += ok
+        if families:
+            continue  # a lifted catalog is planned once grounded
 
         goal = _trace_goal(start, facts(trace.final))
         if not goal:
@@ -2119,16 +2236,24 @@ def replay_fidelity(
 
 def _fact_view(
     candidates: Sequence[ActionCandidate],
+    families: Mapping[str, str] | None = None,
 ) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
-    """The planning facts of a state, as the candidates model them."""
+    """The planning facts of a state, as the candidates model them (with
+    ``families``, every entity's key of a family too)."""
     fact_keys = {
         k
         for c in candidates
         for k in (*c.preconditions, *c.effects, *(k for o in c.outcomes for k in o))
     }
 
+    families = families or {}
+
     def facts(state: Mapping[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in state.items() if k in fact_keys and _hashable(v)}
+        return {
+            k: v
+            for k, v in state.items()
+            if (k in fact_keys or _family(k, families) is not None) and _hashable(v)
+        }
 
     return facts
 
@@ -2212,13 +2337,15 @@ def check_distilled(
     fuzz_runs: int = 50,
     fuzz_seed: int | None = None,
     fuzz_kwargs: Mapping[str, Any] | None = None,
+    families: Mapping[str, str] | None = None,
 ) -> DistillReport:
     """Run the gates a distilled catalog must pass before it is trusted.
 
     Each trace is a *scenario*: its start facts, and as the goal either
     *goal* or the facts the trace changed.  The gates:
 
-    * **replay** (always): :func:`replay_fidelity` on *traces*;
+    * **replay** (always): :func:`replay_fidelity` on *traces* (with
+      ``families`` for a lifted catalog);
     * **lint** (``lint=True``): ``validate_domain`` on the determinized
       catalog, once per scenario.  An error from any scenario is reported
       (a goal no action sets, an unsatisfiable condition); a start-dependent
@@ -2249,7 +2376,7 @@ def check_distilled(
                 'check_distilled(fuzz=True) needs Hypothesis: pip install "langgoap[fuzz]"'
             ) from exc
     trace_list = list(traces)
-    replay = replay_fidelity(candidates, trace_list)
+    replay = replay_fidelity(candidates, trace_list, families=families)
     actions = [a for c in candidates for a in c.determinized()]
     scenarios = _scenarios(candidates, trace_list, goal)
 
