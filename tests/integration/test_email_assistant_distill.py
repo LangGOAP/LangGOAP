@@ -115,13 +115,9 @@ def test_each_tool_the_responder_called_is_one_candidate(
     # that distillation emits one candidate per tool actually observed.
     from email_assistant.eval import email_dataset
 
-    called = {
-        s.tool for t in traces.values() for s in tool_steps(t, respond=None)
-    }
+    called = {s.tool for t in traces.values() for s in tool_steps(t, respond=None)}
     expected = {
-        tool
-        for n in EMAILS
-        for tool in email_dataset.expected_tool_calls[n - 1]
+        tool for n in EMAILS for tool in email_dataset.expected_tool_calls[n - 1]
     }
     assert {tool.lower() for tool in called} == {tool.lower() for tool in expected}
     assert called <= TOOLS
