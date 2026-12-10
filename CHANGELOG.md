@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Goals inferred from traces (`langgoap.goal_inference.infer_goals`, #271). A distilled catalog is half a planning model; this proposes the other half.
+  - The candidates are the closed sets of what successful runs changed: their end state less their start.
+  - A candidate that a failed run also reached is too weak, and is rejected along with the runs that reject it. Success defaults to "no error"; pass `succeeded=` to use an evaluator score or feedback.
+  - Goals are chosen greedily by how many runs they explain. What only some of a goal's runs changed is reported as a side effect, not required.
+  - Given the catalog (`candidates=`), the planner checks each goal from every run's start. `plannable` is the share of runs it reaches, and `optimality` is the optimal plan's cost over what the run spent (goal recognition as planning, Ramírez & Geffner 2009/2010). A low score flags a goal or a catalog that doesn't explain the agent's route.
+  - Accepted on a real `StateGraph` with three goals, where failed runs reject `logged_in == True`.
 - Preconditions from a policy (`distill_actions(requires=..., trust=...)`, #287). By default, induction keeps every fact that held each time a node ran (SAM's sound model, Stern & Juba 2017). It is sound but rarely minimal: a lookup that only ever ran before login comes out requiring `logged_in == False`. `requires` maps node names to the fact values the policy says they need, and preconditions are chosen around it, as in the version-space learners ASCAL (Aineto & Scala, KR 2024) and OLAM (IJCAI 2021):
   - Facts that held but that the policy doesn't name go to `ActionCandidate.dropped`.
   - Each refused run (an error that reads as a refusal) must stay explained by a precondition false at the time. A fact only one refusal points to is added even if the policy forgot it. A refusal no fact explains goes to `ActionCandidate.unexplained`, which signals that the vocabulary is missing a fact.

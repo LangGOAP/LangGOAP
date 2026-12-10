@@ -197,6 +197,11 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
     "langgoap.goals": (
         "Goal",
     ),
+    "langgoap.goal_inference": (
+        "GoalCandidate",
+        "GoalReport",
+        "infer_goals",
+    ),
     "langgoap.invent": (
         "ainvent_facts",
         "alabel_traces",
