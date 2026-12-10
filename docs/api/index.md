@@ -317,6 +317,18 @@ Constants:
 
 - `langgoap.fuzz.FAULTS` (`tuple`)
 
+### `langgoap.goal_inference`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.goal_inference.GoalCandidate
+   langgoap.goal_inference.GoalReport
+   langgoap.goal_inference.infer_goals
+```
+
 ### `langgoap.goals`
 
 ```{eval-rst}
