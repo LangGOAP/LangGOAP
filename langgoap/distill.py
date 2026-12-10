@@ -342,6 +342,12 @@ def traces_from_otel(
     The spans become runs and go through :func:`traces_from_runs`, so the
     traces are what :func:`record_trace` would have recorded; each step's
     ``run_id`` is its span id (hex).
+
+    .. note:: LangSmith's OTel mode can leave a span out of the export
+       (seen through langsmith 0.16.10, #284): when a run's start and end
+       are drained in different batches, the end is handled first and the
+       span is never ended.  That node run is then missing from the trace.
+       OpenInference's instrumentation does not have this problem.
     """
     return traces_from_runs([_SpanRun.of(s) for s in _otel_spans(spans)], keys=keys)
 
