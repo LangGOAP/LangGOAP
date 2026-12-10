@@ -28,3 +28,10 @@ Changes from the source, made by `traces[].spans` selection only:
   repeats the conversation so far, so the last one holds it all).
 
 Span contents are otherwise unchanged.
+
+## `fact_invention_proposer.json`, `fact_invention_judge.json`
+
+gpt-4.1's fact proposals and gpt-4o-mini's verdicts for `fact_invention.py`,
+run on the conversations above and recorded once. The judge cassette keeps
+only request keys, not the prompts. Re-record with
+`python -m tutorial_examples.fact_invention`.

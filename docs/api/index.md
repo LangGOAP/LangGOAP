@@ -428,6 +428,31 @@ Constants:
    langgoap.interpreter.InterpretedObjective
 ```
 
+### `langgoap.invent`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.invent.ainvent_facts
+   langgoap.invent.alabel_traces
+   langgoap.invent.apropose_facts
+   langgoap.invent.conversation_history
+   langgoap.invent.FactProposal
+   langgoap.invent.FactSpec
+   langgoap.invent.invent_facts
+   langgoap.invent.InventionReport
+   langgoap.invent.InventionRound
+   langgoap.invent.label_traces
+   langgoap.invent.LabellerError
+   langgoap.invent.Proposal
+   langgoap.invent.propose_facts
+   langgoap.invent.ProposedFact
+   langgoap.invent.render_facts
+   langgoap.invent.Verdict
+```
+
 ### `langgoap.lint`
 
 ```{eval-rst}
