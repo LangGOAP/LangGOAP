@@ -381,6 +381,13 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "NumericEffect",
         "Predicate",
     ),
+    "langgoap.posterior": (
+        "ActionPosterior",
+        "BayesianSnapshot",
+        "build_bayesian_snapshot",
+        "PosteriorTransitionModel",
+        "Priors",
+    ),
     "langgoap.qos": (
         "ActionTimeoutError",
         "DEFAULT_RETRY_POLICY",
