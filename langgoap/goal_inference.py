@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from langgoap.distill import ActionCandidate, Trace, _fact_view, _trace_goal
@@ -84,6 +84,10 @@ class GoalCandidate:
             does not need, above 1 when the run was cheaper than any plan
             (the catalog is missing a shortcut).  ``None`` without a
             catalog or a plannable trace.
+        unmodelled: With a catalog, what every trace it explains also
+            changed outside the catalog's facts (a refund in a payment
+            history the catalog treats as data): part of what the runs did,
+            but nothing the planner can aim at.
     """
 
     conditions: dict[str, Any]
@@ -92,6 +96,7 @@ class GoalCandidate:
     rejected_by: tuple[int, ...] = ()
     plannable: float | None = None
     optimality: float | None = None
+    unmodelled: dict[str, Any] = field(default_factory=dict)
 
     @property
     def goal(self) -> GoalSpec:
@@ -186,6 +191,14 @@ def infer_goals(
         goal = GoalCandidate(_facts(conditions), covered, side_effects)
         if candidates is not None:
             goal = _score(goal, traces, candidates, view)
+            outside = frozenset.intersection(
+                *(
+                    _achievement(_every(traces[i].initial), _every(traces[i].final))
+                    - achieved[i]
+                    for i in covered
+                )
+            )
+            goal = replace(goal, unmodelled=_facts(outside))
         goals.append(goal)
     return GoalReport(
         tuple(goals),
@@ -213,6 +226,10 @@ def _view(
         }
 
     return view
+
+
+def _every(state: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in state.items() if _hashable(v)}
 
 
 def _hashable(value: Any) -> bool:

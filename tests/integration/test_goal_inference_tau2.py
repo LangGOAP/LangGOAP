@@ -28,11 +28,10 @@ from tutorial_examples.retail_support import (
 
 from langgoap.distill import (
     Trace,
-    TraceStep,
     backfill,
     distill_actions,
+    observed_records,
     record_trace,
-    tool_steps,
 )
 from langgoap.goal_inference import GoalReport, infer_goals
 
@@ -83,17 +82,7 @@ def _observed(name: str) -> Trace:
     """One trace per scenario, over observed facts, every turn included."""
     agent = build_support_agent(replay_model(), checkpointer=InMemorySaver())
     turns = run_scenario(agent, name, run=record_trace)
-    state: dict[str, Any] = {}
-    steps = []
-    for turn in turns:
-        for call in tool_steps(turn, respond=None):
-            update = _facts(call.result) if call.error is None else {}
-            update = {k: v for k, v in update.items() if state.get(k) != v}
-            steps.append(
-                TraceStep(call.tool, dict(state), update, call.error, args=call.args)
-            )
-            state.update(update)
-    return Trace({}, tuple(steps), dict(state))
+    return observed_records(turns, records={"order": "order_id", "user": "user_id"})
 
 
 def _return_reference(trace: Trace) -> list[tuple[str, dict[str, Any]]]:
@@ -170,42 +159,56 @@ def _scores(
     return out
 
 
-def test_every_recovered_condition_is_in_the_ground_truth(
+def test_recovered_conditions_against_the_ground_truth(
     runs: dict[str, Trace], report: GoalReport
 ) -> None:
-    """Pre-registered H1, precision half: met (1.000 against a 0.90 bar)."""
-    scores = _scores(runs, report)
-    hits = sum(h for h, _, _ in scores.values())
-    assert hits / sum(g for _, g, _ in scores.values()) >= PRECISION_BAR == 0.90
-    assert all(h == g for h, g, _ in scores.values())
+    """The pre-registered H1 bars (0.90 each) are **missed**: precision
+    0.857, recall 0.667 (first run, before #299: 1.000 and 0.333).
 
-
-def test_recall_is_what_backfill_and_the_catalog_leave(
-    runs: dict[str, Trace], report: GoalReport
-) -> None:
-    """Pre-registered H1, recall half: **missed** (0.333 against 0.90).
-
-    Each scenario recovers its order's status and nothing else.  The other
-    target fields are lost for two reasons recorded on #271 and #299:
-
-    * ``cancel_reason``, ``return_items`` and ``return_payment_method_id``
-      are first seen in the write's own result (the order read before had
-      no such key), so :func:`backfill` assumes they held all along;
-    * the refund in ``payment_history`` is recovered without a catalog,
-      but distillation treats it as data, not a planning fact, and goals
-      over a catalog keep only its facts.
-
-    The follow-up (absence in an observed record as evidence) will raise
-    this; update the expectation then, not the bar.
+    * The one wrong condition is the agent's, not the inference's: in
+      ``cancel_luggage`` the recorded agent passed the reason "ordered by
+      mistake" (the user's words) where τ²'s reference says "no longer
+      needed", and the goal reports what the run did.
+    * The missed conditions are the refunds in ``payment_history``:
+      distillation treats them as data, so they are reported as
+      ``unmodelled`` instead of as goal conditions.
     """
     scores = _scores(runs, report)
     assert scores == {
-        "return_mouse": (1, 1, 3),
-        "cancel_laptop": (1, 1, 3),
-        "cancel_luggage": (1, 1, 3),
+        "return_mouse": (3, 3, 3),
+        "cancel_laptop": (2, 2, 3),
+        "cancel_luggage": (1, 2, 3),
     }
     hits = sum(h for h, _, _ in scores.values())
-    assert hits / sum(t for _, _, t in scores.values()) < RECALL_BAR
+    precision = hits / sum(g for _, g, _ in scores.values())
+    recall = hits / sum(t for _, _, t in scores.values())
+    assert precision < PRECISION_BAR and recall < RECALL_BAR
+
+
+def test_the_wrong_reason_is_what_the_agent_sent(
+    runs: dict[str, Trace], report: GoalReport
+) -> None:
+    got = _recovered(report, list(runs).index("cancel_luggage"))
+    assert got["order_cancel_reason[#W3361211]"] == "ordered by mistake"
+    cancel = next(
+        s
+        for s in runs["cancel_luggage"].steps
+        if s.node == "cancel_pending_order" and s.error is None
+    )
+    assert cancel.args["reason"] == "ordered by mistake"
+
+
+def test_the_refunds_are_reported_as_unmodelled(
+    runs: dict[str, Trace], report: GoalReport
+) -> None:
+    for name, order in (
+        ("cancel_laptop", "#W2417020"),
+        ("cancel_luggage", "#W3361211"),
+    ):
+        index = list(runs).index(name)
+        (goal,) = [g for g in report.goals if index in g.support]
+        history = json.loads(goal.unmodelled[f"order_payment_history[{order}]"])
+        assert history[-1]["transaction_type"] == "refund"
 
 
 def test_a_run_that_changed_nothing_has_no_goal(
@@ -226,3 +229,4 @@ def test_the_cancellations_name_the_order_and_its_reason(
 ) -> None:
     got = _recovered(report, list(runs).index("cancel_laptop"))
     assert got["order_status[#W2417020]"] == "cancelled"
+    assert got["order_cancel_reason[#W2417020]"] == "no longer needed"
