@@ -326,6 +326,15 @@ def _turns(name: str) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     return [({"messages": [HumanMessage(text)]}, config) for text in SCENARIOS[name]]
 
 
+def _same_message_counts(imported: list[Trace], recorded: list[Trace]) -> None:
+    def counts(trace: Trace) -> list[tuple[str, int]]:
+        return [(s.node, len(s.before.get("messages", []))) for s in trace.steps]
+
+    assert [counts(t) for t in imported] == [counts(t) for t in recorded]
+    # Some step ran as Send tasks only (the parallel lookups).
+    assert any(n == "tools" and k > 2 for t in imported for n, k in counts(t))
+
+
 class TestFromTelemetry:
     def test_langsmith_runs_give_the_same_tool_steps(
         self, traces: dict[str, list[Trace]]
@@ -352,6 +361,28 @@ class TestFromTelemetry:
         imported = traces_from_otel(spans)
         recorded = _all(traces)
         assert [tool_steps(t) for t in imported] == [tool_steps(t) for t in recorded]
+
+    def test_parallel_tool_calls_see_the_whole_conversation(
+        self, traces: dict[str, list[Trace]]
+    ) -> None:
+        """The tools step after a parallel tool call is a superstep of Send
+        tasks only; its before is rebuilt with the messages reducer (#283)."""
+        agent = build_support_agent(replay_model(), checkpointer=InMemorySaver())
+        roots = [_collect(agent, t, c) for t, c in _turns("cancel_laptop")]
+        imported = traces_from_langsmith(
+            FakeLangSmith("s", roots), "s", keys=("messages",)
+        )
+        _same_message_counts(imported, traces["cancel_laptop"])
+
+    @CONVENTIONS
+    def test_otel_parallel_tool_calls_see_the_whole_conversation(
+        self, export: Exporter, traces: dict[str, list[Trace]]
+    ) -> None:
+        agent = build_support_agent(replay_model(), checkpointer=InMemorySaver())
+        imported = traces_from_otel(
+            export(agent, _turns("cancel_laptop")), keys=("messages",)
+        )
+        _same_message_counts(imported, traces["cancel_laptop"])
 
     @CONVENTIONS
     def test_a_later_turn_starts_from_the_whole_conversation(
