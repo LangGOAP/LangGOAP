@@ -11,7 +11,7 @@ router candidate and one candidate per tool the responder called.
 Live: needs ``OPENAI_API_KEY``, network access and the ``langchain``
 package, which LangGOAP does not depend on::
 
-    uv run --with "langchain>=1" pytest -m api tests/integration/test_email_assistant_distill.py
+    uv run --with "langchain>=1" --with html2text pytest -m api tests/integration/test_email_assistant_distill.py
 """
 
 from __future__ import annotations
