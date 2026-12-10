@@ -381,6 +381,15 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "NumericEffect",
         "Predicate",
     ),
+    "langgoap.optimization": (
+        "aoptimize",
+        "catalog_hash",
+        "dominates",
+        "OBJECTIVES",
+        "optimize",
+        "OptimizationReport",
+        "TrialResult",
+    ),
     "langgoap.posterior": (
         "ActionPosterior",
         "BayesianSnapshot",

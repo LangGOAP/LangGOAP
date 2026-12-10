@@ -75,6 +75,7 @@ CATALOG: dict[str, list[str]] = {
         "temporal_match_cellar.ipynb",
         "flexible_job_shop.ipynb",
         "supply_chain_disruption_mediator.ipynb",
+        "supply_chain_what_if.ipynb",
         "code_review_agent_mcp_deployment.ipynb",
         "from_routing_graphs_to_goap.ipynb",
     ],
