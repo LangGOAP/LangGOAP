@@ -266,6 +266,7 @@ Constants:
    langgoap.distill.ActionCandidate
    langgoap.distill.arecord_trace
    langgoap.distill.ArgumentSource
+   langgoap.distill.backfill
    langgoap.distill.check_distilled
    langgoap.distill.DataDependency
    langgoap.distill.distill_actions

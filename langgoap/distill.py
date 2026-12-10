@@ -2258,6 +2258,50 @@ def _fact_view(
     return facts
 
 
+def backfill(trace: Trace) -> Trace:
+    """``trace`` with each fact holding from the start until first observed.
+
+    A trace labelled from what an agent saw (tool results) has no value for
+    a fact before the agent first looked: an order's status appears when
+    the order is read, as if the lookup had set it.  Under the frame
+    assumption a fact persists until something changes it, so its first
+    observed value held all along: ``backfill`` puts it in the initial
+    state and every earlier step's state, and a step that only showed what
+    already held writes nothing.  Goals (:func:`~langgoap.goal_inference.\
+infer_goals`) and preconditions then see changes, not discoveries.
+
+    A fact first seen right after a step changed it is back-filled with the
+    changed value, and the change is lost: read before you write, as most
+    agent policies require, or record the earlier value.
+    """
+    first: dict[str, Any] = {}
+
+    def see(state: Mapping[str, Any]) -> None:
+        for key, value in state.items():
+            first.setdefault(key, value)
+
+    see(trace.initial)
+    for step in trace.steps:
+        see(step.before)
+        see(step.update)
+    see(trace.final)
+
+    def filled(state: Mapping[str, Any]) -> dict[str, Any]:
+        return {**first, **state}
+
+    steps = []
+    for step in trace.steps:
+        before = filled(step.before)
+        update = {k: v for k, v in step.update.items() if before.get(k) != v}
+        steps.append(replace(step, before=before, update=update))
+    return replace(
+        trace,
+        initial=filled(trace.initial),
+        steps=tuple(steps),
+        final=filled(trace.final),
+    )
+
+
 def _trace_goal(start: Mapping[str, Any], end: Mapping[str, Any]) -> dict[str, Any]:
     """The facts a trace changed: its end state, less what held at the start.
 
@@ -2643,6 +2687,7 @@ def _value_source(key: str, value: Any, imports: set[str]) -> str:
 
 
 __all__ = [
+    "backfill",
     "ActionCandidate",
     "ArgumentSource",
     "DataDependency",
