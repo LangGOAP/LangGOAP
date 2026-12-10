@@ -2258,6 +2258,86 @@ def _fact_view(
     return facts
 
 
+def observed_records(
+    turns: Trace | Sequence[Trace],
+    records: Mapping[str, str],
+    *,
+    schema: Mapping[str, Iterable[str]] | None = None,
+    messages: str = "messages",
+    user_tools: Collection[str] = (),
+) -> Trace:
+    """What a message-based agent *saw*, as a trace of entity facts.
+
+    ``turns`` are the traces of one conversation's turns (or one trace).
+    Each tool result that is a record (a dict, or a list of dicts, holding
+    the key ``records`` names for its kind, ``{"order": "order_id"}``)
+    is observed field by field: ``order_status[#W1]``, lists and dicts as
+    canonical JSON.  A record shows its whole content, so a field it lacks
+    is observed **absent** (``None``): every field ``schema`` declares for
+    the kind, or by default every field any record of that kind showed in
+    the conversation.  :func:`backfill` then keeps a field that a later
+    write adds (a cancellation's reason) as a change, since the record read
+    before the write showed it missing.
+
+    Each tool call is a step with its arguments; a failed call observes
+    nothing.
+    """
+    traces = [turns] if isinstance(turns, Trace) else list(turns)
+    calls = [
+        call
+        for trace in traces
+        for call in tool_steps(
+            trace, messages=messages, respond=None, user_tools=user_tools
+        )
+    ]
+    seen = [
+        (call, _records(call.result, records)) if call.error is None else (call, [])
+        for call in calls
+    ]
+    fields: dict[str, set[str]] = {
+        kind: set(declared) for kind, declared in (schema or {}).items()
+    }
+    if schema is None:
+        for _, found in seen:
+            for kind, record in found:
+                fields.setdefault(kind, set()).update(
+                    f for f in record if f != records[kind]
+                )
+    state: dict[str, Any] = {}
+    steps = []
+    for call, found in seen:
+        observed: dict[str, Any] = {}
+        for kind, record in found:
+            entity = record[records[kind]]
+            for name in sorted(fields.get(kind, ())):
+                value = record.get(name)
+                if isinstance(value, (list, dict)):
+                    value = json.dumps(value, sort_keys=True, default=str)
+                observed[f"{kind}_{name}[{entity}]"] = value
+        update = {k: v for k, v in observed.items() if k not in state or state[k] != v}
+        steps.append(
+            TraceStep(call.tool, dict(state), update, call.error, args=dict(call.args))
+        )
+        state.update(update)
+    return Trace({}, tuple(steps), dict(state))
+
+
+def _records(
+    result: Any, records: Mapping[str, str]
+) -> list[tuple[str, dict[str, Any]]]:
+    """The records in a tool result, with their kind."""
+    items = result if isinstance(result, list) else [result]
+    found = []
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        for kind, key in records.items():
+            if key in item:
+                found.append((kind, dict(item)))
+                break
+    return found
+
+
 def backfill(trace: Trace) -> Trace:
     """``trace`` with each fact holding from the start until first observed.
 
@@ -2688,6 +2768,7 @@ def _value_source(key: str, value: Any, imports: set[str]) -> str:
 
 __all__ = [
     "backfill",
+    "observed_records",
     "ActionCandidate",
     "ArgumentSource",
     "DataDependency",

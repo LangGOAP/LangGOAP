@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `distill.observed_records(turns, records={"order": "order_id"})` turns what a message-based agent saw into a trace of entity facts (`order_status[#W1]`). A field that an observed record lacks is observed absent (`None`), so `backfill` keeps a field that a later write adds as a change (#299). With a catalog, `GoalCandidate.unmodelled` keeps what the runs changed outside the catalog's facts (a refund in a payment history), where before it was dropped. On the τ² run below, recall rose from 0.333 to 0.667 and precision went from 1.000 to 0.857. The one wrong condition is the recorded agent's own cancellation reason, which differs from τ²'s reference. The 0.90 bars are still missed.
 - `distill.backfill(trace)`: each observed fact holds from the start until it is first seen (the frame assumption). In traces labelled from what an agent saw, a lookup then reads as no change, and goals and preconditions see changes rather than discoveries. Goals inferred from a ReAct agent's τ²-bench retail runs (#271, pre-registered in `research/experiments/2026-12-09-goal-inference-tau2.md`, test `test_goal_inference_tau2.py`):
   - **precision 1.000** against τ²'s ground-truth end states, and every recovered goal is plannable with the distilled catalog;
   - a run that changed nothing gets no goal;

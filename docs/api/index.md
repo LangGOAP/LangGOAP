@@ -272,6 +272,7 @@ Constants:
    langgoap.distill.distill_actions
    langgoap.distill.distill_tool_actions
    langgoap.distill.DistillReport
+   langgoap.distill.observed_records
    langgoap.distill.record_trace
    langgoap.distill.render_catalog
    langgoap.distill.replay_fidelity
