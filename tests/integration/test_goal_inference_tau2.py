@@ -32,6 +32,7 @@ from langgoap.distill import (
     distill_actions,
     observed_records,
     record_trace,
+    tool_steps,
 )
 from langgoap.goal_inference import GoalReport, infer_goals
 
@@ -78,11 +79,10 @@ def _facts(result: Any) -> dict[str, Any]:
     }
 
 
-def _observed(name: str) -> Trace:
-    """One trace per scenario, over observed facts, every turn included."""
+def _recorded(name: str) -> list[Trace]:
+    """Raw LangGraph traces for one scenario, one trace per user turn."""
     agent = build_support_agent(replay_model(), checkpointer=InMemorySaver())
-    turns = run_scenario(agent, name, run=record_trace)
-    return observed_records(turns, records={"order": "order_id", "user": "user_id"})
+    return run_scenario(agent, name, run=record_trace)
 
 
 def _return_reference(trace: Trace) -> list[tuple[str, dict[str, Any]]]:
@@ -108,10 +108,8 @@ def _return_reference(trace: Trace) -> list[tuple[str, dict[str, Any]]]:
     raise AssertionError("no delivered mouse in the fixture database")
 
 
-def _target(
-    actions: list[tuple[str, dict[str, Any]]], seen: set[str]
-) -> dict[str, Any]:
-    """The reference actions' end state, as facts the agent could observe."""
+def _full_target(actions: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+    """All facts changed by reference actions, including database side effects."""
     before = load_db()
     db = load_db()
     tools = {t.name: t for t in retail_tools(db)}
@@ -124,12 +122,54 @@ def _target(
             for key, value in _facts(record).items():
                 if old.get(key) != value:
                     changed[key] = value
-    return {k: v for k, v in changed.items() if k.split("[")[1].rstrip("]") in seen}
+    return changed
+
+
+def _target(
+    actions: list[tuple[str, dict[str, Any]]], seen: set[str]
+) -> dict[str, Any]:
+    """The pre-registered target projection: changed facts on observed entities."""
+    return {
+        key: value
+        for key, value in _full_target(actions).items()
+        if key.split("[")[1].rstrip("]") in seen
+    }
+
+
+def _executed_target(traces: list[Trace]) -> dict[str, Any]:
+    """Replay successful writes from the recorded agent on a fresh database."""
+    before = load_db()
+    db = load_db()
+    tools = {tool.name: tool for tool in retail_tools(db)}
+    writes = {"cancel_pending_order", "return_delivered_order_items"}
+    for trace in traces:
+        for step in tool_steps(trace):
+            if step.tool in writes and step.error is None:
+                result = tools[step.tool].invoke(dict(step.args))
+                assert result == step.result
+    changed: dict[str, Any] = {}
+    for kind, table in (("order", "orders"), ("user", "users")):
+        for entity, record in db[table].items():
+            old = _facts(before[table][entity])
+            for key, value in _facts(record).items():
+                if old.get(key) != value:
+                    changed[key] = value
+    return changed
 
 
 @pytest.fixture(scope="module")
-def runs() -> dict[str, Trace]:
-    return {name: backfill(_observed(name)) for name in SCENARIOS}
+def raw_runs() -> dict[str, list[Trace]]:
+    return {name: _recorded(name) for name in SCENARIOS}
+
+
+@pytest.fixture(scope="module")
+def runs(raw_runs: dict[str, list[Trace]]) -> dict[str, Trace]:
+    return {
+        name: backfill(
+            observed_records(traces, records={"order": "order_id", "user": "user_id"})
+        )
+        for name, traces in raw_runs.items()
+    }
 
 
 @pytest.fixture(scope="module")
@@ -230,3 +270,53 @@ def test_the_cancellations_name_the_order_and_its_reason(
     got = _recovered(report, list(runs).index("cancel_laptop"))
     assert got["order_status[#W2417020]"] == "cancelled"
     assert got["order_cancel_reason[#W2417020]"] == "no longer needed"
+
+
+def test_full_reference_transitions_include_side_effects(
+    runs: dict[str, Trace],
+    raw_runs: dict[str, list[Trace]],
+) -> None:
+    """Score changed DB fields separately from inferred goals and τ² reward."""
+    matched_fields = 0
+    target_fields = 0
+    for name in ("return_mouse", "cancel_laptop", "cancel_luggage"):
+        trace = runs[name]
+        actions = REFERENCE.get(name) or _return_reference(trace)
+        action, arguments = actions[0]
+        order_id = arguments["order_id"]
+        if action == "cancel_pending_order":
+            keys = {
+                f"order_status[{order_id}]",
+                f"order_cancel_reason[{order_id}]",
+                f"order_payment_history[{order_id}]",
+            }
+        else:
+            keys = {
+                f"order_status[{order_id}]",
+                f"order_return_items[{order_id}]",
+                f"order_return_payment_method_id[{order_id}]",
+            }
+        target = _full_target(actions)
+        assert set(target) == keys
+        actual = _executed_target(raw_runs[name])
+        assert set(actual) == keys
+        matched_fields += sum(actual[key] == value for key, value in target.items())
+        target_fields += len(target)
+        if name != "cancel_luggage":
+            assert actual == target
+        else:
+            reason_key = f"order_cancel_reason[{order_id}]"
+            assert actual[reason_key] == "ordered by mistake"
+            assert target[reason_key] == "no longer needed"
+            assert {
+                key: value for key, value in actual.items() if key != reason_key
+            } == {key: value for key, value in target.items() if key != reason_key}
+        # The simulator must retain the refund transition, even though it is
+        # not a required planning condition in the pre-registered goal metric.
+        if name.startswith("cancel_"):
+            history = json.loads(target[f"order_payment_history[{order_id}]"])
+            assert history[-1]["transaction_type"] == "refund"
+    # Eight of nine changed fields match the reference end states. The sole
+    # mismatch is the agent's cancellation reason on the luggage task. This
+    # field-level score does not include τ²'s communication criterion.
+    assert (matched_fields, target_fields) == (8, 9)
