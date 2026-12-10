@@ -51,6 +51,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   In a pre-registered study (an unannounced 2.5× supplier price rise, 30 seeds × 600 runs), recalibrating from the detected change cut cost per success in the 100 runs after the rise by 3% compared with a fixed 150-run window (CI excluding zero). It detected the rise within 10 runs in 29 of 30 seeds, with 0.1 false alarms per seed.
 
   `build_snapshot(since={(action, stream): moment})` gives one stream of one action a window of its own. Attempts, failures and outcomes follow `"failure"`, the mean cost follows `"cost"`, and durations follow `"duration_ms"`. `ChangeWatch.since()` returns the windows its alerts imply, so after a price change the costs start at the change while the failure record keeps its whole history. Observations from `simulate()` now carry a `recorded_at` on a simulated clock (one minute per run from `SIMULATED_EPOCH`), so these windows work in simulation and the same seed gives the same times. In the same pre-registered study, cutting only the stream that changed recovered 78% of the post-rise loss, where cutting all of an action's history recovered 53%: −0.47 cost per success (USD × 1000), CI [−0.72, −0.23].
+- Posterior calibration (`langgoap.posterior`, #272). `build_bayesian_snapshot` takes the same observations, `by`, `cost_metric` and `since` windows as `build_snapshot`, and returns a `BayesianSnapshot` with the same freeze, version, diff and save/load contract. It holds posteriors instead of point estimates:
+  - failure rates are Beta, so nine clean runs no longer mean a failure rate of 0;
+  - outcomes are Dirichlet;
+  - costs and durations are lognormal (Normal-inverse-gamma on the log scale).
+
+  A context borrows from the action's *other* contexts: `Priors.pooling` pseudo-observations for failure rates and outcomes. For costs it borrows at most that much, less when the contexts' means spread more than their noise explains (moment-estimated, as in a normal hierarchical model). Uses:
+  - `ActionPosterior.failure_interval()` gives exact credible intervals, and `to_markdown()` reports them;
+  - `apply_costs(statistic="q95")` gives risk-averse costs, a quantile of the posterior over each action's expected cost (per success with `account_for_failures`). A thinly measured action pays for its doubt, so a planner that would take a cheap-looking action seen three times takes the well-measured one instead;
+  - `transition_model()` draws outcomes and failures from the posterior predictive for MCTS rollouts.
+
+  Default planning keeps the point snapshot: no pre-registered study has shown posterior costs to plan better as defaults.
 - What-if simulation through the real runtime (`langgoap.simulation`, #272).
   - A `Twin` holds what each action really does: an `ActionTruth` with failure rate, cost, latency and outcomes, fixed or a function of the state. It can be built from a `CalibrationSnapshot` of real runs, per context.
   - A `Scenario` changes that world with deltas, each for a window of runs and optionally under conditions:

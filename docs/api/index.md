@@ -712,6 +712,20 @@ Constants:
 
 - `langgoap.planner.utility.NIRVANA_NAME` (`str`)
 
+### `langgoap.posterior`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.posterior.ActionPosterior
+   langgoap.posterior.BayesianSnapshot
+   langgoap.posterior.build_bayesian_snapshot
+   langgoap.posterior.PosteriorTransitionModel
+   langgoap.posterior.Priors
+```
+
 ### `langgoap.predicates`
 
 ```{eval-rst}
