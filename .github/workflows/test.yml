@@ -76,7 +76,9 @@ jobs:
 
       - name: Run API tests
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' && env.OPENAI_API_KEY != ''
-        run: uv run python -m pytest -m "api" --log-level=CRITICAL
+        # The optional agents-from-scratch subject imports html2text for its
+        # Gmail utilities, though the test dataset uses plain-text emails.
+        run: uv run --with html2text python -m pytest -m "api" --log-level=CRITICAL
 
       - name: Verify coverage file
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
