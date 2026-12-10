@@ -59,7 +59,7 @@ import math
 import re
 import textwrap
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from operator import attrgetter
@@ -1333,14 +1333,17 @@ def _matches(value: Any, message: _Message) -> list[str | None]:
 
 
 def _sources_of(
-    args: Mapping[str, Any], earlier: Sequence[tuple[int, _Message]]
+    args: Mapping[str, Any],
+    earlier: Sequence[tuple[int, _Message]],
+    user_tools: Collection[str] = (),
 ) -> tuple[ArgumentSource, ...]:
     found: list[ArgumentSource] = []
     for argument, value in _leaves(args):
         if not _specific(value):
             continue
         for position, message in earlier:
-            source = "user" if message.type == "human" else str(message.name)
+            from_user = message.type == "human" or message.name in user_tools
+            source = "user" if from_user else str(message.name)
             for field_path in _matches(value, message):
                 found.append(
                     ArgumentSource(argument, value, source, field_path, position)
@@ -1349,7 +1352,11 @@ def _sources_of(
 
 
 def tool_steps(
-    trace: Trace, *, messages: str = "messages", respond: str | None = RESPOND
+    trace: Trace,
+    *,
+    messages: str = "messages",
+    respond: str | None = RESPOND,
+    user_tools: Collection[str] = (),
 ) -> tuple[ToolStep, ...]:
     """The tool calls in a message-based agent's trace, as steps.
 
@@ -1371,8 +1378,23 @@ def tool_steps(
     :data:`MIN_SPECIFIC_LENGTH` characters long with a digit, symbol or
     space, or numbers with :data:`MIN_SPECIFIC_DIGITS` significant digits,
     are matched: ``"yes"`` or ``2`` would match anything.
+
+    ``user_tools`` names the tools an agent talks to its user through, for
+    harnesses where the agent cannot answer directly (a ``message`` or
+    ``ask_user`` tool whose result is the user's reply).  A call to one is
+    a ``respond`` step whose result is the text sent; its result is the
+    user speaking: a source named ``"user"`` and the start of a turn.  User
+    messages after the agent's first message then start no turn, since in
+    such harnesses they carry the harness's own instructions.
     """
     conversation, written = _conversation(trace, messages)
+    user_calls = {
+        call.get("id")
+        for m in conversation
+        if m.type == "ai"
+        for call in m.tool_calls
+        if call.get("name") in user_tools
+    }
     results = {
         m.tool_call_id: (i, m)
         for i, m in enumerate(conversation)
@@ -1382,7 +1404,12 @@ def tool_steps(
     superstep = turn = -1
     for position, message in enumerate(conversation):
         if message.type == "human":
-            turn += 1
+            if not user_tools or superstep < 0:
+                turn += 1
+            continue
+        if message.type == "tool" and message.tool_call_id in user_calls:
+            if _tool_result(message)[1] is None:
+                turn += 1
             continue
         if message.type != "ai":
             continue
@@ -1416,6 +1443,22 @@ def tool_steps(
             result, error = None, None
             if call_id in results:
                 result, error = _tool_result(results[call_id][1])
+            if call_id in user_calls:
+                if respond is not None:
+                    steps.append(
+                        ToolStep(
+                            respond,
+                            {},
+                            _sent_text(args),
+                            error,
+                            None if error is None else _error_kind(error),
+                            call_id,
+                            position,
+                            superstep,
+                            max(turn, 0),
+                        )
+                    )
+                continue
             steps.append(
                 ToolStep(
                     str(call.get("name")),
@@ -1427,10 +1470,21 @@ def tool_steps(
                     position,
                     superstep,
                     max(turn, 0),
-                    _sources_of(args, earlier),
+                    _sources_of(args, earlier, user_tools),
                 )
             )
     return tuple(steps)
+
+
+def _sent_text(args: Mapping[str, Any]) -> str:
+    """What a call to a user tool sent: its ``content`` (or only) string
+    argument, else its arguments as JSON."""
+    texts = [v for v in args.values() if isinstance(v, str)]
+    if isinstance(args.get("content"), str):
+        return str(args["content"])
+    if len(texts) == 1:
+        return texts[0]
+    return json.dumps(dict(args), ensure_ascii=False, default=repr)
 
 
 def _shape(result: Any) -> str:
@@ -1484,6 +1538,7 @@ def distill_tool_actions(
     tools: Iterable[Any] = (),
     messages: str = "messages",
     respond: str | None = RESPOND,
+    user_tools: Collection[str] = (),
 ) -> list[ActionCandidate]:
     """One :class:`ActionCandidate` per tool a message-based agent called.
 
@@ -1498,7 +1553,8 @@ def distill_tool_actions(
     takes) adds each tool's own description and argument schema, so the
     contract sits next to the evidence in :func:`render_catalog`.  Model
     turns that call no tool are one more candidate named ``respond``
-    (``None`` leaves them out).  Candidates come in order of first call.
+    (``None`` leaves them out); ``user_tools`` is passed to
+    :func:`tool_steps`.  Candidates come in order of first call.
     """
     contracts = {}
     for tool in tools:
@@ -1506,7 +1562,9 @@ def distill_tool_actions(
         contracts[name] = (description, schema)
     by_tool: dict[str, list[ToolStep]] = {}
     for trace in traces:
-        for step in tool_steps(trace, messages=messages, respond=respond):
+        for step in tool_steps(
+            trace, messages=messages, respond=respond, user_tools=user_tools
+        ):
             by_tool.setdefault(step.tool, []).append(step)
     candidates = []
     for name, steps in by_tool.items():

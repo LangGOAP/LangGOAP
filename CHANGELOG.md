@@ -115,6 +115,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `tool_steps` also matches an argument value found inside a text field of a structured result (a customer's reply in `{"message": "..."}`), and reads `MCP error ...` results as failed calls (a closed connection is `transient`).
   - Acceptance on seven real τ²-bench retail conversations of Claude Opus 4.5 and Gemini 3 Pro from Exgentic's agent-llm-traces dataset (CDLA-Permissive-2.0), with expectations read off the raw spans. They show, among others, a Gemini run that looked orders up before authenticating the customer. `basics/distill_tool_actions.ipynb` gains a section on them.
 
+- `tool_steps(user_tools=...)` and `distill_tool_actions(user_tools=...)` name the tools an agent talks to its user through, for harnesses where it cannot answer directly (a `message` or `ask_user` tool whose result is the user's reply; #282). A call to one is a `respond` step whose result is the text sent. Its result counts as the user speaking: values in it have `"user"` as their source, and it starts a turn. User-role messages after the agent's first message then start no turn, since such harnesses use them for their own instructions.
+
 ### Changed
 
 - The `mcp` extra accepts mcp 2 (`mcp>=1.10,<3`). `langgoap mcp` and
