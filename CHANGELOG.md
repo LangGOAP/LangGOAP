@@ -152,6 +152,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A tool error that reports insufficient funds (`Not enough balance in payment method ...`, from τ²-bench airline) is now a `refused` outcome, not a generic `error` (#285). The environment refused on state, so it is evidence about a precondition, not noise. Airline and telecom conversations from the same dataset as the retail fixture now test `traces_from_genai` and `distill_tool_actions` on two more tool sets.
 - `traces_from_runs`, `traces_from_langsmith` and `traces_from_otel` rebuild the state before a superstep of `Send` tasks only with the reducer the recorded states show (#283). Such a superstep is a ReAct agent's parallel tool calls, and no node in it records the full state. A list key that a reducer appends to, `messages` say, was overwritten there, so the `tools` step saw only the last model message where `record_trace` shows the whole conversation. A key accumulates when a recorded value, followed by every update written to it since, is the next recorded value.
 - A trace read from recorded runs or spans (`traces_from_runs`, `traces_from_otel`) starts from the state the first node saw, with the invocation's input only filling in keys that node did not see. Before, the input overrode it, so on a later turn of a thread the initial `messages` held only the new message instead of the whole conversation.
 - A calibration snapshot's mean cost is summed with `math.fsum`, so the
