@@ -246,12 +246,14 @@ def traces_from_runs(
     The runs went through JSON: an enum or message comes back as its
     serialized form, so the fact/data split can differ from a
     :func:`record_trace` of the same run when the state holds such values.
-    Two more differences: a node's recorded input includes managed values
-    (``remaining_steps``), which ``keys`` can leave out; and a superstep
-    of ``Send`` tasks only (a ReAct agent's parallel tool calls) shows no
-    node the full state, so its ``before`` is rebuilt by assignment and a
-    reducer-merged key there (``messages``) holds only the last update.
-    :func:`tool_steps` reads such traces the same either way.
+    One more difference: a node's recorded input includes managed values
+    (``remaining_steps``), which ``keys`` can leave out.
+
+    A superstep of ``Send`` tasks only (a ReAct agent's parallel tool
+    calls) shows no node the full state, so its ``before`` is rebuilt from
+    the updates.  A list key that the recorded states show a reducer
+    appending to (``messages``, ``Annotated[list, operator.add]``) is
+    appended to there, as the graph did; any other key is overwritten.
     """
     allowed = None if keys is None else frozenset(keys)
     by_id: dict[str, Any] = {}
@@ -715,6 +717,68 @@ def _spellings(value: Any) -> set[str]:
     return spellings
 
 
+def _accumulating(
+    supersteps: Mapping[int, list[Any]],
+    seen: Callable[[Any], dict[str, Any] | None],
+    final: Any,
+    allowed: frozenset[str] | None,
+) -> set[str]:
+    """The list keys a reducer appends to, as the recorded states show.
+
+    A key accumulates when a recorded value, followed by every update
+    written to it since, is the next recorded value (in any order within a
+    superstep, whose tasks have none).  Nothing else in a run tree tells a
+    reducer key from an overwritten one.
+    """
+    last: dict[str, list[Any]] = {}
+    since: dict[str, list[Any]] = {}
+    found: set[str] = set()
+
+    def observe(view: Mapping[str, Any]) -> None:
+        for key, value in view.items():
+            if not isinstance(value, list):
+                last.pop(key, None)
+                continue
+            added = since.get(key)
+            if key in last and added:
+                prefix, rest = value[: len(last[key])], value[len(last[key]) :]
+                if _same_list(prefix, last[key]) and _same_bag(rest, added):
+                    found.add(key)
+            last[key], since[key] = value, []
+
+    for number in sorted(supersteps):
+        views = [v for v in map(seen, supersteps[number]) if v is not None]
+        for view in views:
+            observe(view)
+        for node in supersteps[number]:
+            if getattr(node, "error", None):
+                continue
+            for key, value in _kept(node.outputs, allowed).items():
+                if key in since and isinstance(value, list):
+                    since[key] = since[key] + value
+                else:
+                    last.pop(key, None)
+    if isinstance(final, Mapping):
+        observe(_kept(final, allowed))
+    return found
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, default=repr)
+
+
+def _same_list(a: Sequence[Any], b: Sequence[Any]) -> bool:
+    return len(a) == len(b) and all(map(_same_value_json, a, b))
+
+
+def _same_bag(a: Sequence[Any], b: Sequence[Any]) -> bool:
+    return sorted(map(_canonical, a)) == sorted(map(_canonical, b))
+
+
+def _same_value_json(a: Any, b: Any) -> bool:
+    return _canonical(a) == _canonical(b)
+
+
 def _trace_of(root: Any, nodes: list[Any], allowed: frozenset[str] | None) -> Trace:
     supersteps: dict[int, list[Any]] = {}
     for node in nodes:
@@ -749,6 +813,7 @@ def _trace_of(root: Any, nodes: list[Any], allowed: frozenset[str] | None) -> Tr
         return _kept(node.inputs, allowed) if isinstance(node.inputs, Mapping) else None
 
     inputs = getattr(root, "inputs", None)
+    accumulating = _accumulating(supersteps, seen, root_outputs, allowed)
     state = _kept(inputs, allowed) if _is_state_input(inputs) else {}
     first = sorted(supersteps[min(supersteps)], key=_run_order)
     for node in first:
@@ -790,7 +855,13 @@ def _trace_of(root: Any, nodes: list[Any], allowed: frozenset[str] | None) -> Tr
         if not failed:
             state = dict(before)
             for update in updates:
-                state.update(update)
+                for key, value in update.items():
+                    if key in accumulating and isinstance(state.get(key), list):
+                        # A superstep of Send tasks only records no full
+                        # state, so the next one may rest on this (#283).
+                        state[key] = state[key] + list(value)
+                    else:
+                        state[key] = value
 
     root_error = getattr(root, "error", None)
     outputs = getattr(root, "outputs", None)

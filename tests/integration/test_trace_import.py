@@ -308,6 +308,34 @@ class TestGraphShapes:
         )
         assert a.before == b.before
 
+    def test_a_superstep_of_sends_only_sees_the_merged_state(self) -> None:
+        """No node of the workers' superstep records the full state (each
+        task's input is its own payload), so ``log`` before it is rebuilt:
+        appended to, as its reducer does, not overwritten (#283)."""
+
+        def build() -> Any:
+            g = StateGraph(Fan)
+            g.add_node("classify", lambda s: {"category": "billing", "log": ["c"]})
+            g.add_node("worker", lambda p: {"log": [f"w{p['i']}"]})
+            g.add_node("join", lambda s: {"approved": True})
+            g.add_edge(START, "classify")
+            g.add_conditional_edges(
+                "classify",
+                lambda s: [Send("worker", {"i": i}) for i in range(2)],
+                ["worker"],
+            )
+            g.add_edge("worker", "join")
+            g.add_edge("join", END)
+            return g.compile()
+
+        start = {"ticket": "x", "log": ["start"]}
+        (imported,) = traces_from_runs([_collect(build(), start)])
+        recorded = record_trace(build(), start)
+
+        _same_traces([imported], [recorded])
+        workers = [s for s in imported.steps if s.node == "worker"]
+        assert [w.before["log"] for w in workers] == [["start", "c"]] * 2
+
     def test_flat_runs_and_nested_runs_give_the_same_traces(self) -> None:
         root = _collect(fan_graph(), {"ticket": "refund"})
         assert traces_from_runs(list(_flatten(root))) == traces_from_runs([root])

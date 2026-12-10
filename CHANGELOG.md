@@ -138,6 +138,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `traces_from_runs`, `traces_from_langsmith` and `traces_from_otel` rebuild the state before a superstep of `Send` tasks only with the reducer the recorded states show (#283). Such a superstep is a ReAct agent's parallel tool calls, and no node in it records the full state. A list key that a reducer appends to, `messages` say, was overwritten there, so the `tools` step saw only the last model message where `record_trace` shows the whole conversation. A key accumulates when a recorded value, followed by every update written to it since, is the next recorded value.
 - A trace read from recorded runs or spans (`traces_from_runs`, `traces_from_otel`) starts from the state the first node saw, with the invocation's input only filling in keys that node did not see. Before, the input overrode it, so on a later turn of a thread the initial `messages` held only the new message instead of the whole conversation.
 - A calibration snapshot's mean cost is summed with `math.fsum`, so the
   snapshot, and with it its version, no longer depends on the order the
