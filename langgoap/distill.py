@@ -1079,7 +1079,8 @@ _ERROR_KINDS: tuple[tuple[str, frozenset[str], re.Pattern[str]], ...] = (
         "refused",
         frozenset({"PermissionError"}),
         re.compile(
-            r"cannot|can't|can not|not allowed|forbidden|denied|permission",
+            r"cannot|can't|can not|not allowed|forbidden|denied|permission"
+            r"|not enough|insufficient",
             re.IGNORECASE,
         ),
     ),
