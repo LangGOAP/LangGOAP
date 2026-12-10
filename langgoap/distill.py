@@ -1871,7 +1871,11 @@ def replay_fidelity(
         ok = True
         for j, step in enumerate(trace.steps):
             if step.error is not None:
-                continue  # failed runs are not evidence (see distill_actions)
+                # Failed runs are not evidence (see distill_actions), but
+                # what changed across one still did: nothing for a node
+                # run, maybe a fact for a labelled conversation.
+                state.update(facts(step.update))
+                continue
             where = f"trace {i} step {j} ({step.node})"
             candidate = by_name.get(step.node)
             if candidate is None:

@@ -339,6 +339,9 @@ class CassetteChatModel(BaseChatModel):
     path: Path
     model: BaseChatModel | None = None
     tool_names: tuple[str, ...] = ()
+    keep_requests: bool = True
+    """Whether to save each request beside its answer (for review); the
+    key alone is enough to replay."""
     _recorded: dict[str, dict[str, Any]] = PrivateAttr(default_factory=dict)
     _bound: Any = PrivateAttr(default=None)
 
@@ -380,7 +383,7 @@ class CassetteChatModel(BaseChatModel):
             answer = runnable.invoke(messages)
             self._recorded[key] = {
                 "key": key,
-                "request": _request_view(messages),
+                **({"request": _request_view(messages)} if self.keep_requests else {}),
                 "response": message_to_dict(_portable(answer)),
             }
         return ChatResult(generations=[ChatGeneration(message=answer)])
