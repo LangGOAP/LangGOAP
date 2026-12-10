@@ -438,6 +438,7 @@ Constants:
    langgoap.invent.ainvent_facts
    langgoap.invent.alabel_traces
    langgoap.invent.apropose_facts
+   langgoap.invent.apropose_requirements
    langgoap.invent.conversation_history
    langgoap.invent.FactProposal
    langgoap.invent.FactSpec
@@ -448,8 +449,12 @@ Constants:
    langgoap.invent.LabellerError
    langgoap.invent.Proposal
    langgoap.invent.propose_facts
+   langgoap.invent.propose_requirements
    langgoap.invent.ProposedFact
+   langgoap.invent.ProposedRequirement
    langgoap.invent.render_facts
+   langgoap.invent.RequirementProposal
+   langgoap.invent.Requirements
    langgoap.invent.Verdict
 ```
 

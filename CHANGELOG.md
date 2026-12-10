@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Preconditions from a policy (`distill_actions(requires=..., trust=...)`, #287). By default, induction keeps every fact that held each time a node ran (SAM's sound model, Stern & Juba 2017). It is sound but rarely minimal: a lookup that only ever ran before login comes out requiring `logged_in == False`. `requires` maps node names to the fact values the policy says they need, and preconditions are chosen around it, as in the version-space learners ASCAL (Aineto & Scala, KR 2024) and OLAM (IJCAI 2021):
+  - Facts that held but that the policy doesn't name go to `ActionCandidate.dropped`.
+  - Each refused run (an error that reads as a refusal) must stay explained by a precondition false at the time. A fact only one refusal points to is added even if the policy forgot it. A refusal no fact explains goes to `ActionCandidate.unexplained`, which signals that the vocabulary is missing a fact.
+  - A required fact that a successful run had at another value goes to `ActionCandidate.contradicted`. With `trust="policy"` (the default) it stays a precondition, because agents break policies their tools don't enforce and still succeed; `replay_fidelity` reports those runs. `trust="runs"` drops it, for an environment that refuses whatever its preconditions forbid.
+  - A node the policy names that never ran still gets a candidate (`observations=0`), so its tools are in the catalog.
+  - `render_catalog` notes each of these.
+- `langgoap.invent.propose_requirements` / `apropose_requirements`: a model reads the policy and states, for each tool, the fact values it needs, citing the policy sentence. Answers outside the vocabulary are discarded (`Requirements.discarded`), so the prior cannot invent facts. `invent_facts(requirements=True)` induces with that prior in every round and feeds unexplained refusals back to the proposer.
+
+  The pre-registered evaluation (`2026-12-09-policy-prior`) failed. With the reference facts and the version space proper, held-out pair F1 was airline 0.605 and telecom 0.522: the bar was 0.85, and without a prior it was 0.737 and 0.465. Agents break policies their tools don't enforce, so successful runs rejected correct requirements. The breakdown led to three changes, all exploratory:
+  - the `trust="policy"` default;
+  - a prompt that lists a rule stated for every action under each tool it covers;
+  - `invent_facts` gating each round without the contradicted requirements, since otherwise the prior that required least won.
+
+  With the reference facts, airline then reached 0.999 and retail 0.869. With invented facts, airline reached 0.853 and retail 0.758. Telecom stayed at 0.34–0.37 because the model never applied "identify the customer first" to the tools. Review the proposed requirements: they are a prior, not a result.
 - Distill from runs recorded in LangSmith (`langgoap.distill`, #268). It needs no re-run of the agent.
   - `traces_from_runs(runs)` rebuilds the `Trace`s that `record_trace` would have recorded from the run tree LangGraph's tracing writes: one root run per invocation and one child run per node. The runs can come from `langsmith.Client.list_runs` or from LangChain's `RunCollectorCallbackHandler`, as a flat list or as trees.
   - `traces_from_langsmith(client, project_name, since=, filter=, limit=, keys=)` reads a project's invocations.

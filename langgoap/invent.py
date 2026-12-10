@@ -3,10 +3,12 @@
 .. warning:: Experimental.  In the pre-registered evaluation on held-out
    τ²-bench domains (airline, telecom), catalogs induced over invented facts
    agreed with hand-written policy catalogs on what is forbidden at an F1 of
-   0.40–0.58, short of the 0.7 bar.  The proposals were good; the gap comes
-   from induction keeping every invariant fact as a precondition (#287) and
-   from facts that cannot name the entity a call acts on (#288).  The API
-   may change as those land.
+   0.40–0.58, short of the 0.7 bar.  The gap came from induction keeping
+   every invariant fact as a precondition (#287) and from facts that cannot
+   name the entity a call acts on (#288).  :func:`propose_requirements`
+   addresses the first, with a policy prior.  In exploratory runs it
+   raised airline to 0.85, but telecom stayed at 0.37 because the model's
+   reading of the policy left out a rule.  The API may change.
 
 A ReAct agent's state is a list of messages: :func:`~langgoap.distill.tool_steps`
 says which tools ran, with what and what they returned, but there are no
@@ -65,7 +67,7 @@ from collections.abc import (
     MutableMapping,
     Sequence,
 )
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from langchain_core.exceptions import OutputParserException
@@ -97,15 +99,20 @@ __all__ = [
     "MAX_RANGE",
     "Proposal",
     "ProposedFact",
+    "ProposedRequirement",
+    "RequirementProposal",
+    "Requirements",
     "USER",
     "Verdict",
     "ainvent_facts",
     "alabel_traces",
     "apropose_facts",
+    "apropose_requirements",
     "conversation_history",
     "invent_facts",
     "label_traces",
     "propose_facts",
+    "propose_requirements",
     "render_facts",
 ]
 
@@ -164,6 +171,21 @@ class FactProposal(BaseModel):
 
     facts: list[ProposedFact]
     reasoning: str = Field(description="Why these facts, briefly")
+
+
+class ProposedRequirement(BaseModel):
+    """One fact value a tool needs, as a model reads it off the policy."""
+
+    tool: str = Field(description="The tool's name")
+    fact: str = Field(description="A fact from the vocabulary")
+    value: str = Field(description="The value the fact must have")
+    reason: str = Field(description="The policy sentence that says so")
+
+
+class RequirementProposal(BaseModel):
+    """What the policy requires before each tool."""
+
+    requirements: list[ProposedRequirement]
 
 
 class Verdict(BaseModel):
@@ -800,6 +822,161 @@ async def apropose_facts(
 
 
 # ---------------------------------------------------------------------------
+# What the policy requires (#287)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Requirements:
+    """What a model read off the policy, over a vocabulary.
+
+    Attributes:
+        requires: Per tool, the fact values it needs, ready for
+            ``distill_actions(requires=...)``.  Every tool asked about is
+            here, needing nothing if the policy says nothing about it.
+        reasons: ``(tool, fact) -> the policy sentence`` cited.
+        discarded: ``(tool, fact, value, why)`` for each answer that named
+            an unknown tool or fact, or a value the fact does not take.
+    """
+
+    requires: Mapping[str, Mapping[str, Any]]
+    reasons: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    discarded: tuple[tuple[str, str, str, str], ...] = ()
+
+
+_REQUIREMENT_INSTRUCTIONS = """For each tool, say which facts must have which value before the agent may
+call it, as the policy states. Cite the policy sentence for each.
+
+A rule the policy states for every action, or for a kind of action
+(identify the user before anything else, say, or get consent before any
+change), is a requirement of each tool it covers: list it for every one of
+those tools.
+
+List only what the policy requires: leave out a tool the policy places no
+condition on, even if it always happened to run in some state. Use only
+the facts and values below.
+"""
+
+
+def _tool_name(tool: Any) -> str:
+    if isinstance(tool, Mapping):
+        return str(tool.get("function", tool).get("name"))
+    return str(getattr(tool, "name"))
+
+
+def _requirement_steps(
+    model: Any,
+    facts: Sequence[FactSpec],
+    tools: Sequence[Any],
+    names: Sequence[str],
+    policy: str | None,
+) -> Steps[Requirements]:
+    known = {f.name: f for f in facts}
+    parts = [_REQUIREMENT_INSTRUCTIONS]
+    if policy:
+        parts.append(f"The agent's policy:\n{policy.strip()}")
+    described = {_tool_name(t) for t in tools}
+    lines = _tool_lines(tools) + [f"- {n}" for n in names if n not in described]
+    parts.append("The tools:\n" + "\n".join(lines))
+    parts.append(
+        "The facts:\n"
+        + "\n".join(
+            f"- {f.name} ({', '.join(map(repr, f.values))}): {f.description}"
+            for f in facts
+        )
+    )
+    outcome = yield _Ask(model, RequirementProposal, "\n\n".join(parts))
+    requires: dict[str, dict[str, Any]] = {name: {} for name in names}
+    if isinstance(outcome.error, (ValidationError, OutputParserException)):
+        return Requirements(
+            requires,
+            discarded=(("", "", "", f"did not parse: {_brief(outcome.error)}"),),
+        )
+    answer: RequirementProposal = ok(outcome)
+    reasons: dict[tuple[str, str], str] = {}
+    discarded: list[tuple[str, str, str, str]] = []
+    for r in answer.requirements:
+        fact = known.get(r.fact)
+        value = None if fact is None else _coerce(r.value, fact.values)
+        why = (
+            "unknown tool" if r.tool not in requires
+            else "unknown fact" if fact is None
+            else f"not one of {list(fact.values)}" if value is None
+            else None
+        )  # fmt: skip
+        if why is not None:
+            discarded.append((r.tool, r.fact, r.value, why))
+            continue
+        requires[r.tool][r.fact] = value
+        reasons[(r.tool, r.fact)] = r.reason
+    return Requirements(requires, reasons, tuple(discarded))
+
+
+def _names(
+    tools: Sequence[Any],
+    histories: Iterable[Sequence[Mapping[str, Any]]],
+) -> list[str]:
+    names = [_tool_name(t) for t in tools]
+    for history in histories:
+        for entry in history:
+            if entry["tool"] not in names and entry["tool"] not in (RESPOND, USER):
+                names.append(entry["tool"])
+    return names
+
+
+def propose_requirements(
+    model: Any,
+    facts: Iterable[FactSpec],
+    *,
+    tools: Iterable[Any] = (),
+    traces: Iterable[Trace] = (),
+    policy: str | None = None,
+    messages: str = "messages",
+    user_tools: Collection[str] = (),
+) -> Requirements:
+    """Ask ``model`` what the ``policy`` requires before each tool, over
+    the vocabulary ``facts``: a prior for
+    ``distill_actions(requires=...)``.
+
+    The tools asked about are ``tools`` and any other tool ``traces``
+    called (``messages`` and ``user_tools`` as for :func:`propose_facts`).  Answers outside the vocabulary are discarded, so the prior
+    cannot invent facts; :func:`~langgoap.distill.distill_actions` then
+    keeps only what the recorded runs allow.
+    """
+    tools = list(tools)
+    histories = [
+        conversation_history(t, messages=messages, user_tools=user_tools)
+        for t in traces
+    ]
+    return drive_sync(
+        _requirement_steps(model, list(facts), tools, _names(tools, histories), policy),
+        _invoke,
+    )
+
+
+async def apropose_requirements(
+    model: Any,
+    facts: Iterable[FactSpec],
+    *,
+    tools: Iterable[Any] = (),
+    traces: Iterable[Trace] = (),
+    policy: str | None = None,
+    messages: str = "messages",
+    user_tools: Collection[str] = (),
+) -> Requirements:
+    """Async :func:`propose_requirements`."""
+    tools = list(tools)
+    histories = [
+        conversation_history(t, messages=messages, user_tools=user_tools)
+        for t in traces
+    ]
+    return await drive_async(
+        _requirement_steps(model, list(facts), tools, _names(tools, histories), policy),
+        _ainvoke,
+    )
+
+
+# ---------------------------------------------------------------------------
 # The loop
 # ---------------------------------------------------------------------------
 
@@ -812,8 +989,12 @@ class InventionRound:
         proposal: What the model proposed.
         labelled: The traces labelled with its facts.
         candidates: Actions induced over them.
-        report: The gates' verdict.
+        report: The gates' verdict, on the candidates without requirements
+            a successful run broke (:attr:`ActionCandidate.contradicted`):
+            those runs broke the policy, which says nothing about the
+            vocabulary.
         feedback: The problems found, as sent to the next round.
+        requirements: What the policy requires, when asked for.
     """
 
     proposal: Proposal
@@ -821,6 +1002,7 @@ class InventionRound:
     candidates: tuple[ActionCandidate, ...]
     report: DistillReport
     feedback: tuple[str, ...]
+    requirements: Requirements | None = None
 
 
 @dataclass(frozen=True)
@@ -867,6 +1049,7 @@ def _feedback(
     histories: Sequence[Sequence[Mapping[str, Any]]],
     labelled: Sequence[Trace],
     report: DistillReport,
+    candidates: Sequence[ActionCandidate] = (),
 ) -> list[str]:
     lines = [f"{name}: rejected, {reason}" for name, reason in proposal.rejected]
     for fact in proposal.facts:
@@ -902,7 +1085,25 @@ def _feedback(
         if f.severity in (LintSeverity.ERROR, LintSeverity.WARNING)
     ]
     lines += report.replay.problems[:_MAX_PROBLEMS]
+    for candidate in candidates:
+        for error in dict.fromkeys(candidate.unexplained):
+            lines.append(
+                f"{candidate.name} was refused ({error}) while every "
+                "precondition held: no fact says why"
+            )
     return lines
+
+
+def _unbroken(candidate: ActionCandidate) -> ActionCandidate:
+    """``candidate`` without the requirements a successful run broke."""
+    if not candidate.contradicted:
+        return candidate
+    kept = {
+        k: v
+        for k, v in candidate.preconditions.items()
+        if k not in candidate.contradicted
+    }
+    return replace(candidate, preconditions=kept)
 
 
 def _invent_steps(
@@ -918,6 +1119,7 @@ def _invent_steps(
     messages: str,
     user_tools: Collection[str],
     only: Collection[str] | None,
+    requirements: bool,
 ) -> Steps[InventionReport]:
     done: list[InventionRound] = []
     feedback: Sequence[str] = ()
@@ -936,14 +1138,27 @@ def _invent_steps(
             traces, proposal.facts, judge, cache, messages, user_tools, only
         )
         names = [f.name for f in proposal.facts]
-        candidates = distill_actions(labelled, facts=names)
-        report = check_distilled(candidates, labelled)
-        feedback = tuple(_feedback(proposal, histories, labelled, report))
+        required = None
+        if requirements:
+            required = yield from _requirement_steps(
+                model, proposal.facts, tools, _names(tools, histories), policy
+            )
+        candidates = distill_actions(
+            labelled,
+            facts=names,
+            requires=None if required is None else required.requires,
+        )
+        # Runs that broke a policy requirement are the agent's violations,
+        # not the vocabulary's flaws: gate without those requirements, or
+        # the round whose prior requires least would look best.
+        report = check_distilled([_unbroken(c) for c in candidates], labelled)
+        feedback = tuple(_feedback(proposal, histories, labelled, report, candidates))
         done.append(
             InventionRound(
-                proposal, tuple(labelled), tuple(candidates), report, feedback
+                proposal, tuple(labelled), tuple(candidates), report, feedback,
+                required,
             )
-        )
+        )  # fmt: skip
         if not feedback:
             break
     return InventionReport(tuple(done))
@@ -963,14 +1178,19 @@ def invent_facts(
     messages: str = "messages",
     user_tools: Collection[str] = (),
     actions: Collection[str] | None = None,
+    requirements: bool = False,
 ) -> InventionReport:
     """Propose facts, label ``traces``, induce actions and gate them, then
     feed the problems back for up to ``rounds`` more proposals.
 
     Stops early when a round leaves nothing to fix.  ``judge`` labels
     judged facts (default: none allowed); ``cache`` holds its verdicts;
-    ``actions`` is as for :func:`label_traces`.  The other arguments are
-    as for :func:`propose_facts`.  Check the
+    ``actions`` is as for :func:`label_traces`.  With ``requirements``,
+    each round also asks ``model`` what the policy requires before each
+    tool (:func:`propose_requirements`) and induces with that prior, so
+    facts that merely held are not preconditions (#287); refusals no fact
+    explains are fed back.  The other arguments are as for
+    :func:`propose_facts`.  Check the
     result on conversations it did not see: a vocabulary explains the
     traces it was fitted on by construction.
     """
@@ -978,6 +1198,7 @@ def invent_facts(
         _invent_steps(
             model, list(traces), list(tools), policy, judge, rounds, budget, sample,
             {} if cache is None else cache, messages, user_tools, actions,
+            requirements,
         ),
         _invoke,
     )  # fmt: skip
@@ -997,12 +1218,14 @@ async def ainvent_facts(
     messages: str = "messages",
     user_tools: Collection[str] = (),
     actions: Collection[str] | None = None,
+    requirements: bool = False,
 ) -> InventionReport:
     """Async :func:`invent_facts`."""
     return await drive_async(
         _invent_steps(
             model, list(traces), list(tools), policy, judge, rounds, budget, sample,
             {} if cache is None else cache, messages, user_tools, actions,
+            requirements,
         ),
         _ainvoke,
     )  # fmt: skip

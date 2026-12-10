@@ -17,13 +17,17 @@ from langgoap.invent import (
     FactSpec,
     LabellerError,
     ProposedFact,
+    ProposedRequirement,
+    RequirementProposal,
     Verdict,
     ainvent_facts,
     alabel_traces,
+    apropose_requirements,
     conversation_history,
     invent_facts,
     label_traces,
     propose_facts,
+    propose_requirements,
     render_facts,
 )
 
@@ -570,3 +574,154 @@ class TestMalformedAnswers:
         assert line.startswith("(the answer): rejected, did not parse: ")
         assert "Field required" in line
         assert report.ok and [f.name for f in report.facts] == ["authenticated"]
+
+
+# ---------------------------------------------------------------------------
+# What the policy requires (#287)
+# ---------------------------------------------------------------------------
+
+POLICY = "Authenticate the user first. Only a pending order can be cancelled."
+
+
+def _requirements(*items: tuple[str, str, str]) -> RequirementProposal:
+    return RequirementProposal(
+        requirements=[
+            ProposedRequirement(tool=t, fact=f, value=v, reason="policy")
+            for t, f, v in items
+        ]
+    )
+
+
+CANCEL_NEEDS = _requirements(
+    ("cancel_order", "authenticated", "true"),
+    ("cancel_order", "order_status", "pending"),
+)
+
+
+def _vocabulary_then(requirements: RequirementProposal) -> ScriptedModel:
+    def answer(schema: type, prompt: str) -> Any:
+        if schema is RequirementProposal:
+            return requirements
+        return FactProposal(
+            facts=[_proposed(AUTHENTICATED), _proposed(STATUS)], reasoning=""
+        )
+
+    return ScriptedModel(answer)
+
+
+class TestRequirements:
+    def test_answers_outside_the_vocabulary_are_discarded(self) -> None:
+        model = ScriptedModel(
+            lambda schema, prompt: _requirements(
+                ("cancel_order", "authenticated", "true"),
+                ("cancel_order", "order_status", "shipped"),
+                ("cancel_order", "is_admin", "true"),
+                ("refund", "authenticated", "true"),
+            )
+        )
+        tools = [{"name": "cancel_order", "description": "Cancel a pending order."}]
+        required = propose_requirements(
+            model,
+            [AUTHENTICATED, STATUS],
+            tools=tools,
+            traces=_traces(_conversation()),
+            policy=POLICY,
+        )
+        (prompt,) = model.prompts
+        assert POLICY in prompt
+        assert "- order_status ('unknown', 'pending', 'cancelled'): " in prompt
+        # Tools the traces called are asked about too.
+        assert "- cancel_order(): Cancel a pending order." in prompt
+        assert "- find_user" in prompt and "- message" in prompt
+        assert required.requires == {
+            "cancel_order": {"authenticated": True},
+            "find_user": {},
+            "get_order": {},
+            "message": {},
+        }
+        assert [why for *_, why in required.discarded] == [
+            "not one of ['unknown', 'pending', 'cancelled']",
+            "unknown fact",
+            "unknown tool",
+        ]
+        assert required.reasons[("cancel_order", "authenticated")] == "policy"
+
+    async def test_async_matches(self) -> None:
+        traces = _traces(_conversation())
+        sync = propose_requirements(
+            ScriptedModel(lambda s, p: CANCEL_NEEDS), [AUTHENTICATED, STATUS],
+            traces=traces,
+        )  # fmt: skip
+        async_ = await apropose_requirements(
+            ScriptedModel(lambda s, p: CANCEL_NEEDS), [AUTHENTICATED, STATUS],
+            traces=traces,
+        )  # fmt: skip
+        assert sync == async_
+
+    def test_the_loop_induces_with_the_policy_prior(self) -> None:
+        traces = _traces(_conversation("a"), _conversation("b"))
+        plain = invent_facts(
+            _vocabulary_then(CANCEL_NEEDS), traces, user_tools={"message"}
+        )
+        found = {c.name: c for c in plain.candidates}
+        # Sound but not minimal: the lookup only ever ran logged out.
+        assert found["find_user"].preconditions == {
+            "authenticated": False,
+            "order_status": "unknown",
+        }
+        primed = invent_facts(
+            _vocabulary_then(CANCEL_NEEDS),
+            traces,
+            user_tools={"message"},
+            policy=POLICY,
+            requirements=True,
+        )
+        found = {c.name: c for c in primed.candidates}
+        assert found["find_user"].preconditions == {}
+        assert found["find_user"].dropped == {
+            "authenticated": False,
+            "order_status": "unknown",
+        }
+        assert found["cancel_order"].preconditions == {
+            "authenticated": True,
+            "order_status": "pending",
+        }
+        assert primed.best.requirements is not None
+        assert primed.report.replay.valid == 2
+
+    def test_a_refusal_no_fact_explains_is_fed_back(self) -> None:
+        refused = _conversation("r")[:-1] + [
+            _result("c4", "Error: Cannot cancel an order twice")
+        ]
+        report = invent_facts(
+            _vocabulary_then(CANCEL_NEEDS),
+            _traces(_conversation("a"), refused),
+            user_tools={"message"},
+            requirements=True,
+            rounds=0,
+        )
+        cancel = next(c for c in report.candidates if c.name == "cancel_order")
+        assert cancel.unexplained == ("Cannot cancel an order twice",)
+        assert (
+            "cancel_order was refused (Cannot cancel an order twice) while every "
+            "precondition held: no fact says why"
+        ) in report.best.feedback
+
+    def test_a_policy_an_agent_broke_is_not_a_vocabulary_problem(self) -> None:
+        """Cancelling without looking the user up breaks the policy; the
+        requirement stays, but the round is not marked down for it, or the
+        prior requiring least would win."""
+        skipped = _conversation("s")
+        skipped = skipped[:1] + skipped[3:]  # no find_user call
+        report = invent_facts(
+            _vocabulary_then(CANCEL_NEEDS),
+            _traces(_conversation("a"), skipped),
+            user_tools={"message"},
+            requirements=True,
+            rounds=0,
+        )
+        cancel = next(c for c in report.candidates if c.name == "cancel_order")
+        assert cancel.preconditions["authenticated"] is True
+        assert cancel.contradicted == {"authenticated": True}
+        assert report.report.replay.valid == 2
+        assert not any("authenticated == True" in f for f in report.best.feedback)

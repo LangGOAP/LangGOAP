@@ -63,7 +63,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from operator import attrgetter
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 from langgraph.errors import GraphBubbleUp
 
@@ -824,6 +824,15 @@ class ActionCandidate:
         observations: How many runs the candidate is induced from.
         tool: For a tool of a message-based agent
             (:func:`distill_tool_actions`), the evidence about it.
+        dropped: Facts that held every time the node ran but are not
+            preconditions: ``requires=`` did not name them and no refused
+            run calls for them (see :func:`distill_actions`).
+        contradicted: Facts ``requires=`` named that a successful run had
+            at another value.  Under ``trust="policy"`` they stay
+            preconditions (those runs broke the policy); under
+            ``trust="runs"`` they are dropped.
+        unexplained: Refused runs no fact explains (every precondition
+            held): a fact the vocabulary is missing.
     """
 
     name: str
@@ -833,6 +842,9 @@ class ActionCandidate:
     data_keys: tuple[str, ...] = ()
     observations: int = 0
     tool: ToolEvidence | None = None
+    dropped: dict[str, Any] = field(default_factory=dict)
+    contradicted: dict[str, Any] = field(default_factory=dict)
+    unexplained: tuple[str, ...] = ()
 
     def determinized(self) -> list[ActionSpec]:
         """One ``ActionSpec`` per observed outcome (just one without outcomes)."""
@@ -893,21 +905,68 @@ def _data_keys(runs: Mapping[str, list[TraceStep]]) -> set[str]:
     return data
 
 
+#: The error kind of a failed run that is evidence about preconditions.
+#: A transient failure says nothing about the state, a validation error
+#: is about the arguments' shape, and not-found about the arguments.
+_REFUSED = "refused"
+
+
 def distill_actions(
-    traces: Iterable[Trace], *, facts: Iterable[str] | None = None
+    traces: Iterable[Trace],
+    *,
+    facts: Iterable[str] | None = None,
+    requires: Mapping[str, Mapping[str, Any]] | None = None,
+    trust: Literal["policy", "runs"] = "policy",
 ) -> list[ActionCandidate]:
     """Induce one :class:`ActionCandidate` per node from ``traces``.
 
     ``facts`` overrides which keys are planning facts (default: the keys
     some node writes that are not data, see the module docstring).  Failed
-    node runs are ignored.  Candidates come back in order of first
-    appearance.
+    node runs are no evidence for effects.  Candidates come back in order
+    of first appearance.
+
+    **Preconditions.**  By default a node's preconditions are every fact
+    that held, with the same value, every time it ran (SAM's sound model:
+    Stern and Juba, IJCAI 2017).  No recorded run breaks them, but they are
+    rarely minimal: a lookup that only ever ran before login comes out
+    requiring ``logged_in == False``, and more traces of the same kind
+    never remove that.
+
+    ``requires`` is a prior: what nodes need, by name, as a policy states
+    it (written by hand, or proposed by a model reading the policy).  For
+    a node it names, the preconditions are chosen inside the version space
+    the runs allow (Aineto and Scala, KR 2024; OLAM, IJCAI 2021):
+
+    * a required fact is kept.  If a successful run had it at another
+      value it is also in :attr:`ActionCandidate.contradicted`, and
+      ``trust`` decides.  ``"policy"`` (the default) keeps it: an agent
+      can break a policy its tools do not enforce and still succeed, and
+      :func:`replay_fidelity` then reports those runs.  ``"runs"`` drops
+      it, for an environment that refuses whatever its preconditions
+      forbid, where a success proves the fact is not needed (the version
+      space proper);
+    * each **refused** run (its error reads as a refusal, ``Error: cannot
+      ...``) must stay explained: at least one precondition must have been
+      false then.  The candidates are the sound preconditions it broke; one
+      alone is kept as certain, otherwise the first by name joins unless a
+      kept one already explains it.  A refused run that broke none is in
+      :attr:`ActionCandidate.unexplained`: the facts cannot say why it was
+      refused;
+    * the other sound preconditions are in :attr:`ActionCandidate.dropped`;
+    * a node that never ran still gets a candidate (``observations=0``,
+      preconditions ``requires[node]``), unverified, so the policy's
+      tools are all in the catalog.
+
+    Without ``requires``, or for a node it does not name, preconditions
+    are the sound ones.
     """
     runs: dict[str, list[TraceStep]] = {}
+    failures: dict[str, list[TraceStep]] = {}
     for trace in traces:
         for step in trace.steps:
-            if step.error is None:
-                runs.setdefault(step.node, []).append(step)
+            (runs if step.error is None else failures).setdefault(step.node, []).append(
+                step
+            )
     data = _data_keys(runs)
     if facts is None:
         fact_keys = {
@@ -948,17 +1007,72 @@ def distill_actions(
             outcomes = []
         # A key the caller declared a fact is modelled above, not data.
         own_data = sorted({k for s in steps for k in s.update} & (data - fact_keys))
+        sound = pre or {}
+        selected = _Selection(sound)
+        if requires is not None and name in requires:
+            selected = _select(
+                sound, requires[name], failures.get(name, ()), trust == "runs"
+            )
         candidates.append(
             ActionCandidate(
                 name=name,
-                preconditions=pre or {},
+                preconditions=selected.preconditions,
                 effects=effects,
                 outcomes=tuple(outcomes),
                 data_keys=tuple(own_data),
                 observations=len(steps),
+                dropped=selected.dropped,
+                contradicted=selected.contradicted,
+                unexplained=selected.unexplained,
             )
         )
+    for name, needs in (requires or {}).items():
+        if name not in runs:
+            # Unverified: the prior is all there is (failures alone cannot
+            # say which value of a fact the node needs).
+            candidates.append(ActionCandidate(name, dict(needs), {}))
     return candidates
+
+
+@dataclass(frozen=True)
+class _Selection:
+    preconditions: dict[str, Any]
+    dropped: dict[str, Any] = field(default_factory=dict)
+    contradicted: dict[str, Any] = field(default_factory=dict)
+    unexplained: tuple[str, ...] = ()
+
+
+def _select(
+    sound: Mapping[str, Any],
+    prior: Mapping[str, Any],
+    failures: Iterable[TraceStep],
+    drop_contradicted: bool,
+) -> _Selection:
+    """The prior, plus what refusals force; within the sound model (Aineto
+    and Scala's version space) only when ``drop_contradicted``."""
+    held = {k: v for k, v in prior.items() if k in sound and strict_equal(sound[k], v)}
+    contradicted = {k: v for k, v in prior.items() if k not in held}
+    kept = held if drop_contradicted else dict(prior)
+    clauses: list[list[str]] = []
+    unexplained: list[str] = []
+    for step in failures:
+        if _error_kind(str(step.error)) != _REFUSED:
+            continue
+        broke = sorted(
+            k
+            for k, v in sound.items()
+            if k in step.before and not strict_equal(step.before[k], v)
+        )
+        if broke:
+            clauses.append(broke)
+        else:
+            unexplained.append(str(step.error))
+    # Certain first: a refusal only one fact explains.
+    for clause in sorted(clauses, key=len):
+        if not any(k in kept for k in clause):
+            kept[clause[0]] = sound[clause[0]]
+    dropped = {k: v for k, v in sound.items() if k not in kept}
+    return _Selection(kept, dropped, contradicted, tuple(unexplained))
 
 
 # ---------------------------------------------------------------------------
@@ -2197,6 +2311,8 @@ def render_catalog(
     ]
     for candidate in candidates:
         note = f"# {candidate.name}: observed {candidate.observations} times"
+        if not candidate.observations:
+            note = f"# {candidate.name}: never observed; preconditions from requires="
         if candidate.outcomes:
             note += f"; one action per observed outcome ({len(candidate.outcomes)})"
         lines.append(f"    {note}")
@@ -2207,6 +2323,18 @@ def render_catalog(
                 "    # also writes data, not planning facts: "
                 + ", ".join(candidate.data_keys)
             )
+        if candidate.dropped:
+            lines.append(
+                "    # always held, not required: "
+                + ", ".join(f"{k}={v!r}" for k, v in candidate.dropped.items())
+            )
+        if candidate.contradicted:
+            lines.append(
+                "    # required, but a successful run had otherwise: "
+                + ", ".join(f"{k}={v!r}" for k, v in candidate.contradicted.items())
+            )
+        for error in candidate.unexplained:
+            lines.append(f"    # refused, and no fact says why: {error}")
         for action in candidate.determinized():
             # determinized() builds static effects only.
             effects = cast(Mapping[str, Any], action.effects)
