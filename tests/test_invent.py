@@ -24,6 +24,7 @@ from langgoap.invent import (
     alabel_traces,
     apropose_requirements,
     conversation_history,
+    fact_families,
     invent_facts,
     label_traces,
     propose_facts,
@@ -725,3 +726,184 @@ class TestRequirements:
         assert cancel.contradicted == {"authenticated": True}
         assert report.report.replay.valid == 2
         assert not any("authenticated == True" in f for f in report.best.feedback)
+
+
+# ---------------------------------------------------------------------------
+# Entity-keyed facts (#294)
+# ---------------------------------------------------------------------------
+
+ORDER_STATUS = FactSpec(
+    "order_status",
+    "The status of each order, as last seen.",
+    ("pending", "cancelled"),
+    code=(
+        "def label(history):\n"
+        "    seen = {}\n"
+        "    for e in history:\n"
+        "        if e['tool'] in ('get_order', 'cancel_order') and not e['error']\\\n"
+        "                and isinstance(e['result'], dict):\n"
+        "            seen[e['result']['order_id']] = e['result']['status']\n"
+        "    return seen\n"
+    ),
+    entity="order_id",
+)
+
+
+def _two_orders() -> list[dict[str, Any]]:
+    """Look up two pending orders, then cancel the second."""
+    return [
+        _user("Cancel my pending order"),
+        _call("find_user", {"email": "ana.lee@example.com"}, "c1"),
+        _result("c1", {"user_id": "ana_lee_1234"}),
+        _call("get_order", {"order_id": "ord_1"}, "c2"),
+        _result("c2", {"order_id": "ord_1", "status": "pending"}),
+        _call("get_order", {"order_id": "ord_2"}, "c3"),
+        _result("c3", {"order_id": "ord_2", "status": "pending"}),
+        _call("cancel_order", {"order_id": "ord_2"}, "c4"),
+        _result("c4", {"order_id": "ord_2", "status": "cancelled"}),
+    ]
+
+
+class TestEntityFacts:
+    def test_a_family_labels_one_fact_per_entity(self) -> None:
+        (trace,) = label_traces(_traces(_two_orders()), [AUTHENTICATED, ORDER_STATUS])
+        cancel = trace.steps[-1]
+        assert cancel.node == "cancel_order"
+        assert dict(cancel.args) == {"order_id": "ord_2"}
+        assert cancel.before == {
+            "authenticated": True,
+            "order_status[ord_1]": "pending",
+            "order_status[ord_2]": "pending",
+        }
+        assert cancel.update == {"order_status[ord_2]": "cancelled"}
+
+    def test_induction_binds_the_family_to_the_named_order(self) -> None:
+        labelled = label_traces(
+            _traces(_two_orders(), _two_orders()), [AUTHENTICATED, ORDER_STATUS]
+        )
+        found = {
+            c.name: c
+            for c in distill_actions(
+                labelled,
+                facts=["authenticated", "order_status"],
+                families=fact_families([AUTHENTICATED, ORDER_STATUS]),
+            )
+        }
+        assert found["cancel_order"].preconditions == {
+            "authenticated": True,
+            "order_status[order_id]": "pending",
+        }
+        assert found["cancel_order"].effects == {"order_status[order_id]": "cancelled"}
+
+    def test_an_undeclared_value_is_left_out_with_a_reason(self) -> None:
+        value, problem = ORDER_STATUS.diagnose(
+            [{"tool": "get_order", "args": {}, "error": None,
+              "result": {"order_id": "o", "status": "shipped"}}]
+        )  # fmt: skip
+        assert value == {}
+        assert (
+            problem == "returned 'shipped' for o, not one of ['pending', 'cancelled']"
+        )
+
+    def test_a_family_must_return_a_mapping(self) -> None:
+        broken = FactSpec("s", "d", ("a",), code="def label(history):\n    return 'a'\n",
+                          entity="order_id")  # fmt: skip
+        assert broken.diagnose([]) == (
+            None,
+            "returned 'a', not a dict of entity values",
+        )
+
+    def test_a_judged_fact_cannot_be_a_family(self) -> None:
+        with pytest.raises(LabellerError, match="judged"):
+            FactSpec("c", "d", question="Agreed?", entity="order_id")
+
+    def test_a_proposal_can_declare_the_entity(self) -> None:
+        proposed = _proposed(ORDER_STATUS).model_copy(update={"entity": "order_id"})
+        assert FactSpec.from_proposal(proposed).entity == "order_id"
+        assert "entity: order_id" in render_facts([ORDER_STATUS])
+
+    def test_the_loop_with_entities_asks_for_them_and_binds(self) -> None:
+        def answer(schema: type, prompt: str) -> Any:
+            return FactProposal(
+                facts=[_proposed(AUTHENTICATED),
+                       _proposed(ORDER_STATUS).model_copy(update={"entity": "order_id"})],
+                reasoning="",
+            )  # fmt: skip
+
+        model = ScriptedModel(answer)
+        report = invent_facts(
+            model,
+            _traces(_two_orders(), _two_orders()),
+            user_tools={"message"},
+            entities=True,
+            rounds=0,
+        )
+        assert "entity" in model.prompts[0]
+        cancel = next(c for c in report.candidates if c.name == "cancel_order")
+        assert cancel.preconditions["order_status[order_id]"] == "pending"
+        assert report.report.replay.valid == 2
+
+    def test_a_family_whose_argument_no_call_passes_is_fed_back(self) -> None:
+        wrong = FactSpec(ORDER_STATUS.name, ORDER_STATUS.description,
+                         ORDER_STATUS.values, code=ORDER_STATUS.code,
+                         entity="order_number")  # fmt: skip
+        model = ScriptedModel(
+            lambda schema, prompt: FactProposal(
+                facts=[_proposed(AUTHENTICATED),
+                       _proposed(wrong).model_copy(update={"entity": "order_number"})],
+                reasoning="",
+            )  # fmt: skip
+        )
+        report = invent_facts(
+            model, _traces(_two_orders()), user_tools={"message"}, entities=True,
+            rounds=0,
+        )  # fmt: skip
+        assert (
+            "order_status: no call passes order_number, so it never binds"
+            in report.best.feedback
+        )
+
+    def test_a_requirement_names_a_family_by_its_lifted_key(self) -> None:
+        model = ScriptedModel(
+            lambda schema, prompt: _requirements(
+                ("cancel_order", "order_status[order_id]", "pending")
+            )
+        )
+        required = propose_requirements(
+            model, [AUTHENTICATED, ORDER_STATUS], traces=_traces(_two_orders())
+        )
+        assert "- order_status[order_id] ('pending', 'cancelled')" in model.prompts[0]
+        assert "(of the order_id the call names)" in model.prompts[0]
+        assert required.requires["cancel_order"] == {
+            "order_status[order_id]": "pending"
+        }
+
+
+class TestNoAnswer:
+    """Tool-calling structured output returns None when the model calls no
+    tool: that is fed back as a malformed answer, not a crash."""
+
+    def test_a_proposal_with_no_answer_is_fed_back(self) -> None:
+        proposal = propose_facts(
+            ScriptedModel(lambda schema, prompt: None),
+            _traces(_two_orders()),
+            user_tools={"message"},
+        )
+        assert proposal.facts == ()
+        ((what, why),) = proposal.rejected
+        assert what == "(the answer)"
+        assert why.startswith(
+            "did not parse: the model returned no FactProposal (it called no tool)"
+        )
+
+    async def test_requirements_with_no_answer_are_discarded(self) -> None:
+        required = await apropose_requirements(
+            ScriptedModel(lambda schema, prompt: None),
+            [AUTHENTICATED],
+            traces=_traces(_two_orders()),
+        )
+        assert all(not r for r in required.requires.values())
+        ((_, _, _, why),) = required.discarded
+        assert why.startswith(
+            "did not parse: the model returned no RequirementProposal"
+        )

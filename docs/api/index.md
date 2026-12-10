@@ -452,6 +452,7 @@ Constants:
    langgoap.invent.apropose_facts
    langgoap.invent.apropose_requirements
    langgoap.invent.conversation_history
+   langgoap.invent.fact_families
    langgoap.invent.FactProposal
    langgoap.invent.FactSpec
    langgoap.invent.invent_facts
