@@ -35,12 +35,26 @@ This initial run checks completion and operational metrics, not factual accuracy
 of reported earnings. Treat the result as a smoke benchmark, not a general
 provider ranking.
 
-## Calibration update
+## Calibrated rerun
 
-`optimize_live.py` now makes search-only calls to both providers before
-simulation, measures provider wait time directly, and uses the measured
-three-ticker totals in the twin. This removes the equal-latency assumption from
-the previous experiment. These timings are still a small, one-cohort sample;
-they are not a stable estimate or a quality score. Re-run the command to record
-the calibrated optimization and its paired live validation before treating the
-issue's live-dominance acceptance item as complete.
+The updated script first made three search-only calls per provider, then used
+those observed provider waits in the twin. Calibration measured 3.49 s for
+Tavily and 8.78 s for DDG across the cohort (Tavily calibration spend: $0.024).
+The optimizer still selected DDG on its front because it modeled substantially
+lower cost and the Tavily outage scenario, while showing its higher latency:
+modeled p95 was 11.78 s for DDG and 15.27 s for Tavily.
+
+The subsequent three paired live runs completed 3/3 for both configurations:
+
+| Configuration | Mean cost per success | Mean elapsed | Worst elapsed | Mean tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Hand-wired LangGraph, Tavily | $0.024613 | 11.39 s | 14.43 s | 3,164 |
+| LangGOAP, optimizer-selected DDG | $0.000344 | 17.60 s | 21.25 s | 1,426 |
+
+DDG reduced measured agent spend by 98.6% and tokens by 55.0%, while increasing
+mean elapsed time by 54.5%. The calibration calls are experiment overhead and
+are excluded from per-run agent cost. The candidate still does not dominate the
+hand configuration across success, cost, and elapsed time. Search latency is
+based on only three requests/provider in one cohort, and the experiment checks
+completion rather than factual accuracy; neither result supports a general
+provider ranking. Issue #272's live-dominance acceptance item remains open.
