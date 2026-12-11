@@ -30,6 +30,7 @@ from examples.screencast.research_agent.shared import (
     RunResult,
     build_research_tools,
 )
+from examples.screencast.research_agent.shared.result import assess_eps_consistency
 
 
 def _append(left: list[Any], right: list[Any]) -> list[Any]:
@@ -123,12 +124,14 @@ def run(
     error: str | None = None
     status = "ok"
     summary_text = ""
+    findings: list[dict[str, Any]] = []
     try:
         result = graph.invoke(
             {"tickers_remaining": list(tickers), "findings": []},
             config={"recursion_limit": 10 * len(tickers) + 20},
         )
         summary_text = str(result.get("summary") or "")
+        findings = list(result.get("findings") or [])
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
         status = "error"
@@ -141,6 +144,7 @@ def run(
         summary_text=summary_text,
         elapsed_s=elapsed,
         error=error,
+        quality_metrics=assess_eps_consistency(findings),
     )
 
 

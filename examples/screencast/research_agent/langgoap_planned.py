@@ -14,6 +14,7 @@ Run::
 from __future__ import annotations
 
 import argparse
+import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
@@ -26,6 +27,7 @@ from examples.screencast.research_agent.shared import (
     RunResult,
     build_research_tools,
 )
+from examples.screencast.research_agent.shared.result import assess_eps_consistency
 from langgoap import (
     ActionSpec,
     ConstraintSpec,
@@ -51,6 +53,7 @@ def build_actions(
     fns: dict[str, Any],
     *,
     preferred_search: Literal["tavily", "ddg"] = "tavily",
+    comparison_mode: Literal["llm", "deterministic"] = "llm",
 ) -> list[ActionSpec]:
     """Build the 5 planner actions. Closure-captures ``fns`` for execution.
 
@@ -59,6 +62,8 @@ def build_actions(
     """
     if preferred_search not in {"tavily", "ddg"}:
         raise ValueError("preferred_search must be 'tavily' or 'ddg'")
+    if comparison_mode not in {"llm", "deterministic"}:
+        raise ValueError("comparison_mode must be 'llm' or 'deterministic'")
 
     def _search_all_tavily(world_state: dict[str, Any]) -> dict[str, Any]:
         snippets = {t: fns["tavily_search"](t) for t in tickers}
@@ -79,7 +84,10 @@ def build_actions(
 
     def _compare_all(world_state: dict[str, Any]) -> dict[str, Any]:
         earnings = world_state["earnings"]
-        findings = [fns["compare_to_consensus"](t, earnings[t]) for t in tickers]
+        if comparison_mode == "deterministic":
+            findings = [_compare_eps(t, earnings[t]) for t in tickers]
+        else:
+            findings = [fns["compare_to_consensus"](t, earnings[t]) for t in tickers]
         return {"findings": findings, "consensus_compared": True}
 
     def _synthesize(world_state: dict[str, Any]) -> dict[str, Any]:
@@ -115,11 +123,17 @@ def build_actions(
             execute=_extract_all,
         ),
         ActionSpec(
-            name="compare_all_to_consensus",
+            name=(
+                "compare_all_to_consensus"
+                if comparison_mode == "llm"
+                else "compare_all_deterministically"
+            ),
             preconditions={"earnings_ready": True},
             effects={"consensus_compared": True},
             cost=1.0,
-            resources={"cost_usd": COST_COMPARE_ALL},
+            resources={
+                "cost_usd": COST_COMPARE_ALL if comparison_mode == "llm" else 0.0
+            },
             execute=_compare_all,
         ),
         ActionSpec(
@@ -139,6 +153,7 @@ def run(
     model: str = "gpt-4o-mini",
     cost_cap_usd: float = 2.00,
     preferred_search: Literal["tavily", "ddg"] = "tavily",
+    comparison_mode: Literal["llm", "deterministic"] = "llm",
     _fns_override: dict[str, Any] | None = None,
 ) -> RunResult:
     """Run the LangGOAP planned agent. Returns a ``RunResult``.
@@ -156,24 +171,30 @@ def run(
     else:
         llm = ChatOpenAI(model=model, temperature=0, callbacks=[meter.llm_callback])
         fns = build_research_tools(llm=llm, meter=meter).callables
-    actions = build_actions(tickers, fns, preferred_search=preferred_search)
+    actions = build_actions(
+        tickers,
+        fns,
+        preferred_search=preferred_search,
+        comparison_mode=comparison_mode,
+    )
 
     goal = GoalSpec(
         conditions={"summary_ready": True},
         constraints=(ConstraintSpec(key="cost_usd", max=cost_cap_usd, level="hard"),),
         policy=GoalPolicy(replan_strategy=ReplanStrategy.ON_DEVIATION, max_replans=3),
     )
-
     t0 = time.monotonic()
     error: str | None = None
     status = "ok"
     summary_text = ""
     path_taken: list[str] = []
+    findings: list[dict[str, Any]] = []
     replans = 0
     try:
         result = GoapGraph(actions=actions).invoke(goal=goal, world_state=world_state)
         status = str(result.get("status", "ok"))
         summary_text = str(result["world_state"].get("summary") or "")
+        findings = list(result["world_state"].get("findings") or [])
         replans = int(result.get("replan_count", 0))
         path_taken = [
             h.action_name for h in result.get("execution_history", []) if h.success
@@ -192,7 +213,26 @@ def run(
         error=error,
         replans=replans,
         path_taken=path_taken,
+        quality_metrics=assess_eps_consistency(findings),
     )
+
+
+def _compare_eps(ticker: str, earnings: dict[str, Any]) -> dict[str, Any]:
+    """Compare extracted EPS values without another model call."""
+    reported = earnings.get("eps_reported")
+    consensus = earnings.get("eps_consensus")
+    if (
+        not isinstance(reported, (int, float))
+        or isinstance(reported, bool)
+        or not isinstance(consensus, (int, float))
+        or isinstance(consensus, bool)
+        or not math.isfinite(reported)
+        or not math.isfinite(consensus)
+    ):
+        return {**earnings, "ticker": ticker, "verdict": "unknown", "delta": None}
+    delta = round(float(reported) - float(consensus), 6)
+    verdict = "beat" if delta > 0 else "miss" if delta < 0 else "inline"
+    return {**earnings, "ticker": ticker, "verdict": verdict, "delta": delta}
 
 
 def main() -> None:

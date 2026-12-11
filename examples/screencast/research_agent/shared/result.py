@@ -2,8 +2,49 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
+
+
+def assess_eps_consistency(findings: list[dict[str, Any]]) -> dict[str, Any]:
+    """Check that verdicts and deltas agree with the extracted EPS pair.
+
+    This is a deterministic analysis-consistency check. It does not verify
+    that the extracted EPS values match an external financial source.
+    """
+    scorable = 0
+    consistent = 0
+    for finding in findings:
+        reported = finding.get("eps_reported")
+        consensus = finding.get("eps_consensus")
+        if (
+            not isinstance(reported, (int, float))
+            or isinstance(reported, bool)
+            or not isinstance(consensus, (int, float))
+            or isinstance(consensus, bool)
+            or not math.isfinite(reported)
+            or not math.isfinite(consensus)
+        ):
+            continue
+        scorable += 1
+        expected_delta = float(reported) - float(consensus)
+        expected_verdict = (
+            "beat" if expected_delta > 0 else "miss" if expected_delta < 0 else "inline"
+        )
+        actual_delta = finding.get("delta")
+        if (
+            finding.get("verdict") == expected_verdict
+            and isinstance(actual_delta, (int, float))
+            and math.isclose(actual_delta, expected_delta, rel_tol=0.0, abs_tol=1e-5)
+        ):
+            consistent += 1
+    return {
+        "finding_count": len(findings),
+        "scorable_findings": scorable,
+        "consistent_findings": consistent,
+        "consistency_rate": consistent / scorable if scorable else 0.0,
+    }
 
 
 @dataclass
@@ -36,3 +77,4 @@ class RunResult:
     error: str | None = None
     replans: int = 0
     path_taken: list[str] | None = None
+    quality_metrics: dict[str, Any] | None = None
