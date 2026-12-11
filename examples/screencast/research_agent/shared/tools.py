@@ -57,9 +57,6 @@ def build_research_tools(
         screencast can simulate mid-run revocation by popping
         ``TAVILY_API_KEY`` from the environment.
         """
-        key = os.environ.get("TAVILY_API_KEY")
-        if not key:
-            raise TavilyUnauthorized("TAVILY_API_KEY missing or revoked")
         meter.record_tavily_call()
         started = time.monotonic()
         try:
@@ -67,6 +64,9 @@ def build_research_tools(
                 return _offline_search_result(
                     ticker, _hint_snippet(ticker, offline_hints)
                 )
+            key = os.environ.get("TAVILY_API_KEY")
+            if not key:
+                raise TavilyUnauthorized("TAVILY_API_KEY missing or revoked")
             from tavily import TavilyClient
 
             client = TavilyClient(api_key=key)

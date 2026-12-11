@@ -65,7 +65,9 @@ def test_wrong_quarter_basis_or_missing_citation_is_unscorable() -> None:
     assert all(not item["scorable"] for item in score["findings"])
 
 
-def test_search_provenance_survives_extraction() -> None:
+def test_search_provenance_survives_extraction(monkeypatch: Any) -> None:
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+
     class FakeLLM:
         def invoke(self, prompt: str) -> Any:
             assert "FY2026 Q4" in prompt
