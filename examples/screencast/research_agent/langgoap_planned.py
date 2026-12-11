@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
 from langchain_openai import ChatOpenAI
@@ -64,7 +65,11 @@ def build_actions(
         return {"snippets": snippets, "snippets_ready": True, "search_source": "tavily"}
 
     def _search_all_ddg(world_state: dict[str, Any]) -> dict[str, Any]:
-        snippets = {t: fns["duckduckgo_search"](t) for t in tickers}
+        # DDG has much higher per-request latency than Tavily. Bound fan-out
+        # so a multi-ticker plan overlaps network waits without flooding the
+        # free endpoint; map preserves the requested ticker order.
+        with ThreadPoolExecutor(max_workers=min(3, len(tickers))) as pool:
+            snippets = dict(zip(tickers, pool.map(fns["duckduckgo_search"], tickers)))
         return {"snippets": snippets, "snippets_ready": True, "search_source": "ddg"}
 
     def _extract_all(world_state: dict[str, Any]) -> dict[str, Any]:

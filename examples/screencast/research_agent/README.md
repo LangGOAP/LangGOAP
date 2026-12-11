@@ -46,6 +46,8 @@ The run reports simulation and live results separately. A provider can lower
 cost and still increase latency; the script reports live dominance only when
 the selected policy is no worse on success, cost, and elapsed time. The
 [recorded experiment](optimization-validation.md) demonstrates this trade-off.
+The GOAP DDG action overlaps up to three ticker searches and the twin measures
+latency with the same concurrency limit.
 
 ### 1. Mocked (no API keys, ~0.3s)
 

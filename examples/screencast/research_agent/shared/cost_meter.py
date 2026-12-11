@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -67,6 +68,9 @@ class CostMeter:
     search_elapsed_s: dict[str, float] = field(default_factory=dict)
     _t0: float = field(default_factory=time.monotonic)
     _llm_handler: CostAccumulator | None = field(default=None, init=False)
+    _search_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         self.world_state.setdefault("total_cost_usd", 0.0)
@@ -93,15 +97,17 @@ class CostMeter:
     def record_ddg_call(self) -> None:
         """Record a DuckDuckGo call (zero cost, but counted)."""
         self._charge("ddg", 0.0)
-        self.world_state["ddg_call_count"] = (
-            int(self.world_state.get("ddg_call_count", 0)) + 1
-        )
+        with self._search_lock:
+            self.world_state["ddg_call_count"] = (
+                int(self.world_state.get("ddg_call_count", 0)) + 1
+            )
 
     def record_search_duration(self, provider: str, elapsed_s: float) -> None:
         """Accumulate elapsed time spent waiting on a search provider."""
-        self.search_elapsed_s[provider] = (
-            self.search_elapsed_s.get(provider, 0.0) + elapsed_s
-        )
+        with self._search_lock:
+            self.search_elapsed_s[provider] = (
+                self.search_elapsed_s.get(provider, 0.0) + elapsed_s
+            )
 
     def _charge(self, kind: str, usd: float) -> None:
         if usd:

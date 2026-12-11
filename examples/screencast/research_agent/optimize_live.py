@@ -15,21 +15,23 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import statistics
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
-import langgoap
 from langchain_openai import ChatOpenAI
+
+import langgoap
+from examples.screencast.research_agent import langgoap_planned, langgraph_routed
+from examples.screencast.research_agent.shared import (
+    TICKERS,
+    CostMeter,
+    build_research_tools,
+)
 from langgoap import ActionSpec, GoalPolicy, GoalSpec
 from langgoap.optimization import OptimizationReport, optimize
 from langgoap.simulation import ActionTruth, FailureRate, Policy, Scenario, Twin
 from langgoap.types import ReplanStrategy
-
-from examples.screencast.research_agent import langgoap_planned, langgraph_routed
-from examples.screencast.research_agent.shared import (
-    CostMeter,
-    TICKERS,
-    build_research_tools,
-)
 
 GOAL = GoalSpec(
     conditions={"summary_ready": True},
@@ -140,17 +142,23 @@ def find_candidate(twin: Twin) -> OptimizationReport:
 def _calibrate_search_latency(
     tickers: list[str],
 ) -> tuple[dict[str, float], float]:
-    """Measure only provider waits, avoiding model calls during calibration."""
+    """Measure provider action latency without making model calls."""
     meter = CostMeter(world_state={})
     llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
     tools = build_research_tools(llm=llm, meter=meter).callables
-    for name in ("tavily_search", "duckduckgo_search"):
-        for ticker in tickers:
-            tools[name](ticker)
-    latency_ms = {
-        provider: meter.search_elapsed_s[provider] * 1_000
-        for provider in ("tavily", "ddg")
-    }
+    latency_ms: dict[str, float] = {}
+    for provider, name in (
+        ("tavily", "tavily_search"),
+        ("ddg", "duckduckgo_search"),
+    ):
+        started = time.monotonic()
+        if provider == "ddg":
+            with ThreadPoolExecutor(max_workers=min(3, len(tickers))) as pool:
+                list(pool.map(tools[name], tickers))
+        else:
+            for ticker in tickers:
+                tools[name](ticker)
+        latency_ms[provider] = (time.monotonic() - started) * 1_000
     return latency_ms, float(meter.snapshot()["total_cost_usd"])
 
 
