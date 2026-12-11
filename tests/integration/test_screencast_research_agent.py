@@ -20,6 +20,10 @@ Two layers of coverage:
 from __future__ import annotations
 
 import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,6 +32,7 @@ from examples.screencast.research_agent import (
     langgoap_planned,
     langgraph_routed,
 )
+from examples.screencast.research_agent.shared.cost_meter import CostMeter
 from examples.screencast.research_agent.shared.tools import TavilyUnauthorized
 
 SAMPLE_TICKERS = ["AAPL", "MSFT", "GOOG"]
@@ -107,6 +112,72 @@ class TestLangGOAPDisrupted:
         assert "search_all_via_ddg" in result.path_taken
         assert result.path_taken[-1] == "synthesize_summary"
         assert result.summary_text.startswith("Cohort summary:")
+
+
+class TestBoundedExtraction:
+    def test_parallel_extraction_is_bounded_and_keeps_ticker_order(self) -> None:
+        tickers = ["A", "B", "C", "D"]
+        lock = threading.Lock()
+        active = 0
+        maximum = 0
+        compared: list[str] = []
+
+        def extract(ticker: str, snippet: str) -> dict[str, str]:
+            nonlocal active, maximum
+            with lock:
+                active += 1
+                maximum = max(maximum, active)
+            # Complete in a different order from the input.
+            time.sleep((ord("D") - ord(ticker)) * 0.005)
+            with lock:
+                active -= 1
+            return {"ticker": ticker, "snippet": snippet}
+
+        fns = _fake_fns()
+        fns["extract_earnings"] = extract
+        fns["compare_to_consensus"] = lambda ticker, result: (
+            compared.append(ticker) or {**result, "verdict": "inline"}
+        )
+        result = langgoap_planned.run(
+            tickers=tickers,
+            extraction_workers=2,
+            _fns_override=fns,
+        )
+
+        assert result.status == "goal_achieved"
+        assert 1 < maximum <= 2
+        assert compared == tickers
+        assert result.stage_elapsed_s["extraction"] >= 0
+
+    def test_extraction_worker_count_must_be_a_positive_integer(self) -> None:
+        for workers in (0, -1, True, 1.5):
+            with pytest.raises(ValueError, match="positive integer"):
+                langgoap_planned.build_actions([], _fake_fns(), extraction_workers=workers)  # type: ignore[arg-type]
+
+    def test_cost_meter_keeps_concurrent_llm_events(self) -> None:
+        meter = CostMeter(world_state={})
+        message = SimpleNamespace(
+            usage_metadata={"input_tokens": 1000, "output_tokens": 500},
+            response_metadata={"model_name": "gpt-4o-mini"},
+        )
+        response = SimpleNamespace(
+            generations=[[SimpleNamespace(message=message)]], llm_output=None
+        )
+        calls = 24
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(
+                pool.map(
+                    lambda _: meter.llm_callback.on_llm_end(response), range(calls)
+                )
+            )
+
+        snapshot = meter.snapshot()
+        assert snapshot["llm_call_count"] == calls
+        assert snapshot["total_tokens"] == 1500 * calls
+        assert snapshot["total_cost_usd"] == pytest.approx(0.00045 * calls)
+        llm_events = [delta for _, kind, delta in meter.events if kind == "llm"]
+        assert len(llm_events) == calls
+        assert sum(llm_events) == pytest.approx(snapshot["total_cost_usd"])
 
 
 class TestHandWiredRouted:

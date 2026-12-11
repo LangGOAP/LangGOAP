@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -67,6 +67,7 @@ class RunResult:
             (``0`` for non-GOAP versions).
         path_taken: Action names executed in order
             (empty for ``react_baseline``).
+        stage_elapsed_s: Wall-clock time per instrumented stage.
     """
 
     name: str
@@ -78,3 +79,4 @@ class RunResult:
     replans: int = 0
     path_taken: list[str] | None = None
     quality_metrics: dict[str, Any] | None = None
+    stage_elapsed_s: dict[str, float] = field(default_factory=dict)
