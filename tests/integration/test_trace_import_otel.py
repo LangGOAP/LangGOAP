@@ -22,6 +22,7 @@ OpenTelemetry protobuf encoder.
 from __future__ import annotations
 
 import base64
+import importlib.metadata
 import json
 import logging
 from collections.abc import Callable
@@ -60,6 +61,9 @@ from tests.integration.test_trace_import import (
 )
 
 Invocation = tuple[Any, dict[str, Any] | None]
+_LANGSMITH_VERSION = tuple(
+    int(part) for part in importlib.metadata.version("langsmith").split(".")[:3]
+)
 #: Runs invocations of a graph and returns the spans they exported.
 Exporter = Callable[[Any, list[Invocation]], list[ReadableSpan]]
 
@@ -79,15 +83,7 @@ def _invoke(graph: Any, input: Any, config: dict[str, Any]) -> None:
 
 
 def _run_start_first(self: TracingQueueItem, other: TracingQueueItem) -> bool:
-    """LangSmith's queue order, with a run's start before its end.
-
-    The client's tracing queue is a priority queue keyed on the run's
-    dotted order, which a run's ``post`` and ``patch`` share.  When both
-    are queued before the background thread drains, the ``patch`` can come
-    out first; the OTel exporter then never ends that span and it is never
-    exported (seen with langsmith 0.14 on a ReAct agent's last model turn).
-    The fixtures test the importer on exports as LangSmith means them.
-    """
+    """Compatibility for LangSmith <0.16.12, used by Python 3.10."""
 
     def key(item: TracingQueueItem) -> tuple[str, str, int]:
         operation = getattr(item.item, "operation", "")
@@ -103,11 +99,18 @@ def langsmith_spans(graph: Any, invocations: list[Invocation]) -> list[ReadableS
         api_key="unused", tracing_mode="otel", otel_tracer_provider=provider
     )
     tracer = LangChainTracer(client=client, project_name="otel")
-    with patch.object(TracingQueueItem, "__lt__", _run_start_first):
+
+    def capture() -> None:
         for input, config in invocations:
             _invoke(graph, input, {**(config or {}), "callbacks": [tracer]})
         tracer.wait_for_futures()
         client.flush()
+
+    if _LANGSMITH_VERSION < (0, 16, 12):
+        with patch.object(TracingQueueItem, "__lt__", _run_start_first):
+            capture()
+    else:
+        capture()
     provider.force_flush()
     return list(exporter.get_finished_spans())
 
