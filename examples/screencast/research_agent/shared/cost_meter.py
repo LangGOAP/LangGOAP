@@ -64,6 +64,7 @@ class CostMeter:
     world_state: dict[str, Any]
     tavily_per_call: float = TAVILY_USD_PER_CALL
     events: list[tuple[float, str, float]] = field(default_factory=list)
+    search_elapsed_s: dict[str, float] = field(default_factory=dict)
     _t0: float = field(default_factory=time.monotonic)
     _llm_handler: CostAccumulator | None = field(default=None, init=False)
 
@@ -94,6 +95,12 @@ class CostMeter:
         self._charge("ddg", 0.0)
         self.world_state["ddg_call_count"] = (
             int(self.world_state.get("ddg_call_count", 0)) + 1
+        )
+
+    def record_search_duration(self, provider: str, elapsed_s: float) -> None:
+        """Accumulate elapsed time spent waiting on a search provider."""
+        self.search_elapsed_s[provider] = (
+            self.search_elapsed_s.get(provider, 0.0) + elapsed_s
         )
 
     def _charge(self, kind: str, usd: float) -> None:
@@ -128,6 +135,7 @@ class CostMeter:
             "llm_call_count": int(ws.get("llm_call_count", 0)),
             "tavily_call_count": int(ws.get("tavily_call_count", 0)),
             "ddg_call_count": int(ws.get("ddg_call_count", 0)),
+            "search_elapsed_s": dict(self.search_elapsed_s),
             "elapsed_s": time.monotonic() - self._t0,
         }
 

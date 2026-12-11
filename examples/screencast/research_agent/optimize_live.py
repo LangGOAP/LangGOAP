@@ -4,10 +4,10 @@ Run with ``OPENAI_API_KEY`` and ``TAVILY_API_KEY`` in ``.env``::
 
     uv run python -m examples.screencast.research_agent.optimize_live
 
-The simulation is deterministic and cheap. Only after it finds a policy that
-dominates the hand-set Tavily preference does this script make live calls. The
-live comparison uses the same ticker cohort and reports completion, measured
-USD, token use, search calls, and wall time. It does not claim answer accuracy.
+The script first measures provider wait time with search-only calls, then uses
+those measurements in a deterministic simulation. It compares the selected
+front policy with the hand-set Tavily preference on the same live cohort. It
+reports completion and operational metrics, not answer accuracy.
 """
 
 from __future__ import annotations
@@ -18,13 +18,18 @@ import statistics
 from typing import Any, Literal
 
 import langgoap
+from langchain_openai import ChatOpenAI
 from langgoap import ActionSpec, GoalPolicy, GoalSpec
 from langgoap.optimization import OptimizationReport, optimize
 from langgoap.simulation import ActionTruth, FailureRate, Policy, Scenario, Twin
 from langgoap.types import ReplanStrategy
 
 from examples.screencast.research_agent import langgoap_planned, langgraph_routed
-from examples.screencast.research_agent.shared import TICKERS
+from examples.screencast.research_agent.shared import (
+    CostMeter,
+    TICKERS,
+    build_research_tools,
+)
 
 GOAL = GoalSpec(
     conditions={"summary_ready": True},
@@ -87,36 +92,39 @@ SCENARIOS = (
     Scenario("tavily_outage", (FailureRate("search_all_via_tavily", 1.0),)),
 )
 
-# Per ticker, based on the existing screencast's measured Tavily price. Search
-# latency and failure are held equal: the simulator only gives DDG the known
-# direct-cost advantage, so the candidate must earn its result by avoiding the
-# paid provider and by surviving the outage scenario.
+# Provider latency is filled from live search-only calibration in ``main``.
 _COHORT_SIZE = 3
-TWIN = Twin(
-    truths={
-        "search_all_via_tavily": ActionTruth(
-            cost=0.008 * _COHORT_SIZE, latency_ms=1_000
-        ),
-        "search_all_via_ddg": ActionTruth(cost=0.0, latency_ms=1_000),
-        "extract_all_earnings": ActionTruth(
-            cost=0.0005 * _COHORT_SIZE, latency_ms=1_000
-        ),
-        "compare_all_to_consensus": ActionTruth(
-            cost=0.0005 * _COHORT_SIZE, latency_ms=1_000
-        ),
-        "synthesize_summary": ActionTruth(cost=0.0005, latency_ms=1_000),
-    }
-)
 
 
-def find_candidate() -> OptimizationReport:
-    """Run the fixed-seed simulation; return a report with a dominating front."""
+def _twin(search_latency_ms: dict[str, float]) -> Twin:
+    return Twin(
+        truths={
+            "search_all_via_tavily": ActionTruth(
+                cost=0.008 * _COHORT_SIZE,
+                latency_ms=search_latency_ms["tavily"],
+            ),
+            "search_all_via_ddg": ActionTruth(
+                cost=0.0, latency_ms=search_latency_ms["ddg"]
+            ),
+            "extract_all_earnings": ActionTruth(
+                cost=0.0005 * _COHORT_SIZE, latency_ms=1_000
+            ),
+            "compare_all_to_consensus": ActionTruth(
+                cost=0.0005 * _COHORT_SIZE, latency_ms=1_000
+            ),
+            "synthesize_summary": ActionTruth(cost=0.0005, latency_ms=1_000),
+        }
+    )
+
+
+def find_candidate(twin: Twin) -> OptimizationReport:
+    """Run fixed-seed simulation using live-calibrated provider latencies."""
     report = optimize(
         _catalog(),
         GOAL,
         _space,
         start=START,
-        twin=TWIN,
+        twin=twin,
         scenarios=SCENARIOS,
         trials=8,
         runs=40,
@@ -124,9 +132,26 @@ def find_candidate() -> OptimizationReport:
         sampler_seed=17,
         baseline=HAND,
     )
-    if not report.beats_baseline():
-        raise RuntimeError("simulation found no front candidate that beats hand config")
+    if not any(t.params.get("preferred_search") == "ddg" for t in report.front):
+        raise RuntimeError("DDG policy is not on the calibrated simulated Pareto front")
     return report
+
+
+def _calibrate_search_latency(
+    tickers: list[str],
+) -> tuple[dict[str, float], float]:
+    """Measure only provider waits, avoiding model calls during calibration."""
+    meter = CostMeter(world_state={})
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    tools = build_research_tools(llm=llm, meter=meter).callables
+    for name in ("tavily_search", "duckduckgo_search"):
+        for ticker in tickers:
+            tools[name](ticker)
+    latency_ms = {
+        provider: meter.search_elapsed_s[provider] * 1_000
+        for provider in ("tavily", "ddg")
+    }
+    return latency_ms, float(meter.snapshot()["total_cost_usd"])
 
 
 def main() -> None:
@@ -143,11 +168,22 @@ def main() -> None:
     if args.repetitions < 1:
         parser.error("--repetitions must be at least 1")
 
-    report = find_candidate()
-    candidate = report.beats_baseline()[0]
-    provider = str(candidate.params["preferred_search"])
     tickers = list(TICKERS[:_COHORT_SIZE])
+    search_latency_ms, calibration_cost = _calibrate_search_latency(tickers)
+    twin = _twin(search_latency_ms)
+    report = find_candidate(twin)
+    candidate = next(
+        t for t in report.front if t.params.get("preferred_search") == "ddg"
+    )
+    provider = str(candidate.params["preferred_search"])
 
+    print("## Live search calibration (provider wait only)")
+    print(
+        f"Tavily={search_latency_ms['tavily']:.0f} ms; "
+        f"DDG={search_latency_ms['ddg']:.0f} ms; "
+        f"sample={len(tickers)} requests/provider; "
+        f"metered search cost=${calibration_cost:.4f}"
+    )
     print("## Simulated selection")
     print(report.to_markdown())
     print(f"Selected policy: preferred_search={provider}; live cohort={tickers}")

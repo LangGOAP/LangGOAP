@@ -7,7 +7,8 @@ and three paired repetitions:
 uv run python -m examples.screencast.research_agent.optimize_live --repetitions 3
 ```
 
-The simulation searched eight trials over Tavily versus DuckDuckGo preference.
+The initial simulation searched eight trials over Tavily versus DuckDuckGo
+preference.
 It selected DuckDuckGo as a front policy. On its fixed scenarios, both policies
 had 100% success; the candidate's modeled cost per success was $0.0035 versus
 $0.0275 for the hand-set Tavily policy, and modeled p95 latency was 4,000 ms
@@ -30,6 +31,16 @@ latency and included a Tavily-outage scenario, while this live run measured the
 normal path only. The simulator's latency assumption needs calibration from
 the live provider timings before the notebook's live-dominance claim is met.
 
-This small run checks completion and operational metrics, not factual accuracy
+This initial run checks completion and operational metrics, not factual accuracy
 of reported earnings. Treat the result as a smoke benchmark, not a general
-provider ranking. Issue #272 remains open for calibrated, repeated validation.
+provider ranking.
+
+## Calibration update
+
+`optimize_live.py` now makes search-only calls to both providers before
+simulation, measures provider wait time directly, and uses the measured
+three-ticker totals in the twin. This removes the equal-latency assumption from
+the previous experiment. These timings are still a small, one-cohort sample;
+they are not a stable estimate or a quality score. Re-run the command to record
+the calibrated optimization and its paired live validation before treating the
+issue's live-dominance acceptance item as complete.

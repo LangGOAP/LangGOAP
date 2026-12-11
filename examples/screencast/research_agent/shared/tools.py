@@ -58,25 +58,33 @@ def build_research_tools(
         if not key:
             raise TavilyUnauthorized("TAVILY_API_KEY missing or revoked")
         meter.record_tavily_call()
-        if offline_hints is not None:
-            return _hint_snippet(ticker, offline_hints)
-        from tavily import TavilyClient
+        started = time.monotonic()
+        try:
+            if offline_hints is not None:
+                return _hint_snippet(ticker, offline_hints)
+            from tavily import TavilyClient
 
-        client = TavilyClient(api_key=key)
-        resp = client.search(
-            query=f"{ticker} latest quarterly earnings EPS consensus beat miss",
-            max_results=3,
-            search_depth="basic",
-        )
-        return _flatten_tavily(resp)
+            client = TavilyClient(api_key=key)
+            resp = client.search(
+                query=f"{ticker} latest quarterly earnings EPS consensus beat miss",
+                max_results=3,
+                search_depth="basic",
+            )
+            return _flatten_tavily(resp)
+        finally:
+            meter.record_search_duration("tavily", time.monotonic() - started)
 
     def _duckduckgo_search(ticker: str) -> str:
         """Search DuckDuckGo (free) for the latest earnings of ``ticker``."""
         meter.record_ddg_call()
-        if offline_hints is not None:
-            return _hint_snippet(ticker, offline_hints)
-        hits = ddg_text(f"{ticker} latest quarterly earnings EPS consensus")
-        return _flatten_ddg(hits)
+        started = time.monotonic()
+        try:
+            if offline_hints is not None:
+                return _hint_snippet(ticker, offline_hints)
+            hits = ddg_text(f"{ticker} latest quarterly earnings EPS consensus")
+            return _flatten_ddg(hits)
+        finally:
+            meter.record_search_duration("ddg", time.monotonic() - started)
 
     def _extract_earnings(ticker: str, snippet: str) -> dict[str, Any]:
         """LLM-backed structured extraction of EPS + consensus from a snippet."""
