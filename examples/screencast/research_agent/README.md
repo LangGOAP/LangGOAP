@@ -31,6 +31,22 @@ The full story is in [`narrative.md`](narrative.md). The recording shot-list wit
 
 ## Reproduce
 
+### Optimizer-selected live validation
+
+The provider-policy experiment uses the model-backed tools from this screencast.
+Its simulator searches Tavily versus DuckDuckGo, then compares the selected
+policy against the hand-wired LangGraph baseline on the same three tickers.
+Run it with API keys in `.env`:
+
+```bash
+uv run python -m examples.screencast.research_agent.optimize_live --repetitions 3
+```
+
+The run reports simulation and live results separately. A provider can lower
+cost and still increase latency; the script reports live dominance only when
+the selected policy is no worse on success, cost, and elapsed time. The
+[recorded experiment](optimization-validation.md) demonstrates this trade-off.
+
 ### 1. Mocked (no API keys, ~0.3s)
 
 ```bash

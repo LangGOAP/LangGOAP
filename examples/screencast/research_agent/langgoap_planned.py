@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 import time
-from typing import Any
+from typing import Any, Literal
 
 from langchain_openai import ChatOpenAI
 
@@ -48,8 +48,16 @@ COST_SYNTHESIZE = 0.012
 def build_actions(
     tickers: list[str],
     fns: dict[str, Any],
+    *,
+    preferred_search: Literal["tavily", "ddg"] = "tavily",
 ) -> list[ActionSpec]:
-    """Build the 5 planner actions. Closure-captures ``fns`` for execution."""
+    """Build the 5 planner actions. Closure-captures ``fns`` for execution.
+
+    ``preferred_search`` changes only the planner's search preference. Both
+    providers remain available so the observer can replan after a failure.
+    """
+    if preferred_search not in {"tavily", "ddg"}:
+        raise ValueError("preferred_search must be 'tavily' or 'ddg'")
 
     def _search_all_tavily(world_state: dict[str, Any]) -> dict[str, Any]:
         snippets = {t: fns["tavily_search"](t) for t in tickers}
@@ -78,7 +86,7 @@ def build_actions(
             name="search_all_via_tavily",
             preconditions={},
             effects={"snippets_ready": True},
-            cost=1.0,
+            cost=1.0 if preferred_search == "tavily" else 3.0,
             resources={"cost_usd": COST_TAVILY_ALL},
             execute=_search_all_tavily,
         ),
@@ -89,7 +97,7 @@ def build_actions(
             # Higher A* cost so Tavily wins on the happy path. When the
             # observer blacklists Tavily after a failure, DDG becomes
             # the only feasible search and is selected by the replan.
-            cost=3.0,
+            cost=1.0 if preferred_search == "ddg" else 3.0,
             resources={"cost_usd": COST_DDG_ALL},
             execute=_search_all_ddg,
         ),
@@ -125,6 +133,7 @@ def run(
     tickers: list[str] | None = None,
     model: str = "gpt-4o-mini",
     cost_cap_usd: float = 2.00,
+    preferred_search: Literal["tavily", "ddg"] = "tavily",
     _fns_override: dict[str, Any] | None = None,
 ) -> RunResult:
     """Run the LangGOAP planned agent. Returns a ``RunResult``.
@@ -142,7 +151,7 @@ def run(
     else:
         llm = ChatOpenAI(model=model, temperature=0, callbacks=[meter.llm_callback])
         fns = build_research_tools(llm=llm, meter=meter).callables
-    actions = build_actions(tickers, fns)
+    actions = build_actions(tickers, fns, preferred_search=preferred_search)
 
     goal = GoalSpec(
         conditions={"summary_ready": True},
