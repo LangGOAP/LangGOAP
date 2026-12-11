@@ -11,13 +11,16 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from datetime import datetime, timezone
+from typing import Any
 
 from langchain_core.tools import BaseTool, tool
 from langchain_openai import ChatOpenAI
 
 from examples.screencast.research_agent.shared.cost_meter import CostMeter
+from examples.screencast.research_agent.shared.eps_benchmark import EPS_BENCHMARK
 from examples.screencast.research_agent.shared.tickers import TICKER_HINTS
 
 
@@ -47,7 +50,7 @@ def build_research_tools(
     ``None`` and let Tavily / DuckDuckGo answer.
     """
 
-    def _tavily_search(ticker: str) -> str:
+    def _tavily_search(ticker: str) -> dict[str, Any]:
         """Search Tavily for the latest quarterly earnings of ``ticker``.
 
         Raises ``TavilyUnauthorized`` when no API key is set so the
@@ -61,7 +64,9 @@ def build_research_tools(
         started = time.monotonic()
         try:
             if offline_hints is not None:
-                return _hint_snippet(ticker, offline_hints)
+                return _offline_search_result(
+                    ticker, _hint_snippet(ticker, offline_hints)
+                )
             from tavily import TavilyClient
 
             client = TavilyClient(api_key=key)
@@ -70,36 +75,69 @@ def build_research_tools(
                 max_results=3,
                 search_depth="basic",
             )
-            return _flatten_tavily(resp)
+            sources = [
+                {"url": item.get("url"), "title": item.get("title") or ""}
+                for item in resp.get("results", [])[:3]
+                if item.get("url")
+            ]
+            return _search_result(_flatten_tavily(resp), sources)
         finally:
             meter.record_search_duration("tavily", time.monotonic() - started)
 
-    def _duckduckgo_search(ticker: str) -> str:
+    def _duckduckgo_search(ticker: str) -> dict[str, Any]:
         """Search DuckDuckGo (free) for the latest earnings of ``ticker``."""
         meter.record_ddg_call()
         started = time.monotonic()
         try:
             if offline_hints is not None:
-                return _hint_snippet(ticker, offline_hints)
+                return _offline_search_result(
+                    ticker, _hint_snippet(ticker, offline_hints)
+                )
             hits = ddg_text(f"{ticker} latest quarterly earnings EPS consensus")
-            return _flatten_ddg(hits)
+            sources = [
+                {
+                    "url": hit.get("href") or hit.get("url"),
+                    "title": hit.get("title") or "",
+                }
+                for hit in hits[:3]
+                if hit.get("href") or hit.get("url")
+            ]
+            return _search_result(_flatten_ddg(hits), sources)
         finally:
             meter.record_search_duration("ddg", time.monotonic() - started)
 
-    def _extract_earnings(ticker: str, snippet: str) -> dict[str, Any]:
+    def _extract_earnings(ticker: str, snippet: str | dict[str, Any]) -> dict[str, Any]:
         """LLM-backed structured extraction of EPS + consensus from a snippet."""
+        if isinstance(snippet, dict):
+            snippet_text = str(snippet.get("snippet") or "")
+            source_evidence = list(snippet.get("source_evidence") or [])
+        else:
+            try:
+                envelope = json.loads(snippet)
+            except (json.JSONDecodeError, TypeError):
+                envelope = None
+            if isinstance(envelope, dict) and "snippet" in envelope:
+                snippet_text = str(envelope.get("snippet") or "")
+                source_evidence = list(envelope.get("source_evidence") or [])
+            else:
+                snippet_text = snippet
+                source_evidence = []
         prompt = (
             f"Extract the most recent quarterly earnings for {ticker} from "
             f"the snippet below. Respond as compact JSON with keys: "
-            f"eps_reported (float), eps_consensus (float), quarter (str). "
-            f"If a value is unknown, use null. Snippet:\n{snippet}"
+            f"eps_reported (float), eps_consensus (float), quarter (str in "
+            f"'FY2026 Q4' format), and eps_basis (exactly 'GAAP diluted', "
+            f"'non-GAAP adjusted', or 'unknown'). "
+            f"If a value is unknown, use null. Snippet:\n{snippet_text}"
         )
         resp = llm.invoke(prompt)
-        return _parse_json_loose(resp.content) or {
+        result = _parse_json_loose(resp.content) or {
             "eps_reported": None,
             "eps_consensus": None,
             "quarter": None,
+            "eps_basis": None,
         }
+        return {**result, "ticker": ticker, "source_evidence": source_evidence}
 
     def _compare_to_consensus(ticker: str, earnings: dict[str, Any]) -> dict[str, Any]:
         """Flag whether ``ticker``'s EPS beat or missed consensus."""
@@ -146,12 +184,12 @@ def _wrap_as_langchain_tools(
     @tool
     def tavily_search(ticker: str) -> str:
         """Search Tavily (paid, primary) for ``ticker``'s latest earnings."""
-        return callables["tavily_search"](ticker)
+        return json.dumps(callables["tavily_search"](ticker))
 
     @tool
     def duckduckgo_search(ticker: str) -> str:
         """Search DuckDuckGo (free, fallback) for ``ticker``'s latest earnings."""
-        return callables["duckduckgo_search"](ticker)
+        return json.dumps(callables["duckduckgo_search"](ticker))
 
     @tool
     def extract_earnings(ticker: str, snippet: str) -> str:
@@ -184,10 +222,32 @@ def _hint_snippet(ticker: str, hints: dict[str, dict[str, Any]]) -> str:
     if not hint:
         return f"No data available for {ticker}."
     return (
-        f"{ticker} ({hint['company']}) reported {hint['quarter']} EPS of "
-        f"${hint['eps_reported']:.2f} vs analyst consensus of "
+        f"{ticker} ({hint['company']}) reported {hint['quarter']} GAAP diluted EPS of "
+        f"${hint['eps_reported']:.2f} vs analyst GAAP consensus of "
         f"${hint['eps_consensus']:.2f}."
     )
+
+
+def _search_result(snippet: str, sources: list[dict[str, Any]]) -> dict[str, Any]:
+    retrieved_at = datetime.now(timezone.utc).isoformat()
+    return {
+        "snippet": snippet,
+        "source_evidence": [
+            {**source, "retrieved_at": retrieved_at}
+            for source in sources
+            if source.get("url") and source.get("title")
+        ],
+    }
+
+
+def _offline_search_result(ticker: str, snippet: str) -> dict[str, Any]:
+    references = [
+        item
+        for (benchmark_ticker, _), case in EPS_BENCHMARK.items()
+        if benchmark_ticker == ticker
+        for item in case["reference_sources"]
+    ]
+    return _search_result(snippet, [dict(item) for item in references])
 
 
 def _flatten_tavily(resp: dict[str, Any]) -> str:

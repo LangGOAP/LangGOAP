@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+from examples.screencast.research_agent.shared.cost_meter import CostMeter
+from examples.screencast.research_agent.shared.eps_benchmark import BENCHMARK_VERSION
+from examples.screencast.research_agent.shared.result import assess_eps_accuracy
+from examples.screencast.research_agent.shared.tickers import TICKER_HINTS
+from examples.screencast.research_agent.shared.tools import build_research_tools
+
+
+def _finding(**changes: Any) -> dict[str, Any]:
+    finding: dict[str, Any] = {
+        "ticker": "AAPL",
+        "quarter": "FY2026 Q4",
+        "eps_basis": "GAAP diluted",
+        "eps_reported": 2.10,
+        "eps_consensus": 1.99,
+        "verdict": "beat",
+        "source_evidence": [
+            {
+                "url": "https://example.test/source",
+                "title": "Retrieved source",
+                "retrieved_at": "2026-12-11T12:00:00+00:00",
+            }
+        ],
+    }
+    finding.update(changes)
+    return finding
+
+
+def test_scores_correct_eps_and_verdict_against_versioned_reference() -> None:
+    score = assess_eps_accuracy([_finding()])
+
+    assert score["benchmark_version"] == BENCHMARK_VERSION
+    assert score["scorable_findings"] == 1
+    assert score["eps_pairs_correct"] == 1
+    assert score["verdict_accuracy"] == 1.0
+    assert score["findings"][0]["evidence"][0]["url"] == "https://example.test/source"
+
+
+def test_reports_wrong_extracted_value_and_wrong_verdict_separately() -> None:
+    wrong_value = assess_eps_accuracy([_finding(eps_reported=9.99)])
+    wrong_verdict = assess_eps_accuracy([_finding(verdict="miss")])
+
+    assert wrong_value["reported_eps_correct"] == 0
+    assert wrong_value["verdict_scorable_findings"] == 0
+    assert wrong_verdict["eps_pairs_correct"] == 1
+    assert wrong_verdict["correct_verdicts"] == 0
+
+
+def test_wrong_quarter_basis_or_missing_citation_is_unscorable() -> None:
+    score = assess_eps_accuracy(
+        [
+            _finding(quarter="FY2025 Q1"),
+            _finding(eps_basis="non-GAAP adjusted"),
+            _finding(source_evidence=[]),
+            _finding(eps_reported=None),
+        ]
+    )
+
+    assert score["scorable_findings"] == 0
+    assert score["extraction_accuracy"] is None
+    assert all(not item["scorable"] for item in score["findings"])
+
+
+def test_search_provenance_survives_extraction() -> None:
+    class FakeLLM:
+        def invoke(self, prompt: str) -> Any:
+            assert "FY2026 Q4" in prompt
+            return SimpleNamespace(
+                content=(
+                    '{"eps_reported":2.10,"eps_consensus":1.99,'
+                    '"quarter":"FY2026 Q4","eps_basis":"GAAP diluted"}'
+                )
+            )
+
+    tools = build_research_tools(
+        llm=FakeLLM(),  # type: ignore[arg-type]
+        meter=CostMeter(world_state={}),
+        offline_hints=TICKER_HINTS,
+    ).callables
+
+    search_result = tools["tavily_search"]("AAPL")
+    finding = tools["extract_earnings"]("AAPL", search_result)
+
+    assert search_result["source_evidence"]
+    assert finding["source_evidence"] == search_result["source_evidence"]
+    assert finding["ticker"] == "AAPL"

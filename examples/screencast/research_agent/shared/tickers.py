@@ -40,21 +40,21 @@ class TickerHint(TypedDict):
 TICKER_HINTS: dict[str, TickerHint] = {
     "AAPL": {
         "company": "Apple Inc.",
-        "eps_reported": 1.64,
-        "eps_consensus": 1.60,
-        "quarter": "Q1 2026",
+        "eps_reported": 2.10,
+        "eps_consensus": 1.99,
+        "quarter": "FY2026 Q4",
     },
     "MSFT": {
         "company": "Microsoft Corporation",
-        "eps_reported": 3.46,
-        "eps_consensus": 3.32,
-        "quarter": "Q1 2026",
+        "eps_reported": 4.92,
+        "eps_consensus": 4.72,
+        "quarter": "FY2027 Q1",
     },
     "GOOG": {
         "company": "Alphabet Inc.",
-        "eps_reported": 2.31,
-        "eps_consensus": 2.22,
-        "quarter": "Q4 2025",
+        "eps_reported": 2.12,
+        "eps_consensus": 3.02,
+        "quarter": "FY2026 Q3",
     },
     "AMZN": {
         "company": "Amazon.com Inc.",

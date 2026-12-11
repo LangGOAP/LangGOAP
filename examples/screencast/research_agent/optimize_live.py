@@ -7,8 +7,8 @@ Run with ``OPENAI_API_KEY`` and ``TAVILY_API_KEY`` in ``.env``::
 The script calibrates provider and LLM-action latency, then simulates provider
 and comparison-mode choices. It compares the selected front policy with the
 hand-set Tavily/LLM baseline. Its EPS consistency score checks verdicts and
-deltas against extracted values; it does not validate those values against an
-external financial source.
+deltas against extracted values; a separate cited reference benchmark checks
+the extracted EPS values and derived verdict.
 """
 
 from __future__ import annotations
@@ -298,6 +298,13 @@ def _print_run(result: Any) -> None:
             "EPS comparison consistency: "
             f"{quality['consistent_findings']}/{quality['scorable_findings']}"
         )
+        accuracy = quality["factual_accuracy"]
+        print(
+            "EPS reference accuracy: "
+            f"{accuracy['eps_pairs_correct']}/{accuracy['scorable_findings']} value pairs; "
+            f"verdicts={accuracy['correct_verdicts']}/{accuracy['verdict_scorable_findings']}; "
+            f"benchmark={accuracy['benchmark_version']}"
+        )
     if result.error:
         print(f"error={result.error}")
 
@@ -308,7 +315,7 @@ def _print_aggregate(name: str, results: list[Any]) -> None:
     elapsed = [float(result.elapsed_s) for result in results]
     per_success = [cost for cost, success in zip(costs, successes) if success]
     print(
-        f"{name}: runs={len(results)}; success_rate={sum(successes)/len(successes):.3f}; "
+        f"{name}: runs={len(results)}; success_rate={sum(successes) / len(successes):.3f}; "
         f"mean_cost_per_success_usd="
         f"{statistics.fmean(per_success) if per_success else float('inf'):.6f}; "
         f"mean_elapsed_s={statistics.fmean(elapsed):.2f}; "
@@ -344,11 +351,16 @@ def _live_dominates(candidate: list[Any], baseline: list[Any]) -> bool:
 
 def _is_success(result: Any) -> bool:
     quality = result.quality_metrics or {}
+    accuracy = quality.get("factual_accuracy", {})
     return (
         result.status in {"ok", "goal_achieved"}
         and bool(result.summary_text)
         and quality.get("scorable_findings") == _COHORT_SIZE
         and quality.get("consistent_findings") == _COHORT_SIZE
+        and accuracy.get("scorable_findings") == _COHORT_SIZE
+        and accuracy.get("eps_pairs_correct") == _COHORT_SIZE
+        and accuracy.get("verdict_scorable_findings") == _COHORT_SIZE
+        and accuracy.get("correct_verdicts") == _COHORT_SIZE
     )
 
 

@@ -30,7 +30,10 @@ from examples.screencast.research_agent.shared import (
     RunResult,
     build_research_tools,
 )
-from examples.screencast.research_agent.shared.result import assess_eps_consistency
+from examples.screencast.research_agent.shared.result import (
+    assess_eps_accuracy,
+    assess_eps_consistency,
+)
 
 
 def _append(left: list[Any], right: list[Any]) -> list[Any]:
@@ -42,7 +45,7 @@ class GraphState(TypedDict, total=False):
 
     tickers_remaining: list[str]
     current_ticker: str | None
-    current_snippet: str | None
+    current_snippet: Any
     current_earnings: dict[str, Any] | None
     findings: Annotated[list[dict[str, Any]], _append]
     summary: str
@@ -144,7 +147,10 @@ def run(
         summary_text=summary_text,
         elapsed_s=elapsed,
         error=error,
-        quality_metrics=assess_eps_consistency(findings),
+        quality_metrics={
+            **assess_eps_consistency(findings),
+            "factual_accuracy": assess_eps_accuracy(findings),
+        },
     )
 
 
