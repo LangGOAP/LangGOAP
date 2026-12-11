@@ -44,7 +44,11 @@ uv run python -m examples.screencast.research_agent.optimize_live --repetitions 
 
 The run reports simulation and live results separately. A provider can lower
 cost and still increase latency; the script reports live dominance only when
-the selected policy is no worse on success, cost, and elapsed time. The
+the selected policy is no worse on success, cost, elapsed time, and factual
+EPS accuracy. The factual score uses a frozen, cited three-case ticker/quarter
+benchmark; findings with missing citations, missing values, or incomparable
+quarter/basis are unscorable. The existing verdict/delta consistency score is
+reported separately and does not establish factual accuracy. The
 [recorded experiment](optimization-validation.md) demonstrates this trade-off.
 The GOAP DDG action overlaps up to three ticker searches and the twin measures
 latency with the same concurrency limit.

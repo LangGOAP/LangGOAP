@@ -27,7 +27,10 @@ from examples.screencast.research_agent.shared import (
     RunResult,
     build_research_tools,
 )
-from examples.screencast.research_agent.shared.result import assess_eps_consistency
+from examples.screencast.research_agent.shared.result import (
+    assess_eps_accuracy,
+    assess_eps_consistency,
+)
 from langgoap import (
     ActionSpec,
     ConstraintSpec,
@@ -237,7 +240,10 @@ def run(
         error=error,
         replans=replans,
         path_taken=path_taken,
-        quality_metrics=assess_eps_consistency(findings),
+        quality_metrics={
+            **assess_eps_consistency(findings),
+            "factual_accuracy": assess_eps_accuracy(findings),
+        },
         stage_elapsed_s=stage_elapsed_s,
     )
 

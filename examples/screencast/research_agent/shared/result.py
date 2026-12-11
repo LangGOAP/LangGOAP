@@ -6,6 +6,11 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from examples.screencast.research_agent.shared.eps_benchmark import (
+    BENCHMARK_VERSION,
+    EPS_BENCHMARK,
+)
+
 
 def assess_eps_consistency(findings: list[dict[str, Any]]) -> dict[str, Any]:
     """Check that verdicts and deltas agree with the extracted EPS pair.
@@ -45,6 +50,125 @@ def assess_eps_consistency(findings: list[dict[str, Any]]) -> dict[str, Any]:
         "consistent_findings": consistent,
         "consistency_rate": consistent / scorable if scorable else 0.0,
     }
+
+
+def assess_eps_accuracy(
+    findings: list[dict[str, Any]], *, tolerance: float = 0.011
+) -> dict[str, Any]:
+    """Score extracted values and derived verdicts against frozen references.
+
+    A case is scorable only when ticker, fiscal quarter, EPS basis, and at least
+    one complete retrieved source citation are present. This is an evaluation
+    set for the screencast, not a live financial-data service.
+    """
+    scored: list[dict[str, Any]] = []
+    for finding in findings:
+        ticker = str(finding.get("ticker", "")).upper()
+        quarter = finding.get("quarter")
+        reference = (
+            EPS_BENCHMARK.get((ticker, quarter)) if isinstance(quarter, str) else None
+        )
+        evidence = finding.get("source_evidence")
+        valid_evidence = (
+            [
+                item
+                for item in evidence or []
+                if isinstance(item, dict)
+                and all(item.get(key) for key in ("url", "title", "retrieved_at"))
+            ]
+            if isinstance(evidence, list)
+            else []
+        )
+        reported = finding.get("eps_reported")
+        consensus = finding.get("eps_consensus")
+        if (
+            reference is None
+            or finding.get("eps_basis") != reference["basis"]
+            or not valid_evidence
+            or not _valid_eps(reported)
+            or not _valid_eps(consensus)
+        ):
+            scored.append(
+                {
+                    "ticker": ticker,
+                    "quarter": quarter,
+                    "scorable": False,
+                    "reason": "unknown reference, mismatched quarter/basis, or missing source citation",
+                    "evidence": valid_evidence,
+                }
+            )
+            continue
+
+        reported_ok = _matches_eps(reported, reference["reported"], tolerance)
+        consensus_ok = _matches_eps(consensus, reference["consensus"], tolerance)
+        expected_delta = float(reference["reported"]) - float(reference["consensus"])
+        expected_verdict = (
+            "beat" if expected_delta > 0 else "miss" if expected_delta < 0 else "inline"
+        )
+        scored.append(
+            {
+                "ticker": ticker,
+                "quarter": quarter,
+                "scorable": True,
+                "reported_eps_correct": reported_ok,
+                "consensus_eps_correct": consensus_ok,
+                "eps_pair_correct": reported_ok and consensus_ok,
+                "verdict_scorable": reported_ok and consensus_ok,
+                "verdict_correct": (
+                    (finding.get("verdict") == expected_verdict)
+                    if reported_ok and consensus_ok
+                    else None
+                ),
+                "expected_verdict": expected_verdict,
+                "reference_sources": reference["reference_sources"],
+                "evidence": valid_evidence,
+            }
+        )
+
+    scorable = [item for item in scored if item["scorable"]]
+    verdict_scorable = [item for item in scorable if item["verdict_scorable"]]
+    return {
+        "benchmark_version": BENCHMARK_VERSION,
+        "finding_count": len(findings),
+        "scorable_findings": len(scorable),
+        "reported_eps_correct": sum(
+            bool(item.get("reported_eps_correct")) for item in scorable
+        ),
+        "consensus_eps_correct": sum(
+            bool(item.get("consensus_eps_correct")) for item in scorable
+        ),
+        "eps_pairs_correct": sum(
+            bool(item.get("eps_pair_correct")) for item in scorable
+        ),
+        "verdict_scorable_findings": len(verdict_scorable),
+        "correct_verdicts": sum(
+            bool(item.get("verdict_correct")) for item in verdict_scorable
+        ),
+        "extraction_accuracy": (
+            sum(bool(item.get("eps_pair_correct")) for item in scorable) / len(scorable)
+            if scorable
+            else None
+        ),
+        "verdict_accuracy": (
+            sum(bool(item.get("verdict_correct")) for item in verdict_scorable)
+            / len(verdict_scorable)
+            if verdict_scorable
+            else None
+        ),
+        "findings": scored,
+    }
+
+
+def _matches_eps(value: Any, expected: object, tolerance: float) -> bool:
+    return _valid_eps(value) and abs(float(value) - float(expected)) <= tolerance
+
+
+def _valid_eps(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 @dataclass
