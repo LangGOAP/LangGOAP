@@ -234,6 +234,8 @@ Requires Python 3.10+.
   optimization, and the LangGraph-native execution model.
 - **[Examples](examples/index.md)** — 23 tutorial notebooks and
   15 basics notebooks.
+- **[Evaluation research](research/index.md)** — pinned external-agent subjects
+  and evaluation protocols.
 - **[API reference](api/index.md)** — the core API in `langgoap.__all__`,
   then every other public name under its module.
 
@@ -243,6 +245,7 @@ Requires Python 3.10+.
 
 concepts/index
 examples/index
+research/index
 api/index
 design/index
 ```
