@@ -58,3 +58,21 @@ hand configuration across success, cost, and elapsed time. Search latency is
 based on only three requests/provider in one cohort, and the experiment checks
 completion rather than factual accuracy; neither result supports a general
 provider ranking. Issue #272's live-dominance acceptance item remains open.
+
+## Bounded parallel-search iteration
+
+The next candidate overlaps at most three DDG calls in the planner action and
+calibrates the twin using the same concurrency limit. In a fresh three-run
+comparison, concurrent DDG calibration took 2.19 s for the cohort versus 4.36 s
+for the sequential Tavily baseline. Both paths again completed 3/3:
+
+| Configuration | Mean cost per success | Mean elapsed | Worst elapsed | Mean tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Hand-wired LangGraph, Tavily | $0.024640 | 10.06 s | 11.95 s | 3,364 |
+| LangGOAP, bounded-parallel DDG | $0.000347 | 13.95 s | 15.51 s | 1,422 |
+
+This iteration reduced the DDG path's mean wall time by 20.7% against the prior
+calibrated sample, while retaining a 98.6% cost reduction and reducing tokens
+by 57.7%. It remains 38.7% slower than the paired hand baseline, so live
+dominance is still unmet. Three requests/provider and three paired runs are too
+small to establish a stable latency ranking or factual accuracy.
