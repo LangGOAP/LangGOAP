@@ -54,6 +54,7 @@ def build_actions(
     *,
     preferred_search: Literal["tavily", "ddg"] = "tavily",
     comparison_mode: Literal["llm", "deterministic"] = "llm",
+    extraction_workers: int = 1,
 ) -> list[ActionSpec]:
     """Build the 5 planner actions. Closure-captures ``fns`` for execution.
 
@@ -64,6 +65,12 @@ def build_actions(
         raise ValueError("preferred_search must be 'tavily' or 'ddg'")
     if comparison_mode not in {"llm", "deterministic"}:
         raise ValueError("comparison_mode must be 'llm' or 'deterministic'")
+    if (
+        isinstance(extraction_workers, bool)
+        or not isinstance(extraction_workers, int)
+        or extraction_workers < 1
+    ):
+        raise ValueError("extraction_workers must be a positive integer")
 
     def _search_all_tavily(world_state: dict[str, Any]) -> dict[str, Any]:
         snippets = {t: fns["tavily_search"](t) for t in tickers}
@@ -78,9 +85,22 @@ def build_actions(
         return {"snippets": snippets, "snippets_ready": True, "search_source": "ddg"}
 
     def _extract_all(world_state: dict[str, Any]) -> dict[str, Any]:
+        started = time.monotonic()
         snippets = world_state["snippets"]
-        earnings = {t: fns["extract_earnings"](t, snippets[t]) for t in tickers}
-        return {"earnings": earnings, "earnings_ready": True}
+        if extraction_workers == 1:
+            earnings = {t: fns["extract_earnings"](t, snippets[t]) for t in tickers}
+        else:
+            with ThreadPoolExecutor(max_workers=extraction_workers) as pool:
+                results = pool.map(
+                    lambda ticker: fns["extract_earnings"](ticker, snippets[ticker]),
+                    tickers,
+                )
+                earnings = dict(zip(tickers, results))
+        return {
+            "earnings": earnings,
+            "earnings_ready": True,
+            "stage_elapsed_s": {"extraction": time.monotonic() - started},
+        }
 
     def _compare_all(world_state: dict[str, Any]) -> dict[str, Any]:
         earnings = world_state["earnings"]
@@ -154,6 +174,7 @@ def run(
     cost_cap_usd: float = 2.00,
     preferred_search: Literal["tavily", "ddg"] = "tavily",
     comparison_mode: Literal["llm", "deterministic"] = "llm",
+    extraction_workers: int = 1,
     _fns_override: dict[str, Any] | None = None,
 ) -> RunResult:
     """Run the LangGOAP planned agent. Returns a ``RunResult``.
@@ -176,6 +197,7 @@ def run(
         fns,
         preferred_search=preferred_search,
         comparison_mode=comparison_mode,
+        extraction_workers=extraction_workers,
     )
 
     goal = GoalSpec(
@@ -189,12 +211,14 @@ def run(
     summary_text = ""
     path_taken: list[str] = []
     findings: list[dict[str, Any]] = []
+    stage_elapsed_s: dict[str, float] = {}
     replans = 0
     try:
         result = GoapGraph(actions=actions).invoke(goal=goal, world_state=world_state)
         status = str(result.get("status", "ok"))
         summary_text = str(result["world_state"].get("summary") or "")
         findings = list(result["world_state"].get("findings") or [])
+        stage_elapsed_s = dict(result["world_state"].get("stage_elapsed_s", {}))
         replans = int(result.get("replan_count", 0))
         path_taken = [
             h.action_name for h in result.get("execution_history", []) if h.success
@@ -214,6 +238,7 @@ def run(
         replans=replans,
         path_taken=path_taken,
         quality_metrics=assess_eps_consistency(findings),
+        stage_elapsed_s=stage_elapsed_s,
     )
 
 
@@ -242,6 +267,12 @@ def main() -> None:
     parser.add_argument("--tickers", type=int, default=len(TICKERS))
     parser.add_argument("--cost-cap", type=float, default=2.00)
     parser.add_argument(
+        "--extraction-workers",
+        type=int,
+        default=1,
+        help="Maximum simultaneous EPS extraction calls (default: 1).",
+    )
+    parser.add_argument(
         "--reveal-cost-live",
         action="store_true",
         help="Print a one-line meter update on every LLM / Tavily / DDG event (stderr).",
@@ -249,9 +280,17 @@ def main() -> None:
     args = parser.parse_args()
     if args.reveal_cost_live:
         with reveal_cost_live():
-            result = run(tickers=TICKERS[: args.tickers], cost_cap_usd=args.cost_cap)
+            result = run(
+                tickers=TICKERS[: args.tickers],
+                cost_cap_usd=args.cost_cap,
+                extraction_workers=args.extraction_workers,
+            )
     else:
-        result = run(tickers=TICKERS[: args.tickers], cost_cap_usd=args.cost_cap)
+        result = run(
+            tickers=TICKERS[: args.tickers],
+            cost_cap_usd=args.cost_cap,
+            extraction_workers=args.extraction_workers,
+        )
     _print_report(result)
 
 
@@ -267,6 +306,8 @@ def _print_report(result: RunResult) -> None:
     print(f"  Tavily:      {cs['tavily_call_count']}")
     print(f"  DuckDuckGo:  {cs['ddg_call_count']}")
     print(f"  wall-clock:  {result.elapsed_s:.1f}s")
+    if extraction_s := result.stage_elapsed_s.get("extraction"):
+        print(f"  extraction:  {extraction_s:.1f}s")
     print(f"  replans:     {result.replans}")
     if result.path_taken:
         print(f"  path:        {' → '.join(result.path_taken)}")

@@ -70,6 +70,8 @@ uv run python -m examples.screencast.research_agent.langgoap_planned
 
 Replace the module name with `react_baseline` or `langgraph_routed` to compare. Each script accepts `--tickers N` to shrink the cohort for faster recordings, and `--reveal-cost-live` to print a one-line meter update on every LLM / Tavily / DDG event (stderr) — designed for live screen-recording so viewers see the cost climb in real time.
 
+The planned agent also accepts `--extraction-workers N` (default `1`). Compare `1`, `2`, and `4` on the same ticker cohort; its report includes end-to-end wall time, extraction-stage time, cost, and token count. Keep the serial default unless repeated runs show a wall-time gain without a quality or cost regression.
+
 ### 3. Live, four-way head-to-head with disruption
 
 ```bash

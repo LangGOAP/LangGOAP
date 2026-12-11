@@ -71,6 +71,7 @@ class CostMeter:
     _search_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False
     )
+    _meter_lock: Any = field(default_factory=threading.RLock, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.world_state.setdefault("total_cost_usd", 0.0)
@@ -110,12 +111,13 @@ class CostMeter:
             )
 
     def _charge(self, kind: str, usd: float) -> None:
-        if usd:
-            self.world_state["total_cost_usd"] = (
-                float(self.world_state.get("total_cost_usd", 0.0)) + usd
-            )
-        self.events.append((time.monotonic() - self._t0, kind, usd))
-        self._reveal(kind)
+        with self._meter_lock:
+            if usd:
+                self.world_state["total_cost_usd"] = (
+                    float(self.world_state.get("total_cost_usd", 0.0)) + usd
+                )
+            self.events.append((time.monotonic() - self._t0, kind, usd))
+            self._reveal(kind)
 
     def _reveal(self, kind: str) -> None:
         """Print a one-line live status if ``LANGGOAP_REVEAL_COST_LIVE`` is set."""
@@ -134,16 +136,17 @@ class CostMeter:
 
     def snapshot(self) -> dict[str, Any]:
         """Return a copy of the meter's current totals."""
-        ws = self.world_state
-        return {
-            "total_cost_usd": float(ws.get("total_cost_usd", 0.0)),
-            "total_tokens": int(ws.get("total_tokens", 0)),
-            "llm_call_count": int(ws.get("llm_call_count", 0)),
-            "tavily_call_count": int(ws.get("tavily_call_count", 0)),
-            "ddg_call_count": int(ws.get("ddg_call_count", 0)),
-            "search_elapsed_s": dict(self.search_elapsed_s),
-            "elapsed_s": time.monotonic() - self._t0,
-        }
+        with self._meter_lock, self._search_lock:
+            ws = self.world_state
+            return {
+                "total_cost_usd": float(ws.get("total_cost_usd", 0.0)),
+                "total_tokens": int(ws.get("total_tokens", 0)),
+                "llm_call_count": int(ws.get("llm_call_count", 0)),
+                "tavily_call_count": int(ws.get("tavily_call_count", 0)),
+                "ddg_call_count": int(ws.get("ddg_call_count", 0)),
+                "search_elapsed_s": dict(self.search_elapsed_s),
+                "elapsed_s": time.monotonic() - self._t0,
+            }
 
     def format_summary(self) -> str:
         s = self.snapshot()
@@ -163,12 +166,16 @@ class _MeteredCostAccumulator(CostAccumulator):
     def __init__(self, meter: CostMeter) -> None:
         super().__init__(meter.world_state)
         self._meter = meter
+        self._lock = meter._meter_lock
         self._last_total = float(meter.world_state.get("total_cost_usd", 0.0))
 
     def on_llm_end(self, response: Any, **kwargs: Any) -> None:  # type: ignore[override]
-        super().on_llm_end(response, **kwargs)
-        new_total = float(self._meter.world_state.get("total_cost_usd", 0.0))
-        delta = new_total - self._last_total
-        self._last_total = new_total
-        self._meter.events.append((time.monotonic() - self._meter._t0, "llm", delta))
-        self._meter._reveal("llm")
+        with self._lock:
+            super().on_llm_end(response, **kwargs)
+            new_total = float(self._meter.world_state.get("total_cost_usd", 0.0))
+            delta = new_total - self._last_total
+            self._last_total = new_total
+            self._meter.events.append(
+                (time.monotonic() - self._meter._t0, "llm", delta)
+            )
+            self._meter._reveal("llm")
