@@ -4,10 +4,11 @@ Run with ``OPENAI_API_KEY`` and ``TAVILY_API_KEY`` in ``.env``::
 
     uv run python -m examples.screencast.research_agent.optimize_live
 
-The script first measures provider wait time with search-only calls, then uses
-those measurements in a deterministic simulation. It compares the selected
-front policy with the hand-set Tavily preference on the same live cohort. It
-reports completion and operational metrics, not answer accuracy.
+The script calibrates provider and LLM-action latency, then simulates provider
+and comparison-mode choices. It compares the selected front policy with the
+hand-set Tavily/LLM baseline. Its EPS consistency score checks verdicts and
+deltas against extracted values; it does not validate those values against an
+external financial source.
 """
 
 from __future__ import annotations
@@ -58,6 +59,12 @@ def _catalog() -> list[ActionSpec]:
             cost=1.0,
         ),
         ActionSpec(
+            "compare_all_deterministically",
+            {"earnings_ready": True},
+            {"consensus_compared": True},
+            cost=3.0,
+        ),
+        ActionSpec(
             "synthesize_summary",
             {"consensus_compared": True},
             {"summary_ready": True},
@@ -66,29 +73,44 @@ def _catalog() -> list[ActionSpec]:
     ]
 
 
-def _provider_policy(provider: Literal["tavily", "ddg"], name: str) -> Policy:
+def _provider_policy(
+    provider: Literal["tavily", "ddg"],
+    comparison_mode: Literal["llm", "deterministic"],
+    name: str,
+) -> Policy:
     def prepare(actions: list[ActionSpec]) -> list[ActionSpec]:
-        return [
-            (
-                dataclasses.replace(
-                    action,
-                    cost=(1.0 if action.name.endswith(provider) else 3.0),
-                )
-                if action.name in {"search_all_via_tavily", "search_all_via_ddg"}
-                else action
-            )
-            for action in actions
-        ]
+        prepared: list[ActionSpec] = []
+        selected_comparison = (
+            "compare_all_to_consensus"
+            if comparison_mode == "llm"
+            else "compare_all_deterministically"
+        )
+        for action in actions:
+            if action.name in {"search_all_via_tavily", "search_all_via_ddg"}:
+                cost = 1.0 if action.name.endswith(provider) else 3.0
+                prepared.append(dataclasses.replace(action, cost=cost))
+            elif action.name in {
+                "compare_all_to_consensus",
+                "compare_all_deterministically",
+            }:
+                cost = 1.0 if action.name == selected_comparison else 3.0
+                prepared.append(dataclasses.replace(action, cost=cost))
+            else:
+                prepared.append(action)
+        return prepared
 
     return Policy(name, prepare=prepare)
 
 
 def _space(trial: Any) -> Policy:
     provider = trial.suggest_categorical("preferred_search", ["tavily", "ddg"])
-    return _provider_policy(provider, "candidate")
+    comparison_mode = trial.suggest_categorical(
+        "comparison_mode", ["llm", "deterministic"]
+    )
+    return _provider_policy(provider, comparison_mode, "candidate")
 
 
-HAND = _provider_policy("tavily", "hand_tavily")
+HAND = _provider_policy("tavily", "llm", "hand_tavily")
 SCENARIOS = (
     Scenario("normal"),
     Scenario("tavily_outage", (FailureRate("search_all_via_tavily", 1.0),)),
@@ -98,22 +120,25 @@ SCENARIOS = (
 _COHORT_SIZE = 3
 
 
-def _twin(search_latency_ms: dict[str, float]) -> Twin:
+def _twin(calibration: dict[str, float]) -> Twin:
     return Twin(
         truths={
             "search_all_via_tavily": ActionTruth(
                 cost=0.008 * _COHORT_SIZE,
-                latency_ms=search_latency_ms["tavily"],
+                latency_ms=calibration["tavily_ms"],
             ),
             "search_all_via_ddg": ActionTruth(
-                cost=0.0, latency_ms=search_latency_ms["ddg"]
+                cost=0.0, latency_ms=calibration["ddg_ms"]
             ),
             "extract_all_earnings": ActionTruth(
-                cost=0.0005 * _COHORT_SIZE, latency_ms=1_000
+                cost=calibration["extract_cost"],
+                latency_ms=calibration["extract_ms"],
             ),
             "compare_all_to_consensus": ActionTruth(
-                cost=0.0005 * _COHORT_SIZE, latency_ms=1_000
+                cost=calibration["compare_cost"],
+                latency_ms=calibration["compare_ms"],
             ),
+            "compare_all_deterministically": ActionTruth(cost=0.0, latency_ms=1.0),
             "synthesize_summary": ActionTruth(cost=0.0005, latency_ms=1_000),
         }
     )
@@ -128,25 +153,32 @@ def find_candidate(twin: Twin) -> OptimizationReport:
         start=START,
         twin=twin,
         scenarios=SCENARIOS,
-        trials=8,
+        trials=16,
         runs=40,
         seeds=3,
         sampler_seed=17,
         baseline=HAND,
     )
-    if not any(t.params.get("preferred_search") == "ddg" for t in report.front):
-        raise RuntimeError("DDG policy is not on the calibrated simulated Pareto front")
+    if not any(
+        t.params.get("preferred_search") == "ddg"
+        and t.params.get("comparison_mode") == "deterministic"
+        for t in report.front
+    ):
+        raise RuntimeError(
+            "DDG with deterministic comparison is not on the calibrated front"
+        )
     return report
 
 
 def _calibrate_search_latency(
     tickers: list[str],
 ) -> tuple[dict[str, float], float]:
-    """Measure provider action latency without making model calls."""
+    """Calibrate search and model-action latency on the live cohort."""
     meter = CostMeter(world_state={})
     llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
     tools = build_research_tools(llm=llm, meter=meter).callables
-    latency_ms: dict[str, float] = {}
+    calibration: dict[str, float] = {}
+    ddg_snippets: dict[str, str] = {}
     for provider, name in (
         ("tavily", "tavily_search"),
         ("ddg", "duckduckgo_search"),
@@ -154,12 +186,29 @@ def _calibrate_search_latency(
         started = time.monotonic()
         if provider == "ddg":
             with ThreadPoolExecutor(max_workers=min(3, len(tickers))) as pool:
-                list(pool.map(tools[name], tickers))
+                ddg_snippets = dict(zip(tickers, pool.map(tools[name], tickers)))
         else:
             for ticker in tickers:
                 tools[name](ticker)
-        latency_ms[provider] = (time.monotonic() - started) * 1_000
-    return latency_ms, float(meter.snapshot()["total_cost_usd"])
+        calibration[f"{provider}_ms"] = (time.monotonic() - started) * 1_000
+
+    before = float(meter.snapshot()["total_cost_usd"])
+    started = time.monotonic()
+    earnings = {
+        ticker: tools["extract_earnings"](ticker, ddg_snippets[ticker])
+        for ticker in tickers
+    }
+    calibration["extract_ms"] = (time.monotonic() - started) * 1_000
+    after_extract = float(meter.snapshot()["total_cost_usd"])
+
+    started = time.monotonic()
+    for ticker in tickers:
+        tools["compare_to_consensus"](ticker, earnings[ticker])
+    calibration["compare_ms"] = (time.monotonic() - started) * 1_000
+    after_compare = float(meter.snapshot()["total_cost_usd"])
+    calibration["extract_cost"] = after_extract - before
+    calibration["compare_cost"] = after_compare - after_extract
+    return calibration, after_compare
 
 
 def main() -> None:
@@ -177,24 +226,33 @@ def main() -> None:
         parser.error("--repetitions must be at least 1")
 
     tickers = list(TICKERS[:_COHORT_SIZE])
-    search_latency_ms, calibration_cost = _calibrate_search_latency(tickers)
-    twin = _twin(search_latency_ms)
+    calibration, calibration_cost = _calibrate_search_latency(tickers)
+    twin = _twin(calibration)
     report = find_candidate(twin)
     candidate = next(
-        t for t in report.front if t.params.get("preferred_search") == "ddg"
+        t
+        for t in report.front
+        if t.params.get("preferred_search") == "ddg"
+        and t.params.get("comparison_mode") == "deterministic"
     )
     provider = str(candidate.params["preferred_search"])
+    comparison_mode = candidate.params["comparison_mode"]
 
-    print("## Live search calibration (provider wait only)")
+    print("## Live action calibration")
     print(
-        f"Tavily={search_latency_ms['tavily']:.0f} ms; "
-        f"DDG={search_latency_ms['ddg']:.0f} ms; "
-        f"sample={len(tickers)} requests/provider; "
-        f"metered search cost=${calibration_cost:.4f}"
+        f"Tavily={calibration['tavily_ms']:.0f} ms; "
+        f"DDG parallel={calibration['ddg_ms']:.0f} ms; "
+        f"extract={calibration['extract_ms']:.0f} ms; "
+        f"compare={calibration['compare_ms']:.0f} ms; "
+        f"search requests/provider={len(tickers)}; "
+        f"total calibration cost=${calibration_cost:.4f}"
     )
     print("## Simulated selection")
     print(report.to_markdown())
-    print(f"Selected policy: preferred_search={provider}; live cohort={tickers}")
+    print(
+        f"Selected policy: preferred_search={provider}; "
+        f"comparison_mode={comparison_mode}; live cohort={tickers}"
+    )
 
     hand_runs = []
     candidate_runs = []
@@ -205,7 +263,11 @@ def main() -> None:
         _print_run(hand)
 
         print(f"## Live paired run {repetition}/{args.repetitions}: selected policy")
-        candidate_run = langgoap_planned.run(tickers=tickers, preferred_search=provider)
+        candidate_run = langgoap_planned.run(
+            tickers=tickers,
+            preferred_search=provider,
+            comparison_mode=comparison_mode,
+        )
         candidate_runs.append(candidate_run)
         _print_run(candidate_run)
 
@@ -230,15 +292,18 @@ def _print_run(result: Any) -> None:
         f"ddg_calls={meter['ddg_call_count']}; "
         f"elapsed_s={result.elapsed_s:.2f}"
     )
+    if result.quality_metrics is not None:
+        quality = result.quality_metrics
+        print(
+            "EPS comparison consistency: "
+            f"{quality['consistent_findings']}/{quality['scorable_findings']}"
+        )
     if result.error:
         print(f"error={result.error}")
 
 
 def _print_aggregate(name: str, results: list[Any]) -> None:
-    successes = [
-        result.status in {"ok", "goal_achieved"} and bool(result.summary_text)
-        for result in results
-    ]
+    successes = [_is_success(result) for result in results]
     costs = [float(result.cost_summary["total_cost_usd"]) for result in results]
     elapsed = [float(result.elapsed_s) for result in results]
     per_success = [cost for cost, success in zip(costs, successes) if success]
@@ -253,14 +318,10 @@ def _print_aggregate(name: str, results: list[Any]) -> None:
 
 def _live_dominates(candidate: list[Any], baseline: list[Any]) -> bool:
     """Check live success, cost, and worst observed elapsed time together."""
-    candidate_success = sum(
-        result.status in {"ok", "goal_achieved"} and bool(result.summary_text)
-        for result in candidate
-    ) / len(candidate)
-    baseline_success = sum(
-        result.status in {"ok", "goal_achieved"} and bool(result.summary_text)
-        for result in baseline
-    ) / len(baseline)
+    candidate_success = sum(_is_success(result) for result in candidate) / len(
+        candidate
+    )
+    baseline_success = sum(_is_success(result) for result in baseline) / len(baseline)
     candidate_cost = statistics.fmean(
         float(result.cost_summary["total_cost_usd"]) for result in candidate
     )
@@ -278,6 +339,16 @@ def _live_dominates(candidate: list[Any], baseline: list[Any]) -> bool:
             or candidate_cost < baseline_cost
             or candidate_worst_elapsed < baseline_worst_elapsed
         )
+    )
+
+
+def _is_success(result: Any) -> bool:
+    quality = result.quality_metrics or {}
+    return (
+        result.status in {"ok", "goal_achieved"}
+        and bool(result.summary_text)
+        and quality.get("scorable_findings") == _COHORT_SIZE
+        and quality.get("consistent_findings") == _COHORT_SIZE
     )
 
 
