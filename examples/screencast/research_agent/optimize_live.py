@@ -4,8 +4,8 @@ Run with ``OPENAI_API_KEY`` and ``TAVILY_API_KEY`` in ``.env``::
 
     uv run python -m examples.screencast.research_agent.optimize_live
 
-The script calibrates provider and LLM-action latency, then simulates provider
-and comparison-mode choices. It compares the selected front policy with the
+The script calibrates provider latency plus LLM extraction at several bounded
+worker counts, then simulates provider, comparison, and extraction choices. It compares the selected front policy with the
 hand-set Tavily/LLM baseline. Its EPS consistency score checks verdicts and
 deltas against extracted values; a separate cited reference benchmark checks
 the extracted EPS values and derived verdict.
@@ -39,6 +39,11 @@ GOAL = GoalSpec(
     policy=GoalPolicy(replan_strategy=ReplanStrategy.ON_DEVIATION),
 )
 START: dict[str, Any] = {}
+EXTRACTION_WORKERS = (1, 2, 4)
+
+
+def _extraction_action_name(workers: int) -> str:
+    return f"extract_all_earnings_workers_{workers}"
 
 
 def _catalog() -> list[ActionSpec]:
@@ -46,12 +51,15 @@ def _catalog() -> list[ActionSpec]:
     return [
         ActionSpec("search_all_via_tavily", {}, {"snippets_ready": True}, cost=1.0),
         ActionSpec("search_all_via_ddg", {}, {"snippets_ready": True}, cost=3.0),
-        ActionSpec(
-            "extract_all_earnings",
-            {"snippets_ready": True},
-            {"earnings_ready": True},
-            cost=1.0,
-        ),
+        *[
+            ActionSpec(
+                _extraction_action_name(workers),
+                {"snippets_ready": True},
+                {"earnings_ready": True},
+                cost=1.0,
+            )
+            for workers in EXTRACTION_WORKERS
+        ],
         ActionSpec(
             "compare_all_to_consensus",
             {"earnings_ready": True},
@@ -77,6 +85,7 @@ def _provider_policy(
     provider: Literal["tavily", "ddg"],
     comparison_mode: Literal["llm", "deterministic"],
     name: str,
+    extraction_workers: int = 1,
 ) -> Policy:
     def prepare(actions: list[ActionSpec]) -> list[ActionSpec]:
         prepared: list[ActionSpec] = []
@@ -95,6 +104,10 @@ def _provider_policy(
             }:
                 cost = 1.0 if action.name == selected_comparison else 3.0
                 prepared.append(dataclasses.replace(action, cost=cost))
+            elif action.name.startswith("extract_all_earnings_workers_"):
+                selected_extraction = _extraction_action_name(extraction_workers)
+                cost = 1.0 if action.name == selected_extraction else 3.0
+                prepared.append(dataclasses.replace(action, cost=cost))
             else:
                 prepared.append(action)
         return prepared
@@ -107,7 +120,10 @@ def _space(trial: Any) -> Policy:
     comparison_mode = trial.suggest_categorical(
         "comparison_mode", ["llm", "deterministic"]
     )
-    return _provider_policy(provider, comparison_mode, "candidate")
+    extraction_workers = trial.suggest_categorical(
+        "extraction_workers", list(EXTRACTION_WORKERS)
+    )
+    return _provider_policy(provider, comparison_mode, "candidate", extraction_workers)
 
 
 HAND = _provider_policy("tavily", "llm", "hand_tavily")
@@ -130,10 +146,13 @@ def _twin(calibration: dict[str, float]) -> Twin:
             "search_all_via_ddg": ActionTruth(
                 cost=0.0, latency_ms=calibration["ddg_ms"]
             ),
-            "extract_all_earnings": ActionTruth(
-                cost=calibration["extract_cost"],
-                latency_ms=calibration["extract_ms"],
-            ),
+            **{
+                _extraction_action_name(workers): ActionTruth(
+                    cost=calibration[f"extract_{workers}_cost"],
+                    latency_ms=calibration[f"extract_{workers}_ms"],
+                )
+                for workers in EXTRACTION_WORKERS
+            },
             "compare_all_to_consensus": ActionTruth(
                 cost=calibration["compare_cost"],
                 latency_ms=calibration["compare_ms"],
@@ -178,7 +197,7 @@ def _calibrate_search_latency(
     llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
     tools = build_research_tools(llm=llm, meter=meter).callables
     calibration: dict[str, float] = {}
-    ddg_snippets: dict[str, str] = {}
+    ddg_snippets: dict[str, Any] = {}
     for provider, name in (
         ("tavily", "tavily_search"),
         ("ddg", "duckduckgo_search"),
@@ -192,23 +211,41 @@ def _calibrate_search_latency(
                 tools[name](ticker)
         calibration[f"{provider}_ms"] = (time.monotonic() - started) * 1_000
 
-    before = float(meter.snapshot()["total_cost_usd"])
-    started = time.monotonic()
-    earnings = {
-        ticker: tools["extract_earnings"](ticker, ddg_snippets[ticker])
-        for ticker in tickers
-    }
-    calibration["extract_ms"] = (time.monotonic() - started) * 1_000
-    after_extract = float(meter.snapshot()["total_cost_usd"])
+    for workers in EXTRACTION_WORKERS:
+        before = float(meter.snapshot()["total_cost_usd"])
+        started = time.monotonic()
+        earnings = _extract_batch(
+            tickers, ddg_snippets, tools["extract_earnings"], workers
+        )
+        calibration[f"extract_{workers}_ms"] = (time.monotonic() - started) * 1_000
+        after_extract = float(meter.snapshot()["total_cost_usd"])
+        calibration[f"extract_{workers}_cost"] = after_extract - before
 
     started = time.monotonic()
     for ticker in tickers:
         tools["compare_to_consensus"](ticker, earnings[ticker])
     calibration["compare_ms"] = (time.monotonic() - started) * 1_000
     after_compare = float(meter.snapshot()["total_cost_usd"])
-    calibration["extract_cost"] = after_extract - before
     calibration["compare_cost"] = after_compare - after_extract
     return calibration, after_compare
+
+
+def _extract_batch(
+    tickers: list[str],
+    snippets: dict[str, Any],
+    extract: Any,
+    workers: int,
+) -> dict[str, dict[str, Any]]:
+    """Extract a cohort with the same bounded worker semantics as the live agent."""
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise ValueError("workers must be a positive integer")
+    if not tickers:
+        return {}
+    if workers == 1:
+        return {ticker: extract(ticker, snippets[ticker]) for ticker in tickers}
+    with ThreadPoolExecutor(max_workers=min(workers, len(tickers))) as pool:
+        earnings = pool.map(lambda ticker: extract(ticker, snippets[ticker]), tickers)
+        return dict(zip(tickers, earnings))
 
 
 def main() -> None:
@@ -237,12 +274,18 @@ def main() -> None:
     )
     provider = str(candidate.params["preferred_search"])
     comparison_mode = candidate.params["comparison_mode"]
+    extraction_workers = int(candidate.params["extraction_workers"])
 
     print("## Live action calibration")
     print(
         f"Tavily={calibration['tavily_ms']:.0f} ms; "
         f"DDG parallel={calibration['ddg_ms']:.0f} ms; "
-        f"extract={calibration['extract_ms']:.0f} ms; "
+        + "; ".join(
+            f"extract×{workers}={calibration[f'extract_{workers}_ms']:.0f} ms/"
+            f"${calibration[f'extract_{workers}_cost']:.4f}"
+            for workers in EXTRACTION_WORKERS
+        )
+        + "; "
         f"compare={calibration['compare_ms']:.0f} ms; "
         f"search requests/provider={len(tickers)}; "
         f"total calibration cost=${calibration_cost:.4f}"
@@ -251,7 +294,8 @@ def main() -> None:
     print(report.to_markdown())
     print(
         f"Selected policy: preferred_search={provider}; "
-        f"comparison_mode={comparison_mode}; live cohort={tickers}"
+        f"comparison_mode={comparison_mode}; extraction_workers={extraction_workers}; "
+        f"live cohort={tickers}"
     )
 
     hand_runs = []
@@ -267,6 +311,7 @@ def main() -> None:
             tickers=tickers,
             preferred_search=provider,
             comparison_mode=comparison_mode,
+            extraction_workers=extraction_workers,
         )
         candidate_runs.append(candidate_run)
         _print_run(candidate_run)
@@ -292,6 +337,9 @@ def _print_run(result: Any) -> None:
         f"ddg_calls={meter['ddg_call_count']}; "
         f"elapsed_s={result.elapsed_s:.2f}"
     )
+    extraction_elapsed = (result.stage_elapsed_s or {}).get("extraction")
+    if extraction_elapsed is not None:
+        print(f"extraction_elapsed_s={extraction_elapsed:.2f}")
     if result.quality_metrics is not None:
         quality = result.quality_metrics
         print(
@@ -314,12 +362,21 @@ def _print_aggregate(name: str, results: list[Any]) -> None:
     costs = [float(result.cost_summary["total_cost_usd"]) for result in results]
     elapsed = [float(result.elapsed_s) for result in results]
     per_success = [cost for cost, success in zip(costs, successes) if success]
+    accuracy = [
+        (result.quality_metrics or {}).get("factual_accuracy", {}) for result in results
+    ]
+    scored_pairs = sum(item.get("scorable_findings", 0) for item in accuracy)
+    correct_pairs = sum(item.get("eps_pairs_correct", 0) for item in accuracy)
+    scored_verdicts = sum(item.get("verdict_scorable_findings", 0) for item in accuracy)
+    correct_verdicts = sum(item.get("correct_verdicts", 0) for item in accuracy)
     print(
         f"{name}: runs={len(results)}; success_rate={sum(successes) / len(successes):.3f}; "
         f"mean_cost_per_success_usd="
         f"{statistics.fmean(per_success) if per_success else float('inf'):.6f}; "
         f"mean_elapsed_s={statistics.fmean(elapsed):.2f}; "
-        f"max_elapsed_s={max(elapsed):.2f}"
+        f"max_elapsed_s={max(elapsed):.2f}; "
+        f"EPS_pair_accuracy={correct_pairs}/{scored_pairs}; "
+        f"verdict_accuracy={correct_verdicts}/{scored_verdicts}"
     )
 
 

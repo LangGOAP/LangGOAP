@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import threading
+import time
+from typing import Any
+
+import pytest
+
+from examples.screencast.research_agent.optimize_live import (
+    EXTRACTION_WORKERS,
+    GOAL,
+    START,
+    _catalog,
+    _extract_batch,
+    _extraction_action_name,
+    _provider_policy,
+    _space,
+    _twin,
+)
+from langgoap.simulation import Scenario, simulate
+
+
+def test_policy_and_twin_use_the_selected_worker_count() -> None:
+    calibration = {
+        "tavily_ms": 1.0,
+        "ddg_ms": 1.0,
+        "compare_cost": 0.0,
+        "compare_ms": 1.0,
+    }
+    calibration.update(
+        {
+            f"extract_{workers}_{metric}": value
+            for workers, latency, cost in (
+                (1, 100.0, 0.03),
+                (2, 40.0, 0.03),
+                (4, 25.0, 0.03),
+            )
+            for metric, value in (("ms", latency), ("cost", cost))
+        }
+    )
+    policy = _provider_policy("ddg", "deterministic", "workers_2", 2)
+    prepared = policy.prepare(_catalog()) if policy.prepare else []
+    selected = [
+        a for a in prepared if a.name.startswith("extract_all_earnings_workers_")
+    ]
+
+    assert {a.name: a.cost for a in selected} == {
+        _extraction_action_name(1): 3.0,
+        _extraction_action_name(2): 1.0,
+        _extraction_action_name(4): 3.0,
+    }
+
+    report = simulate(
+        _catalog(),
+        GOAL,
+        start=START,
+        twin=_twin(calibration),
+        scenarios=[Scenario("normal")],
+        policies=[policy],
+        runs=1,
+        seeds=1,
+    )
+    (record,) = report.records
+    assert _extraction_action_name(2) in record.executed
+    assert record.latency_ms == pytest.approx(1042.0)
+
+
+def test_optimizer_search_space_includes_extraction_workers() -> None:
+    suggested: list[str] = []
+
+    class Trial:
+        def suggest_categorical(self, name: str, choices: list[Any]) -> Any:
+            suggested.append(name)
+            return 2 if name == "extraction_workers" else choices[0]
+
+    policy = _space(Trial())
+    prepared = policy.prepare(_catalog()) if policy.prepare else []
+    chosen = [
+        action
+        for action in prepared
+        if action.name.startswith("extract_all_earnings_workers_")
+        and action.cost == 1.0
+    ]
+
+    assert "extraction_workers" in suggested
+    assert [action.name for action in chosen] == [_extraction_action_name(2)]
+
+
+def test_extraction_batch_is_bounded_and_keeps_ticker_order() -> None:
+    tickers = ["A", "B", "C", "D"]
+    lock = threading.Lock()
+    active = 0
+    maximum = 0
+
+    def extract(ticker: str, snippet: str) -> dict[str, str]:
+        nonlocal active, maximum
+        with lock:
+            active += 1
+            maximum = max(maximum, active)
+        time.sleep((ord("D") - ord(ticker)) * 0.005)
+        with lock:
+            active -= 1
+        return {"ticker": ticker, "snippet": snippet}
+
+    result = _extract_batch(
+        tickers,
+        {ticker: f"snippet-{ticker}" for ticker in tickers},
+        extract,
+        workers=2,
+    )
+
+    assert 1 < maximum <= 2
+    assert list(result) == tickers
+    assert [finding["ticker"] for finding in result.values()] == tickers
+
+
+def test_extraction_batch_rejects_invalid_workers_and_accepts_empty_cohorts() -> None:
+    for workers in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="positive integer"):
+            _extract_batch([], {}, lambda *_: {}, workers)  # type: ignore[arg-type]
+
+    assert _extract_batch([], {}, lambda *_: {}, 2) == {}
+    assert EXTRACTION_WORKERS == (1, 2, 4)

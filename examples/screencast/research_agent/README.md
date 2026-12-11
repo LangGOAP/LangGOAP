@@ -34,8 +34,10 @@ The full story is in [`narrative.md`](narrative.md). The recording shot-list wit
 ### Optimizer-selected live validation
 
 The provider-policy experiment uses the model-backed tools from this screencast.
-Its simulator searches Tavily versus DuckDuckGo, then compares the selected
-policy against the hand-wired LangGraph baseline on the same three tickers.
+Its simulator searches Tavily versus DuckDuckGo, compares LLM and deterministic
+comparison, and calibrates bounded extraction at 1, 2, and 4 workers before
+choosing a configuration. It then compares the selected policy against the
+hand-wired LangGraph baseline on the same three tickers.
 Run it with API keys in `.env`:
 
 ```bash
