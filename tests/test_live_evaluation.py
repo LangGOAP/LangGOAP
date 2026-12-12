@@ -149,3 +149,49 @@ def test_pareto_gate_requires_no_regression_and_an_improvement() -> None:
     assert regression["status"] == "fail"
     assert regression["regressions"] == ["p95_elapsed_s"]
     assert _pareto_gate({})["status"] == "inconclusive"
+
+
+def test_pareto_gate_does_not_treat_a_zero_crossing_interval_as_noninferior() -> None:
+    def metric(direction: str, ci: tuple[float, float], pairs: int = 10):
+        return {
+            "direction": direction,
+            "comparable_pairs": pairs,
+            "ci95": list(ci),
+        }
+
+    differences = {
+        "success_rate": metric("higher", (0.0, 0.0)),
+        "factual_accuracy": metric("higher", (0.5, 1.0)),
+        "p95_elapsed_s": metric("lower", (-0.8, 16.4)),
+    }
+
+    gate = _pareto_gate(differences)
+
+    assert gate["status"] == "inconclusive"
+    assert gate["dominates"] is False
+    assert gate["uncertain"] == ["p95_elapsed_s"]
+
+
+def test_pareto_gate_requires_three_comparable_pairs_per_objective() -> None:
+    def metric(direction: str, ci: tuple[float, float], pairs: int):
+        return {
+            "direction": direction,
+            "comparable_pairs": pairs,
+            "ci95": list(ci),
+        }
+
+    differences = {
+        "success_rate": metric("higher", (0.0, 0.0), 2),
+        "factual_accuracy": metric("higher", (1.0, 1.0), 1),
+        "p95_elapsed_s": metric("lower", (-0.8, 16.4), 2),
+    }
+
+    gate = _pareto_gate(differences)
+
+    assert gate["status"] == "inconclusive"
+    assert gate["dominates"] is False
+    assert gate["insufficient_evidence"] == [
+        "success_rate",
+        "factual_accuracy",
+        "p95_elapsed_s",
+    ]

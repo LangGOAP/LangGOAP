@@ -17,6 +17,7 @@ from examples.screencast.research_agent.shared import RunResult
 
 _SCHEMA_VERSION = "langgoap-live-evaluation-v1"
 _DEFAULT_RESAMPLES = 2_000
+_MIN_COMPARABLE_PAIRS = 3
 
 
 def run_paired_evaluation(
@@ -310,51 +311,68 @@ def _paired_differences(
 
 def _pareto_gate(differences: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     required = ("success_rate", "factual_accuracy", "p95_elapsed_s")
-    missing = [
+    insufficient = [
         key
         for key in required
         if differences.get(key, {}).get("ci95") is None
-        or differences.get(key, {}).get("comparable_pairs", 0) == 0
+        or differences.get(key, {}).get("comparable_pairs", 0) < _MIN_COMPARABLE_PAIRS
     ]
-    if missing:
+    if insufficient:
         return {
             "dominates": False,
             "status": "inconclusive",
-            "reason": "no comparable confidence interval for: " + ", ".join(missing),
+            "minimum_comparable_pairs": _MIN_COMPARABLE_PAIRS,
+            "insufficient_evidence": insufficient,
+            "reason": (
+                "need at least "
+                f"{_MIN_COMPARABLE_PAIRS} comparable pairs with confidence intervals for: "
+                + ", ".join(insufficient)
+            ),
         }
     no_regression = True
     improvement = False
     regressions: list[str] = []
     improvements: list[str] = []
+    uncertain: list[str] = []
     for key in required:
         low, high = differences[key]["ci95"]
         if differences[key]["direction"] == "higher":
             regressed = high < 0.0
             improved = low > 0.0
+            noninferior = low >= 0.0
         else:
             regressed = low > 0.0
             improved = high < 0.0
+            noninferior = high <= 0.0
         no_regression &= not regressed
         improvement |= improved
         if regressed:
             regressions.append(key)
         if improved:
             improvements.append(key)
-    dominates = bool(no_regression and improvement)
+        if not regressed and not noninferior:
+            uncertain.append(key)
+    dominates = bool(no_regression and improvement and not uncertain)
+    if regressions:
+        status = "fail"
+        reason = "candidate regresses on: " + ", ".join(regressions)
+    elif uncertain:
+        status = "inconclusive"
+        reason = "non-regression is unproven for: " + ", ".join(uncertain)
+    elif dominates:
+        status = "pass"
+        reason = "candidate is noninferior on all measured objectives and improves at least one"
+    else:
+        status = "fail"
+        reason = "no measured objective has a proven improvement"
     return {
         "dominates": dominates,
-        "status": "pass" if dominates else "fail",
+        "status": status,
         "regressions": regressions,
         "improvements": improvements,
-        "reason": (
-            "candidate is noninferior on all measured objectives and improves at least one"
-            if dominates
-            else (
-                "candidate regresses on: " + ", ".join(regressions)
-                if regressions
-                else "no measured objective has a proven improvement"
-            )
-        ),
+        "uncertain": uncertain,
+        "minimum_comparable_pairs": _MIN_COMPARABLE_PAIRS,
+        "reason": reason,
     }
 
 
