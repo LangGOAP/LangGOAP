@@ -147,7 +147,8 @@ def _twin(calibration: dict[str, float]) -> Twin:
                 latency_ms=calibration["tavily_ms"],
             ),
             "search_all_via_ddg": ActionTruth(
-                cost=0.0, latency_ms=calibration["ddg_ms"]
+                cost=calibration.get("ddg_cost", 0.0),
+                latency_ms=calibration["ddg_ms"],
             ),
             **{
                 _extraction_action_name(workers): ActionTruth(
@@ -201,18 +202,44 @@ def _calibrate_search_latency(
     tools = build_research_tools(llm=llm, meter=meter).callables
     calibration: dict[str, float] = {}
     ddg_snippets: dict[str, Any] = {}
+    tavily_snippets: dict[str, Any] = {}
+    tavily_cost_before = float(meter.snapshot()["total_cost_usd"])
     for provider, name in (
         ("tavily", "tavily_search"),
         ("ddg", "duckduckgo_search"),
     ):
         started = time.monotonic()
-        if provider == "ddg":
-            with ThreadPoolExecutor(max_workers=min(3, len(tickers))) as pool:
-                ddg_snippets = dict(zip(tickers, pool.map(tools[name], tickers)))
-        else:
+        if provider == "tavily":
             for ticker in tickers:
-                tools[name](ticker)
+                tavily_snippets[ticker] = tools[name](ticker)
+            calibration["tavily_ms"] = (time.monotonic() - started) * 1_000
+            calibration["tavily_cost"] = float(meter.snapshot()["total_cost_usd"])
+            calibration["tavily_cost"] -= tavily_cost_before
+        else:
+            def search_ddg(ticker: str) -> tuple[str, Any | None]:
+                try:
+                    return ticker, tools["duckduckgo_search"](ticker)
+                except Exception:  # noqa: BLE001 - record provider/network failures
+                    return ticker, None
+
+            with ThreadPoolExecutor(max_workers=min(3, len(tickers))) as pool:
+                results = list(pool.map(search_ddg, tickers))
+            ddg_snippets = {
+                ticker: snippet
+                for ticker, snippet in results
+                if snippet is not None
+            }
+            failures = len(tickers) - len(ddg_snippets)
+            calibration["ddg_failures"] = float(failures)
+            calibration["ddg_cost"] = calibration["tavily_cost"] if failures else 0.0
+            if failures:
+                # The planner retries the full search action through Tavily
+                # after a DDG action failure. Reuse calibrated Tavily results
+                # here rather than making extra paid calls just for extraction.
+                ddg_snippets = tavily_snippets
         calibration[f"{provider}_ms"] = (time.monotonic() - started) * 1_000
+        if provider == "ddg" and failures:
+            calibration["ddg_ms"] += calibration["tavily_ms"]
 
     for workers in EXTRACTION_WORKERS:
         before = float(meter.snapshot()["total_cost_usd"])
@@ -304,7 +331,8 @@ def main() -> None:
     print("## Live action calibration")
     print(
         f"Tavily={calibration['tavily_ms']:.0f} ms; "
-        f"DDG parallel={calibration['ddg_ms']:.0f} ms; "
+        f"DDG path={calibration['ddg_ms']:.0f} ms; "
+        f"DDG failures={int(calibration['ddg_failures'])}/{len(tickers)}; "
         + "; ".join(
             f"extract×{workers}={calibration[f'extract_{workers}_ms']:.0f} ms/"
             f"${calibration[f'extract_{workers}_cost']:.4f}"

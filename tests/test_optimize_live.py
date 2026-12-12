@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from examples.screencast.research_agent import optimize_live
 from examples.screencast.research_agent.optimize_live import (
     EXTRACTION_WORKERS,
     GOAL,
@@ -121,3 +123,48 @@ def test_extraction_batch_rejects_invalid_workers_and_accepts_empty_cohorts() ->
 
     assert _extract_batch([], {}, lambda *_: {}, 2) == {}
     assert EXTRACTION_WORKERS == (1, 2, 4)
+
+
+def test_calibration_falls_back_to_tavily_when_ddg_has_no_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tickers = ["AAPL", "MSFT", "GOOG"]
+    tavily_snippets = {ticker: {"snippet": f"tavily-{ticker}"} for ticker in tickers}
+
+    class Meter:
+        tavily_calls = 0
+
+        def __init__(self, *, world_state: dict[str, Any]) -> None:
+            pass
+
+        def snapshot(self) -> dict[str, float]:
+            return {"total_cost_usd": self.tavily_calls * 0.008}
+
+    def tavily(ticker: str) -> dict[str, str]:
+        Meter.tavily_calls += 1
+        return tavily_snippets[ticker]
+
+    def ddg(ticker: str) -> dict[str, str]:
+        if ticker == "MSFT":
+            raise RuntimeError("No results found.")
+        return {"snippet": f"ddg-{ticker}"}
+
+    tools = {
+        "tavily_search": tavily,
+        "duckduckgo_search": ddg,
+        "extract_earnings": lambda ticker, snippet: {"ticker": ticker},
+        "compare_to_consensus": lambda ticker, earnings: earnings,
+    }
+    monkeypatch.setattr(optimize_live, "CostMeter", Meter)
+    monkeypatch.setattr(optimize_live, "ChatOpenAI", lambda **_: object())
+    monkeypatch.setattr(
+        optimize_live,
+        "build_research_tools",
+        lambda **_: SimpleNamespace(callables=tools),
+    )
+
+    calibration, _ = optimize_live._calibrate_search_latency(tickers)
+
+    assert calibration["ddg_failures"] == 1
+    assert calibration["ddg_ms"] >= calibration["tavily_ms"]
+    assert calibration["ddg_cost"] == calibration["tavily_cost"] == 0.024
