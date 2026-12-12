@@ -44,7 +44,7 @@ def test_ddg_text_propagates_after_two_bounded_attempts() -> None:
     assert sleeps == [0.25]
 
 
-def test_ddgs_text_uses_one_backend_and_a_request_timeout(
+def test_ddgs_text_uses_auto_backends_and_a_request_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -69,6 +69,6 @@ def test_ddgs_text_uses_one_backend_and_a_request_timeout(
     assert calls == [
         (
             "AAPL earnings",
-            {"max_results": 3, "backend": "duckduckgo"},
+            {"max_results": 3, "backend": "auto"},
         )
     ]
