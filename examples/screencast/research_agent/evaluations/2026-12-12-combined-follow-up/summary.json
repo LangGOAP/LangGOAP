@@ -1,0 +1,113 @@
+{
+  "analysis_id": "2026-12-12-same-policy-12-pair-pool",
+  "baseline": {
+    "factual_accuracy": 0.0,
+    "mean_cost_per_success_usd": 0.024698475000000008,
+    "mean_cost_usd": 0.024698475000000008,
+    "p95_elapsed_s": 9.48860248096753,
+    "runs": 12,
+    "success_rate": 1.0,
+    "verdict_accuracy": null
+  },
+  "candidate": {
+    "factual_accuracy": 1.0,
+    "mean_cost_per_success_usd": 0.00045692499999999995,
+    "mean_cost_usd": 0.00045692499999999995,
+    "p95_elapsed_s": 25.567663216032088,
+    "runs": 12,
+    "success_rate": 1.0,
+    "verdict_accuracy": 1.0
+  },
+  "combined_pairs": 12,
+  "interpretation": "Conclusive for this fixed three-ticker paired cohort: p95 latency regresses. Not a general ranking across tickers or dates.",
+  "paired_differences": {
+    "factual_accuracy": {
+      "candidate_minus_baseline_mean": 1.0,
+      "ci95": [
+        1.0,
+        1.0
+      ],
+      "comparable_pairs": 5,
+      "direction": "higher"
+    },
+    "mean_cost_usd": {
+      "candidate_minus_baseline_mean": -0.024241550000000004,
+      "ci95": [
+        -0.024269225000000005,
+        -0.024209912500000003
+      ],
+      "comparable_pairs": 12,
+      "direction": "lower"
+    },
+    "p95_elapsed_s": {
+      "candidate_minus_baseline_mean": 16.07906073506456,
+      "ci95": [
+        0.5668592920410447,
+        16.366141731035896
+      ],
+      "comparable_pairs": 12,
+      "direction": "lower"
+    },
+    "success_rate": {
+      "candidate_minus_baseline_mean": 0.0,
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "comparable_pairs": 12,
+      "direction": "higher"
+    },
+    "verdict_accuracy": {
+      "candidate_minus_baseline_mean": null,
+      "ci95": null,
+      "comparable_pairs": 0,
+      "direction": "higher"
+    }
+  },
+  "pareto_gate": {
+    "dominates": false,
+    "improvements": [
+      "factual_accuracy"
+    ],
+    "minimum_comparable_pairs": 3,
+    "reason": "candidate regresses on: p95_elapsed_s",
+    "regressions": [
+      "p95_elapsed_s"
+    ],
+    "status": "fail",
+    "uncertain": []
+  },
+  "schema_version": "langgoap-live-evaluation-aggregate-v1",
+  "shared_configuration": {
+    "baseline_policy": {
+      "comparison": "llm",
+      "extraction_workers": 1,
+      "graph": "hand_routed",
+      "search": "tavily"
+    },
+    "benchmark_version": "eps-2026-12-11-v1",
+    "candidate_policy": {
+      "comparison": "deterministic",
+      "extraction_workers": 4,
+      "search": "ddg"
+    },
+    "catalog_hash": "27c42c01e376",
+    "cohort": [
+      "AAPL",
+      "MSFT",
+      "GOOG"
+    ],
+    "model": "gpt-4o-mini"
+  },
+  "source_evaluations": [
+    {
+      "evaluation_id": "20261212T142325Z-b42abf1241-d22a1e",
+      "path": "2026-12-12-pr314"
+    },
+    {
+      "evaluation_id": "20261212T185824Z-9e3528632e-385b77",
+      "path": "2026-12-12-codex-retry"
+    }
+  ],
+  "total_measured_spend_usd": 0.3498648000000001
+}
