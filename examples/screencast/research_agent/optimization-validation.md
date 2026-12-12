@@ -76,3 +76,19 @@ calibrated sample, while retaining a 98.6% cost reduction and reducing tokens
 by 57.7%. It remains 38.7% slower than the paired hand baseline, so live
 dominance is still unmet. Three requests/provider and three paired runs are too
 small to establish a stable latency ranking or factual accuracy.
+
+## Budgeted paired live evaluation
+
+Run on 2026-12-12 with the three-ticker AAPL/MSFT/GOOG cohort and ten matched
+pairs, under a $2.00 maximum-spend setting. Calibration cost was $0.024; total
+measured spend was $0.2756. The complete per-pair records and summary are in
+[`evaluations/2026-12-12-pr314/`](evaluations/2026-12-12-pr314/).
+
+Both policies succeeded in all ten runs. In the four pairs with scorable cited
+EPS accuracy on both sides, the optimizer-selected policy scored 1.0 against
+0.0 for the hand baseline (paired 95% CI for the difference: [1.0, 1.0]). Its
+mean run cost was $0.000464 versus $0.024693, but p95 elapsed time was 19.53 s
+versus 8.60 s. The paired p95 difference was +10.93 s (95% CI: [+0.57,
++11.14]). The Pareto gate therefore **fails**: factual accuracy and cost
+improved, but the candidate regressed on latency. This small, three-ticker
+cohort is evidence for this run only, not a general policy ranking.

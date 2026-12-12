@@ -1,0 +1,115 @@
+{
+  "baseline": {
+    "factual_accuracy": 0.0,
+    "mean_cost_per_success_usd": 0.024693330000000006,
+    "mean_cost_usd": 0.024693330000000006,
+    "p95_elapsed_s": 8.595194542023819,
+    "runs": 10,
+    "success_rate": 1.0,
+    "verdict_accuracy": null
+  },
+  "calibration_spend_usd": 0.024,
+  "candidate": {
+    "factual_accuracy": 1.0,
+    "mean_cost_per_success_usd": 0.00046384499999999995,
+    "mean_cost_usd": 0.00046384499999999995,
+    "p95_elapsed_s": 19.529203551006503,
+    "runs": 10,
+    "success_rate": 1.0,
+    "verdict_accuracy": 1.0
+  },
+  "completed_pairs": 10,
+  "configuration": {
+    "baseline_policy": {
+      "comparison": "llm",
+      "extraction_workers": 1,
+      "graph": "hand_routed",
+      "search": "tavily"
+    },
+    "benchmark_version": "eps-2026-12-11-v1",
+    "bootstrap_seed": 17,
+    "candidate_policy": {
+      "comparison": "deterministic",
+      "extraction_workers": 4,
+      "search": "ddg"
+    },
+    "catalog_hash": "27c42c01e376",
+    "cohort": [
+      "AAPL",
+      "MSFT",
+      "GOOG"
+    ],
+    "max_spend_usd": 2.0,
+    "model": "gpt-4o-mini",
+    "pair_reserve_usd": 0.3,
+    "requested_pairs": 10,
+    "schema_version": "langgoap-live-evaluation-v1"
+  },
+  "configuration_signature": "b42abf1241f3d8af2fcc4727ddc660e861b320e6943576948292360ac814ce80",
+  "evaluation_id": "20261212T142325Z-b42abf1241-d22a1e",
+  "incomplete_pairs": 0,
+  "initial_spend_usd": 0.024,
+  "max_spend_usd": 2.0,
+  "measured_pair_spend_usd": 0.2515717500000001,
+  "paired_differences": {
+    "factual_accuracy": {
+      "candidate_minus_baseline_mean": 1.0,
+      "ci95": [
+        1.0,
+        1.0
+      ],
+      "comparable_pairs": 4,
+      "direction": "higher"
+    },
+    "mean_cost_usd": {
+      "candidate_minus_baseline_mean": -0.024229485000000005,
+      "ci95": [
+        -0.024257505000000006,
+        -0.024197895000000007
+      ],
+      "comparable_pairs": 10,
+      "direction": "lower"
+    },
+    "p95_elapsed_s": {
+      "candidate_minus_baseline_mean": 10.934009008982684,
+      "ci95": [
+        0.5668592920410447,
+        11.141922343987972
+      ],
+      "comparable_pairs": 10,
+      "direction": "lower"
+    },
+    "success_rate": {
+      "candidate_minus_baseline_mean": 0.0,
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "comparable_pairs": 10,
+      "direction": "higher"
+    },
+    "verdict_accuracy": {
+      "candidate_minus_baseline_mean": null,
+      "ci95": null,
+      "comparable_pairs": 0,
+      "direction": "higher"
+    }
+  },
+  "pairs_path": "examples/screencast/research_agent/evaluations/2026-12-12-pr314/pairs.jsonl",
+  "pareto_gate": {
+    "dominates": false,
+    "improvements": [
+      "factual_accuracy"
+    ],
+    "reason": "candidate regresses on: p95_elapsed_s",
+    "regressions": [
+      "p95_elapsed_s"
+    ],
+    "status": "fail"
+  },
+  "requested_pairs": 10,
+  "schema_version": "langgoap-live-evaluation-v1",
+  "stopped_reason": "requested_pairs_completed",
+  "summary_path": "examples/screencast/research_agent/evaluations/2026-12-12-pr314/summary.json",
+  "total_measured_spend_usd": 0.2755717500000001
+}
