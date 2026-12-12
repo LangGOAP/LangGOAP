@@ -112,3 +112,22 @@ not enough to support the comparison. The corrected gate marks this run
 and its CI must rule out regression before the policy can pass. The two-pair
 run is exploratory; it does not overturn the ten-pair latency regression or
 meet issue #272's live-dominance acceptance.
+
+## Combined same-policy analysis
+
+The ten-pair PR #314 evaluation and this two-pair follow-up use the same
+three-ticker cohort, model, benchmark, catalog, and baseline/candidate
+policies. Pooling their 12 matched records gives 12/12 successful runs for
+each policy. Candidate mean cost was $0.000457 per run versus $0.024698 for
+the baseline (98.1% lower). Cited EPS accuracy was comparable on five pairs;
+the candidate scored 1.0 versus 0.0 on each. Candidate p95 elapsed time was
+25.57 s versus 9.49 s. The paired p95 difference was +16.08 s (95% CI:
+[+0.57, +16.37]). The corrected gate therefore **fails** on latency; its
+status is no longer inconclusive when the two same-policy samples are
+combined. The aggregate is saved at
+[`evaluations/2026-12-12-combined-follow-up/summary.json`](evaluations/2026-12-12-combined-follow-up/summary.json).
+
+This establishes a latency regression for this fixed AAPL/MSFT/GOOG evaluation
+cohort and policy pair. It does not establish a general policy ranking across
+tickers, dates, or other applications; issue #272 remains open until the
+advisor/simulator meets its broader acceptance criteria.
