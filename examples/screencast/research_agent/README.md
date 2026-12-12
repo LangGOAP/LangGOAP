@@ -67,6 +67,8 @@ latency with the same concurrency limit.
 Each DDG query uses the dedicated DuckDuckGo backend, a 3 s request timeout,
 and one short retry. If both attempts fail, the planner replans through the
 budgeted Tavily action instead of waiting through a long retry chain.
+Live calibration records exhausted DDG queries and models the cohort-wide
+Tavily fallback cost and latency instead of aborting the evaluation.
 
 ### 1. Mocked (no API keys, ~0.3s)
 
