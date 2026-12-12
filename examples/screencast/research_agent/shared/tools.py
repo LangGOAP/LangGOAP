@@ -24,7 +24,7 @@ from examples.screencast.research_agent.shared.eps_benchmark import EPS_BENCHMAR
 from examples.screencast.research_agent.shared.tickers import TICKER_HINTS
 
 _DDG_REQUEST_TIMEOUT_S = 3
-_DDG_ATTEMPTS = 2
+_DDG_ATTEMPTS = 1
 _DDG_BACKOFF_S = 0.25
 
 
@@ -278,13 +278,13 @@ def ddg_text(
     text: Callable[[str], list[dict[str, Any]]] = _ddgs_text,
     sleep: Callable[[float], None] = time.sleep,
 ) -> list[dict[str, Any]]:
-    """Search DDG with one short retry before the planner can use Tavily.
+    """Search DDG once before the planner can use Tavily.
 
     The auto backend can query several engines, so each attempt has a
-    per-request timeout rather than a strict whole-call deadline. Limiting
-    this to one retry avoids the former eight-attempt chain (up to 28 s of
-    backoff). If both attempts fail, propagate the error so the planner can
-    replan through its separately budgeted Tavily action.
+    per-request timeout rather than a strict whole-call deadline. The planner
+    already has a Tavily fallback, so retrying this metasearch action would
+    duplicate its latency before the replan. On failure, propagate immediately
+    so the planner can switch to its separately budgeted Tavily action.
     """
     for attempt in range(1, attempts + 1):
         try:

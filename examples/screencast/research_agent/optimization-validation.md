@@ -145,10 +145,10 @@ the saved pair records did not include complete per-stage timings, so they do
 not prove which individual request caused each outlier.
 
 The implementation now uses the `ddgs` auto backend with a three-second
-per-request timeout and one 250 ms retry before the planner can replan through
-budgeted Tavily. Since auto can make several engine requests within one call,
-the request timeout is not a strict whole-call deadline. Unit and integration
-tests cover the retry cap and fallback.
+per-request timeout. Since auto can make several engine requests within one
+call, the request timeout is not a strict whole-call deadline. A single
+in-tool retry has been removed because the planner already replans through
+budgeted Tavily after a search failure.
 
 A live rerun on 2026-12-12 then showed that the pinned DuckDuckGo backend
 returned no results for all three calibration queries. All seven evaluated
@@ -157,5 +157,16 @@ candidate's p95 elapsed time was 6.16 s versus 9.86 s for the baseline, with a
 paired p95 difference of -3.70 s (95% CI: [-4.19, -2.74]). This supports the
 overall candidate configuration, but does not validate DDG search latency:
 both paths used Tavily, while the candidate also used parallel extraction and
-deterministic comparison. The backend pin has since been removed; another
-live run is needed to assess DDG itself.
+deterministic comparison.
+
+A subsequent seven-pair live run confirmed the auto backend returned results
+in calibration (0/3 failures), but the candidate still failed the latency
+gate: p95 elapsed was 11.07 s versus 9.35 s for the baseline, with a paired
+difference of +1.72 s (95% CI: [+0.53, +2.61]). DDG was used successfully in
+four pairs, with search stages lasting 2.47–5.25 s; three pairs fell back to
+Tavily after DDG failure. The candidate improved factual accuracy (0.57 vs
+0.00) and mean cost ($0.0108 vs $0.0247), but the latency regression is
+conclusive on this cohort. Failed DDG attempts were missing from stage
+timings, so paired records now preserve provider search durations. The
+tool-level retry removal needs a fresh live comparison; the regression is not
+yet resolved.

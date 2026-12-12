@@ -170,6 +170,9 @@ def _serialize_run(result: RunResult) -> dict[str, Any]:
         "llm_calls": int(result.cost_summary.get("llm_call_count", 0)),
         "elapsed_s": float(result.elapsed_s),
         "stage_elapsed_s": dict(result.stage_elapsed_s or {}),
+        "provider_search_elapsed_s": dict(
+            result.cost_summary.get("search_elapsed_s", {})
+        ),
         "path_taken": list(result.path_taken or []),
         # Exception messages and raw finding/evidence payloads are unnecessary
         # for policy comparison and may contain provider response details.
