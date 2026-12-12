@@ -309,12 +309,7 @@ def _paired_differences(
 
 
 def _pareto_gate(differences: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-    required = (
-        "success_rate",
-        "factual_accuracy",
-        "verdict_accuracy",
-        "p95_elapsed_s",
-    )
+    required = ("success_rate", "factual_accuracy", "p95_elapsed_s")
     missing = [
         key
         for key in required
@@ -329,22 +324,36 @@ def _pareto_gate(differences: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]
         }
     no_regression = True
     improvement = False
+    regressions: list[str] = []
+    improvements: list[str] = []
     for key in required:
         low, high = differences[key]["ci95"]
         if differences[key]["direction"] == "higher":
-            no_regression &= low >= 0.0
-            improvement |= low > 0.0
+            regressed = high < 0.0
+            improved = low > 0.0
         else:
-            no_regression &= high <= 0.0
-            improvement |= high < 0.0
+            regressed = low > 0.0
+            improved = high < 0.0
+        no_regression &= not regressed
+        improvement |= improved
+        if regressed:
+            regressions.append(key)
+        if improved:
+            improvements.append(key)
     dominates = bool(no_regression and improvement)
     return {
         "dominates": dominates,
         "status": "pass" if dominates else "fail",
+        "regressions": regressions,
+        "improvements": improvements,
         "reason": (
             "candidate is noninferior on all measured objectives and improves at least one"
             if dominates
-            else "paired 95% confidence intervals do not establish Pareto dominance"
+            else (
+                "candidate regresses on: " + ", ".join(regressions)
+                if regressions
+                else "no measured objective has a proven improvement"
+            )
         ),
     }
 

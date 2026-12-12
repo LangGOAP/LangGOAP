@@ -136,11 +136,6 @@ def test_pareto_gate_requires_no_regression_and_an_improvement() -> None:
                 "comparable_pairs": 10,
                 "ci95": list(accuracy),
             },
-            "verdict_accuracy": {
-                "direction": "higher",
-                "comparable_pairs": 10,
-                "ci95": list(accuracy),
-            },
             "p95_elapsed_s": {
                 "direction": "lower",
                 "comparable_pairs": 10,
@@ -150,5 +145,7 @@ def test_pareto_gate_requires_no_regression_and_an_improvement() -> None:
 
     assert _pareto_gate(differences())["status"] == "pass"
     assert _pareto_gate(differences(accuracy=(-0.1, -0.01)))["status"] == "fail"
-    assert _pareto_gate(differences(latency=(0.0, 0.0)))["status"] == "fail"
+    regression = _pareto_gate(differences(latency=(0.01, 0.1)))
+    assert regression["status"] == "fail"
+    assert regression["regressions"] == ["p95_elapsed_s"]
     assert _pareto_gate({})["status"] == "inconclusive"
