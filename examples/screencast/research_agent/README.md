@@ -52,6 +52,9 @@ and a Pareto gate for success, cited EPS accuracy, and p95 latency. The spend
 cap includes measured calibration spend; each pair is started only when its
 configured reservation fits the remaining budget. If a live pair exceeds its
 reservation, the evaluator records that overrun and stops before another pair.
+The gate reports `inconclusive` until each required metric has at least three
+comparable pairs and its confidence interval establishes non-regression; an
+interval crossing zero is uncertainty, not a pass.
 Each run record includes summed search, extraction, comparison, and synthesis
 times for both policies to help diagnose latency differences.
 The factual score uses a frozen, cited three-case ticker/quarter

@@ -92,3 +92,23 @@ versus 8.60 s. The paired p95 difference was +10.93 s (95% CI: [+0.57,
 +11.14]). The Pareto gate therefore **fails**: factual accuracy and cost
 improved, but the candidate regressed on latency. This small, three-ticker
 cohort is evidence for this run only, not a general policy ranking.
+
+## Two-pair follow-up and gate correction
+
+A two-pair follow-up on 2026-12-12 selected DDG, deterministic comparison, and
+four-way extraction. Both policies succeeded in 2/2 runs. Candidate mean cost
+was $0.000422 per run versus $0.024724 for the Tavily/LLM baseline (98.3%
+lower). Candidate p95 elapsed time was 25.57 s versus 9.49 s; the paired p95
+difference was +16.08 s, with a wide 95% CI of [-0.81, +16.37]. EPS accuracy
+was comparable on only one pair, where candidate scored 1.0 and baseline 0.0.
+The sanitized records and summary are in
+[`evaluations/2026-12-12-codex-retry/`](evaluations/2026-12-12-codex-retry/).
+
+The first generated summary said “pass” because the old gate treated a CI that
+crossed zero as non-regression. That interpretation was incorrect: the result
+does not establish latency non-regression, and one scorable accuracy pair is
+not enough to support the comparison. The corrected gate marks this run
+**inconclusive**: every required metric needs at least three comparable pairs,
+and its CI must rule out regression before the policy can pass. The two-pair
+run is exploratory; it does not overturn the ten-pair latency regression or
+meet issue #272's live-dominance acceptance.
