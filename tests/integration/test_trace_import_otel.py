@@ -103,8 +103,8 @@ def langsmith_spans(graph: Any, invocations: list[Invocation]) -> list[ReadableS
     def capture() -> None:
         for input, config in invocations:
             _invoke(graph, input, {**(config or {}), "callbacks": [tracer]})
-        tracer.wait_for_futures()
-        client.flush()
+            tracer.wait_for_futures()
+            client.flush()
 
     if _LANGSMITH_VERSION < (0, 16, 12):
         with patch.object(TracingQueueItem, "__lt__", _run_start_first):
