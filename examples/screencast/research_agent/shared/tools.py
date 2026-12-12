@@ -267,7 +267,7 @@ def _ddgs_text(query: str) -> list[dict[str, Any]]:
     from ddgs import DDGS
 
     with DDGS(timeout=_DDG_REQUEST_TIMEOUT_S) as ddgs:
-        return list(ddgs.text(query, max_results=3, backend="duckduckgo"))
+        return list(ddgs.text(query, max_results=3, backend="auto"))
 
 
 def ddg_text(
@@ -280,12 +280,11 @@ def ddg_text(
 ) -> list[dict[str, Any]]:
     """Search DDG with one short retry before the planner can use Tavily.
 
-    The auto backend fans out across several engines in sequential batches;
-    combined with long retries this added up to 28 s of backoff per ticker.
-    Restricting the request to DuckDuckGo and keeping one 3 s request retry
-    bounds this action's search wait to about 6.25 s per ticker. If both
-    requests fail, propagate the error so the planner can replan through its
-    separately budgeted Tavily action.
+    The auto backend can query several engines, so each attempt has a
+    per-request timeout rather than a strict whole-call deadline. Limiting
+    this to one retry avoids the former eight-attempt chain (up to 28 s of
+    backoff). If both attempts fail, propagate the error so the planner can
+    replan through its separately budgeted Tavily action.
     """
     for attempt in range(1, attempts + 1):
         try:

@@ -144,10 +144,18 @@ search retry path the strongest code-level cause indicated by the evidence;
 the saved pair records did not include complete per-stage timings, so they do
 not prove which individual request caused each outlier.
 
-The current implementation pins one backend, caps each request at three
-seconds, and allows one 250 ms retry before the planner can replan through
-budgeted Tavily. The bounded DDG wait is therefore about 6.25 seconds per
-query. Unit and integration tests cover the retry cap and fallback. A fresh
-live paired run is still required to confirm the p95 improvement; the Codex
-runner currently cannot resolve `api.tavily.com`, so the follow-up measurement
-could not be collected here.
+The implementation now uses the `ddgs` auto backend with a three-second
+per-request timeout and one 250 ms retry before the planner can replan through
+budgeted Tavily. Since auto can make several engine requests within one call,
+the request timeout is not a strict whole-call deadline. Unit and integration
+tests cover the retry cap and fallback.
+
+A live rerun on 2026-12-12 then showed that the pinned DuckDuckGo backend
+returned no results for all three calibration queries. All seven evaluated
+candidate runs consequently replanned through Tavily. In that run the
+candidate's p95 elapsed time was 6.16 s versus 9.86 s for the baseline, with a
+paired p95 difference of -3.70 s (95% CI: [-4.19, -2.74]). This supports the
+overall candidate configuration, but does not validate DDG search latency:
+both paths used Tavily, while the candidate also used parallel extraction and
+deterministic comparison. The backend pin has since been removed; another
+live run is needed to assess DDG itself.
