@@ -75,47 +75,93 @@ def build_actions(
     ):
         raise ValueError("extraction_workers must be a positive integer")
 
+    def record_stage(
+        world_state: dict[str, Any], stage: str, started: float
+    ) -> dict[str, float]:
+        stages = dict(world_state.get("stage_elapsed_s", {}))
+        stages[stage] = stages.get(stage, 0.0) + time.monotonic() - started
+        return stages
+
     def _search_all_tavily(world_state: dict[str, Any]) -> dict[str, Any]:
-        snippets = {t: fns["tavily_search"](t) for t in tickers}
-        return {"snippets": snippets, "snippets_ready": True, "search_source": "tavily"}
+        started = time.monotonic()
+        try:
+            snippets = {t: fns["tavily_search"](t) for t in tickers}
+        finally:
+            stages = record_stage(world_state, "search", started)
+        return {
+            "snippets": snippets,
+            "snippets_ready": True,
+            "search_source": "tavily",
+            "stage_elapsed_s": stages,
+        }
 
     def _search_all_ddg(world_state: dict[str, Any]) -> dict[str, Any]:
         # DDG has much higher per-request latency than Tavily. Bound fan-out
         # so a multi-ticker plan overlaps network waits without flooding the
         # free endpoint; map preserves the requested ticker order.
-        with ThreadPoolExecutor(max_workers=min(3, len(tickers))) as pool:
-            snippets = dict(zip(tickers, pool.map(fns["duckduckgo_search"], tickers)))
-        return {"snippets": snippets, "snippets_ready": True, "search_source": "ddg"}
+        started = time.monotonic()
+        try:
+            with ThreadPoolExecutor(max_workers=min(3, len(tickers))) as pool:
+                snippets = dict(
+                    zip(tickers, pool.map(fns["duckduckgo_search"], tickers))
+                )
+        finally:
+            stages = record_stage(world_state, "search", started)
+        return {
+            "snippets": snippets,
+            "snippets_ready": True,
+            "search_source": "ddg",
+            "stage_elapsed_s": stages,
+        }
 
     def _extract_all(world_state: dict[str, Any]) -> dict[str, Any]:
         started = time.monotonic()
-        snippets = world_state["snippets"]
-        if extraction_workers == 1:
-            earnings = {t: fns["extract_earnings"](t, snippets[t]) for t in tickers}
-        else:
-            with ThreadPoolExecutor(max_workers=extraction_workers) as pool:
-                results = pool.map(
-                    lambda ticker: fns["extract_earnings"](ticker, snippets[ticker]),
-                    tickers,
-                )
-                earnings = dict(zip(tickers, results))
+        try:
+            snippets = world_state["snippets"]
+            if extraction_workers == 1:
+                earnings = {t: fns["extract_earnings"](t, snippets[t]) for t in tickers}
+            else:
+                with ThreadPoolExecutor(max_workers=extraction_workers) as pool:
+                    results = pool.map(
+                        lambda ticker: fns["extract_earnings"](
+                            ticker, snippets[ticker]
+                        ),
+                        tickers,
+                    )
+                    earnings = dict(zip(tickers, results))
+        finally:
+            stages = record_stage(world_state, "extraction", started)
         return {
             "earnings": earnings,
             "earnings_ready": True,
-            "stage_elapsed_s": {"extraction": time.monotonic() - started},
+            "stage_elapsed_s": stages,
         }
 
     def _compare_all(world_state: dict[str, Any]) -> dict[str, Any]:
-        earnings = world_state["earnings"]
-        if comparison_mode == "deterministic":
-            findings = [_compare_eps(t, earnings[t]) for t in tickers]
-        else:
-            findings = [fns["compare_to_consensus"](t, earnings[t]) for t in tickers]
-        return {"findings": findings, "consensus_compared": True}
+        started = time.monotonic()
+        try:
+            earnings = world_state["earnings"]
+            if comparison_mode == "deterministic":
+                findings = [_compare_eps(t, earnings[t]) for t in tickers]
+            else:
+                findings = [
+                    fns["compare_to_consensus"](t, earnings[t]) for t in tickers
+                ]
+        finally:
+            stages = record_stage(world_state, "comparison", started)
+        return {
+            "findings": findings,
+            "consensus_compared": True,
+            "stage_elapsed_s": stages,
+        }
 
     def _synthesize(world_state: dict[str, Any]) -> dict[str, Any]:
-        text = fns["synthesize_summary"](world_state.get("findings", []))
-        return {"summary": text, "summary_ready": True}
+        started = time.monotonic()
+        try:
+            text = fns["synthesize_summary"](world_state.get("findings", []))
+        finally:
+            stages = record_stage(world_state, "synthesis", started)
+        return {"summary": text, "summary_ready": True, "stage_elapsed_s": stages}
 
     return [
         ActionSpec(
@@ -226,9 +272,10 @@ def run(
         path_taken = [
             h.action_name for h in result.get("execution_history", []) if h.success
         ]
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - return failures through RunResult.
         error = f"{type(exc).__name__}: {exc}"
         status = "error"
+        stage_elapsed_s = dict(world_state.get("stage_elapsed_s", {}))
     elapsed = time.monotonic() - t0
 
     return RunResult(

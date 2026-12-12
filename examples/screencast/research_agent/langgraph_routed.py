@@ -70,37 +70,59 @@ def run(
     else:
         llm = ChatOpenAI(model=model, temperature=0, callbacks=[meter.llm_callback])
         fns = build_research_tools(llm=llm, meter=meter).callables
+    stage_elapsed_s: dict[str, float] = {}
+
+    def record_stage(stage: str, started: float) -> None:
+        stage_elapsed_s[stage] = stage_elapsed_s.get(stage, 0.0) + (
+            time.monotonic() - started
+        )
 
     def search(state: GraphState) -> dict[str, Any]:
-        remaining = list(state.get("tickers_remaining", []))
-        ticker = remaining.pop(0)
-        snippet = fns["tavily_search"](ticker)
-        return {
-            "tickers_remaining": remaining,
-            "current_ticker": ticker,
-            "current_snippet": snippet,
-        }
+        started = time.monotonic()
+        try:
+            remaining = list(state.get("tickers_remaining", []))
+            ticker = remaining.pop(0)
+            snippet = fns["tavily_search"](ticker)
+            return {
+                "tickers_remaining": remaining,
+                "current_ticker": ticker,
+                "current_snippet": snippet,
+            }
+        finally:
+            record_stage("search", started)
 
     def extract(state: GraphState) -> dict[str, Any]:
-        earnings = fns["extract_earnings"](
-            state["current_ticker"], state["current_snippet"]
-        )
-        return {"current_earnings": earnings}
+        started = time.monotonic()
+        try:
+            earnings = fns["extract_earnings"](
+                state["current_ticker"], state["current_snippet"]
+            )
+            return {"current_earnings": earnings}
+        finally:
+            record_stage("extraction", started)
 
     def compare(state: GraphState) -> dict[str, Any]:
-        verdict = fns["compare_to_consensus"](
-            state["current_ticker"], state.get("current_earnings") or {}
-        )
-        return {
-            "findings": [verdict],
-            "current_ticker": None,
-            "current_snippet": None,
-            "current_earnings": None,
-        }
+        started = time.monotonic()
+        try:
+            verdict = fns["compare_to_consensus"](
+                state["current_ticker"], state.get("current_earnings") or {}
+            )
+            return {
+                "findings": [verdict],
+                "current_ticker": None,
+                "current_snippet": None,
+                "current_earnings": None,
+            }
+        finally:
+            record_stage("comparison", started)
 
     def synthesize(state: GraphState) -> dict[str, Any]:
-        text = fns["synthesize_summary"](state.get("findings", []))
-        return {"summary": text}
+        started = time.monotonic()
+        try:
+            text = fns["synthesize_summary"](state.get("findings", []))
+            return {"summary": text}
+        finally:
+            record_stage("synthesis", started)
 
     def route(state: GraphState) -> str:
         if state.get("tickers_remaining"):
@@ -135,7 +157,7 @@ def run(
         )
         summary_text = str(result.get("summary") or "")
         findings = list(result.get("findings") or [])
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - return failures through RunResult.
         error = f"{type(exc).__name__}: {exc}"
         status = "error"
     elapsed = time.monotonic() - t0
@@ -147,6 +169,7 @@ def run(
         summary_text=summary_text,
         elapsed_s=elapsed,
         error=error,
+        stage_elapsed_s=stage_elapsed_s,
         quality_metrics={
             **assess_eps_consistency(findings),
             "factual_accuracy": assess_eps_accuracy(findings),

@@ -96,6 +96,13 @@ class TestLangGOAPHappyPath:
         assert result.path_taken[0] == "search_all_via_tavily"
         assert "search_all_via_ddg" not in result.path_taken
         assert result.summary_text.startswith("Cohort summary:")
+        assert set(result.stage_elapsed_s) == {
+            "search",
+            "extraction",
+            "comparison",
+            "synthesis",
+        }
+        assert all(value >= 0 for value in result.stage_elapsed_s.values())
 
 
 class TestLangGOAPDisrupted:
@@ -152,7 +159,9 @@ class TestBoundedExtraction:
     def test_extraction_worker_count_must_be_a_positive_integer(self) -> None:
         for workers in (0, -1, True, 1.5):
             with pytest.raises(ValueError, match="positive integer"):
-                langgoap_planned.build_actions([], _fake_fns(), extraction_workers=workers)  # type: ignore[arg-type]
+                langgoap_planned.build_actions(
+                    [], _fake_fns(), extraction_workers=workers
+                )  # type: ignore[arg-type]
 
     def test_cost_meter_keeps_concurrent_llm_events(self) -> None:
         meter = CostMeter(world_state={})
@@ -190,6 +199,13 @@ class TestHandWiredRouted:
         )
         assert result.status == "ok"
         assert result.summary_text.startswith("Cohort summary:")
+        assert set(result.stage_elapsed_s) == {
+            "search",
+            "extraction",
+            "comparison",
+            "synthesis",
+        }
+        assert all(value >= 0 for value in result.stage_elapsed_s.values())
 
     def test_tavily_failure_breaks_the_graph(self) -> None:
         """Demonstrates the brittleness the screencast calls out."""
