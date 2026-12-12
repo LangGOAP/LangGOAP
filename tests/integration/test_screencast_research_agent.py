@@ -38,7 +38,9 @@ from examples.screencast.research_agent.shared.tools import TavilyUnauthorized
 SAMPLE_TICKERS = ["AAPL", "MSFT", "GOOG"]
 
 
-def _fake_fns(*, tavily_raises: bool = False) -> dict[str, Any]:
+def _fake_fns(
+    *, tavily_raises: bool = False, ddg_raises: bool = False
+) -> dict[str, Any]:
     """Build a fake-tools dict the run() seam accepts.
 
     When ``tavily_raises`` is ``True`` the Tavily callable raises
@@ -52,6 +54,8 @@ def _fake_fns(*, tavily_raises: bool = False) -> dict[str, Any]:
         return f"tavily snippet for {t}"
 
     def ddg(t: str) -> str:
+        if ddg_raises:
+            raise RuntimeError("DDG search timed out (test)")
         return f"ddg snippet for {t}"
 
     def extract(t: str, snippet: str) -> dict[str, Any]:
@@ -119,6 +123,18 @@ class TestLangGOAPDisrupted:
         assert "search_all_via_ddg" in result.path_taken
         assert result.path_taken[-1] == "synthesize_summary"
         assert result.summary_text.startswith("Cohort summary:")
+
+    def test_recovers_via_tavily_when_bounded_ddg_retries_are_exhausted(self) -> None:
+        result = langgoap_planned.run(
+            tickers=SAMPLE_TICKERS,
+            preferred_search="ddg",
+            _fns_override=_fake_fns(ddg_raises=True),
+        )
+        assert result.status == "goal_achieved"
+        assert result.replans >= 1
+        assert result.path_taken is not None
+        assert "search_all_via_tavily" in result.path_taken
+        assert result.path_taken[-1] == "synthesize_summary"
 
 
 class TestBoundedExtraction:
@@ -224,12 +240,7 @@ class TestHandWiredRouted:
 
 
 class TestDuckDuckGoRetries:
-    """DuckDuckGo answers some queries with nothing, then answers them.
-
-    ``ddgs`` raises "No results found." on a random share of calls (the
-    free endpoint is throttled); asking again a second later works.  One
-    empty answer must not fail the whole ten-ticker search.
-    """
+    """DuckDuckGo retries once, then lets the planner use its fallback."""
 
     @staticmethod
     def _flaky(failures: int) -> Any:
@@ -246,26 +257,27 @@ class TestDuckDuckGoRetries:
     def test_retries_an_empty_answer(self) -> None:
         from examples.screencast.research_agent.shared.tools import ddg_text
 
-        text, calls = self._flaky(failures=2)
+        text, calls = self._flaky(failures=1)
         hits = ddg_text("q", text=text, sleep=lambda s: None)
         assert hits == [{"title": "AAPL", "body": "beat"}]
-        assert len(calls) == 3
+        assert len(calls) == 2
 
     def test_gives_up_after_the_last_attempt(self) -> None:
         from examples.screencast.research_agent.shared.tools import ddg_text
 
         text, calls = self._flaky(failures=10)
         with pytest.raises(RuntimeError, match="No results found"):
-            ddg_text("q", text=text, sleep=lambda s: None, attempts=4)
-        assert len(calls) == 4
+            ddg_text("q", text=text, sleep=lambda s: None)
+        assert len(calls) == 2
 
     def test_backs_off_between_attempts(self) -> None:
         from examples.screencast.research_agent.shared.tools import ddg_text
 
         slept: list[float] = []
-        text, _ = self._flaky(failures=3)
-        ddg_text("q", text=text, sleep=slept.append, backoff_s=1.0)
-        assert slept == [1.0, 2.0, 3.0]
+        text, _ = self._flaky(failures=2)
+        with pytest.raises(RuntimeError, match="No results found"):
+            ddg_text("q", text=text, sleep=slept.append)
+        assert slept == [0.25]
 
 
 _LIVE_REQUIRED_KEYS = ("OPENAI_API_KEY", "TAVILY_API_KEY")

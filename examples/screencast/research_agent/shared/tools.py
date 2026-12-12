@@ -23,6 +23,10 @@ from examples.screencast.research_agent.shared.cost_meter import CostMeter
 from examples.screencast.research_agent.shared.eps_benchmark import EPS_BENCHMARK
 from examples.screencast.research_agent.shared.tickers import TICKER_HINTS
 
+_DDG_REQUEST_TIMEOUT_S = 3
+_DDG_ATTEMPTS = 2
+_DDG_BACKOFF_S = 0.25
+
 
 class TavilyUnauthorized(RuntimeError):
     """Raised when ``TAVILY_API_KEY`` is missing or revoked."""
@@ -262,28 +266,26 @@ def _flatten_tavily(resp: dict[str, Any]) -> str:
 def _ddgs_text(query: str) -> list[dict[str, Any]]:
     from ddgs import DDGS
 
-    with DDGS() as ddgs:
-        return list(ddgs.text(query, max_results=3))
+    with DDGS(timeout=_DDG_REQUEST_TIMEOUT_S) as ddgs:
+        return list(ddgs.text(query, max_results=3, backend="duckduckgo"))
 
 
 def ddg_text(
     query: str,
     *,
-    attempts: int = 8,
-    backoff_s: float = 1.0,
+    attempts: int = _DDG_ATTEMPTS,
+    backoff_s: float = _DDG_BACKOFF_S,
     text: Callable[[str], list[dict[str, Any]]] = _ddgs_text,
     sleep: Callable[[float], None] = time.sleep,
 ) -> list[dict[str, Any]]:
-    """DuckDuckGo text search, asked again when it answers with nothing.
+    """Search DDG with one short retry before the planner can use Tavily.
 
-    The free endpoint is throttled: ``ddgs`` raises "No results found." on
-    a random share of calls, and the same query a little later answers.
-    Measured over 20 queries, most answered within two attempts and the
-    slowest needed seven, hence eight attempts with a linear backoff (at
-    most 28 s of waiting per query).  This is a transport retry for one
-    query, like an HTTP client's, so one empty answer does not fail a
-    ten-ticker batch.  When every attempt fails the last error propagates,
-    and the planner sees a real outage.
+    The auto backend fans out across several engines in sequential batches;
+    combined with long retries this added up to 28 s of backoff per ticker.
+    Restricting the request to DuckDuckGo and keeping one 3 s request retry
+    bounds this action's search wait to about 6.25 s per ticker. If both
+    requests fail, propagate the error so the planner can replan through its
+    separately budgeted Tavily action.
     """
     for attempt in range(1, attempts + 1):
         try:
