@@ -15,22 +15,25 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import statistics
+import math
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any, Literal
 
 from langchain_openai import ChatOpenAI
 
 import langgoap
 from examples.screencast.research_agent import langgoap_planned, langgraph_routed
+from examples.screencast.research_agent.live_evaluation import run_paired_evaluation
 from examples.screencast.research_agent.shared import (
     TICKERS,
     CostMeter,
     build_research_tools,
 )
+from examples.screencast.research_agent.shared.eps_benchmark import BENCHMARK_VERSION
 from langgoap import ActionSpec, GoalPolicy, GoalSpec
-from langgoap.optimization import OptimizationReport, optimize
+from langgoap.optimization import OptimizationReport, catalog_hash, optimize
 from langgoap.simulation import ActionTruth, FailureRate, Policy, Scenario, Twin
 from langgoap.types import ReplanStrategy
 
@@ -255,12 +258,34 @@ def main() -> None:
     parser.add_argument(
         "--repetitions",
         type=int,
-        default=3,
+        default=10,
         help="Paired live runs per configuration (three-ticker cohort).",
+    )
+    parser.add_argument(
+        "--max-spend-usd",
+        type=float,
+        default=2.0,
+        help="Total evaluation spend cap, including calibration.",
+    )
+    parser.add_argument(
+        "--pair-reserve-usd",
+        type=float,
+        default=0.30,
+        help="Spend reserved before starting each baseline/candidate pair.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("research/live-evaluations"),
+        help="Directory where paired JSONL records and summary JSON are written.",
     )
     args = parser.parse_args()
     if args.repetitions < 1:
         parser.error("--repetitions must be at least 1")
+    if not math.isfinite(args.max_spend_usd) or args.max_spend_usd <= 0:
+        parser.error("--max-spend-usd must be positive")
+    if not math.isfinite(args.pair_reserve_usd) or args.pair_reserve_usd <= 0:
+        parser.error("--pair-reserve-usd must be positive")
 
     tickers = list(TICKERS[:_COHORT_SIZE])
     calibration, calibration_cost = _calibrate_search_latency(tickers)
@@ -298,126 +323,44 @@ def main() -> None:
         f"live cohort={tickers}"
     )
 
-    hand_runs = []
-    candidate_runs = []
-    for repetition in range(1, args.repetitions + 1):
-        print(f"## Live paired run {repetition}/{args.repetitions}: hand baseline")
-        hand = langgraph_routed.run(tickers=tickers)
-        hand_runs.append(hand)
-        _print_run(hand)
-
-        print(f"## Live paired run {repetition}/{args.repetitions}: selected policy")
-        candidate_run = langgoap_planned.run(
+    summary = run_paired_evaluation(
+        baseline=lambda: langgraph_routed.run(tickers=tickers),
+        candidate=lambda: langgoap_planned.run(
             tickers=tickers,
             preferred_search=provider,
             comparison_mode=comparison_mode,
             extraction_workers=extraction_workers,
-        )
-        candidate_runs.append(candidate_run)
-        _print_run(candidate_run)
-
-    print("## Live aggregate")
-    _print_aggregate("hand_tavily", hand_runs)
-    _print_aggregate(f"langgoap_{provider}", candidate_runs)
+        ),
+        output_dir=args.output_dir,
+        cohort=tickers,
+        model="gpt-4o-mini",
+        baseline_policy={
+            "graph": "hand_routed",
+            "search": "tavily",
+            "comparison": "llm",
+            "extraction_workers": 1,
+        },
+        candidate_policy={
+            "search": provider,
+            "comparison": comparison_mode,
+            "extraction_workers": extraction_workers,
+        },
+        catalog_hash=catalog_hash(_catalog()),
+        benchmark_version=BENCHMARK_VERSION,
+        repetitions=args.repetitions,
+        max_spend_usd=args.max_spend_usd,
+        pair_reserve_usd=args.pair_reserve_usd,
+        initial_spend_usd=calibration_cost,
+    )
+    print("## Budgeted paired evaluation")
+    print(f"Results: {summary['summary_path']}")
     print(
-        "live_dominates_hand_on_success_cost_and_elapsed="
-        f"{_live_dominates(candidate_runs, hand_runs)}"
+        f"Completed pairs: {summary['completed_pairs']}/{summary['requested_pairs']}; "
+        f"spend=${summary['total_measured_spend_usd']:.4f}/"
+        f"${summary['max_spend_usd']:.2f}; stop={summary['stopped_reason']}"
     )
-
-
-def _print_run(result: Any) -> None:
-    meter = result.cost_summary
     print(
-        f"{result.name}: status={result.status}; "
-        f"goal={bool(result.summary_text)}; "
-        f"cost_usd={meter['total_cost_usd']:.6f}; "
-        f"tokens={meter['total_tokens']}; "
-        f"llm_calls={meter['llm_call_count']}; "
-        f"tavily_calls={meter['tavily_call_count']}; "
-        f"ddg_calls={meter['ddg_call_count']}; "
-        f"elapsed_s={result.elapsed_s:.2f}"
-    )
-    extraction_elapsed = (result.stage_elapsed_s or {}).get("extraction")
-    if extraction_elapsed is not None:
-        print(f"extraction_elapsed_s={extraction_elapsed:.2f}")
-    if result.quality_metrics is not None:
-        quality = result.quality_metrics
-        print(
-            "EPS comparison consistency: "
-            f"{quality['consistent_findings']}/{quality['scorable_findings']}"
-        )
-        accuracy = quality["factual_accuracy"]
-        print(
-            "EPS reference accuracy: "
-            f"{accuracy['eps_pairs_correct']}/{accuracy['scorable_findings']} value pairs; "
-            f"verdicts={accuracy['correct_verdicts']}/{accuracy['verdict_scorable_findings']}; "
-            f"benchmark={accuracy['benchmark_version']}"
-        )
-    if result.error:
-        print(f"error={result.error}")
-
-
-def _print_aggregate(name: str, results: list[Any]) -> None:
-    successes = [_is_success(result) for result in results]
-    costs = [float(result.cost_summary["total_cost_usd"]) for result in results]
-    elapsed = [float(result.elapsed_s) for result in results]
-    per_success = [cost for cost, success in zip(costs, successes) if success]
-    accuracy = [
-        (result.quality_metrics or {}).get("factual_accuracy", {}) for result in results
-    ]
-    scored_pairs = sum(item.get("scorable_findings", 0) for item in accuracy)
-    correct_pairs = sum(item.get("eps_pairs_correct", 0) for item in accuracy)
-    scored_verdicts = sum(item.get("verdict_scorable_findings", 0) for item in accuracy)
-    correct_verdicts = sum(item.get("correct_verdicts", 0) for item in accuracy)
-    print(
-        f"{name}: runs={len(results)}; success_rate={sum(successes) / len(successes):.3f}; "
-        f"mean_cost_per_success_usd="
-        f"{statistics.fmean(per_success) if per_success else float('inf'):.6f}; "
-        f"mean_elapsed_s={statistics.fmean(elapsed):.2f}; "
-        f"max_elapsed_s={max(elapsed):.2f}; "
-        f"EPS_pair_accuracy={correct_pairs}/{scored_pairs}; "
-        f"verdict_accuracy={correct_verdicts}/{scored_verdicts}"
-    )
-
-
-def _live_dominates(candidate: list[Any], baseline: list[Any]) -> bool:
-    """Check live success, cost, and worst observed elapsed time together."""
-    candidate_success = sum(_is_success(result) for result in candidate) / len(
-        candidate
-    )
-    baseline_success = sum(_is_success(result) for result in baseline) / len(baseline)
-    candidate_cost = statistics.fmean(
-        float(result.cost_summary["total_cost_usd"]) for result in candidate
-    )
-    baseline_cost = statistics.fmean(
-        float(result.cost_summary["total_cost_usd"]) for result in baseline
-    )
-    candidate_worst_elapsed = max(result.elapsed_s for result in candidate)
-    baseline_worst_elapsed = max(result.elapsed_s for result in baseline)
-    return (
-        candidate_success >= baseline_success
-        and candidate_cost <= baseline_cost
-        and candidate_worst_elapsed <= baseline_worst_elapsed
-        and (
-            candidate_success > baseline_success
-            or candidate_cost < baseline_cost
-            or candidate_worst_elapsed < baseline_worst_elapsed
-        )
-    )
-
-
-def _is_success(result: Any) -> bool:
-    quality = result.quality_metrics or {}
-    accuracy = quality.get("factual_accuracy", {})
-    return (
-        result.status in {"ok", "goal_achieved"}
-        and bool(result.summary_text)
-        and quality.get("scorable_findings") == _COHORT_SIZE
-        and quality.get("consistent_findings") == _COHORT_SIZE
-        and accuracy.get("scorable_findings") == _COHORT_SIZE
-        and accuracy.get("eps_pairs_correct") == _COHORT_SIZE
-        and accuracy.get("verdict_scorable_findings") == _COHORT_SIZE
-        and accuracy.get("correct_verdicts") == _COHORT_SIZE
+        f"Pareto gate: {summary['pareto_gate']['status']} — {summary['pareto_gate']['reason']}"
     )
 
 

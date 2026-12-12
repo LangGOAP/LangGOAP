@@ -41,13 +41,18 @@ hand-wired LangGraph baseline on the same three tickers.
 Run it with API keys in `.env`:
 
 ```bash
-uv run python -m examples.screencast.research_agent.optimize_live --repetitions 3
+uv run python -m examples.screencast.research_agent.optimize_live \
+  --repetitions 10 --max-spend-usd 2.00 --pair-reserve-usd 0.30 \
+  --output-dir research/live-evaluations
 ```
 
-The run reports simulation and live results separately. A provider can lower
-cost and still increase latency; the script reports live dominance only when
-the selected policy is no worse on success, cost, elapsed time, and factual
-EPS accuracy. The factual score uses a frozen, cited three-case ticker/quarter
+The script records one JSONL entry per matched pair and a summary JSON under
+the selected output directory. The summary reports paired confidence intervals
+and a Pareto gate for success, cited EPS accuracy, and p95 latency. The spend
+cap includes measured calibration spend; each pair is started only when its
+configured reservation fits the remaining budget. If a live pair exceeds its
+reservation, the evaluator records that overrun and stops before another pair.
+The factual score uses a frozen, cited three-case ticker/quarter
 benchmark; findings with missing citations, missing values, or incomparable
 quarter/basis are unscorable. The existing verdict/delta consistency score is
 reported separately and does not establish factual accuracy. The
