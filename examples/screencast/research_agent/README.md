@@ -64,6 +64,9 @@ reported separately and does not establish factual accuracy. The
 [recorded experiment](optimization-validation.md) demonstrates this trade-off.
 The GOAP DDG action overlaps up to three ticker searches and the twin measures
 latency with the same concurrency limit.
+Each DDG query uses the dedicated DuckDuckGo backend, a 3 s request timeout,
+and one short retry. If both attempts fail, the planner replans through the
+budgeted Tavily action instead of waiting through a long retry chain.
 
 ### 1. Mocked (no API keys, ~0.3s)
 

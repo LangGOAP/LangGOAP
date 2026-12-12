@@ -131,3 +131,23 @@ This establishes a latency regression for this fixed AAPL/MSFT/GOOG evaluation
 cohort and policy pair. It does not establish a general policy ranking across
 tickers, dates, or other applications; issue #272 remains open until the
 advisor/simulator meets its broader acceptance criteria.
+## Latency regression diagnosis
+
+The paired measurements identify a real tail-latency regression, but not its
+cause by themselves. The DDG implementation at that revision used the
+`ddgs` default `auto` backend and allowed eight attempts with linear backoff,
+up to 28 seconds of sleep per query. Auto can try multiple engines in
+sequential batches, so a transient empty result or slow engine can dominate a
+run's p95. Extraction timings were comparatively steady in the saved trials,
+while the high-latency candidate runs varied substantially. This makes the
+search retry path the strongest code-level cause indicated by the evidence;
+the saved pair records did not include complete per-stage timings, so they do
+not prove which individual request caused each outlier.
+
+The current implementation pins one backend, caps each request at three
+seconds, and allows one 250 ms retry before the planner can replan through
+budgeted Tavily. The bounded DDG wait is therefore about 6.25 seconds per
+query. Unit and integration tests cover the retry cap and fallback. A fresh
+live paired run is still required to confirm the p95 improvement; the Codex
+runner currently cannot resolve `api.tavily.com`, so the follow-up measurement
+could not be collected here.
