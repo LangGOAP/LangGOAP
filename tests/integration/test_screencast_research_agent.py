@@ -258,7 +258,7 @@ class TestDuckDuckGoRetries:
         from examples.screencast.research_agent.shared.tools import ddg_text
 
         text, calls = self._flaky(failures=1)
-        hits = ddg_text("q", text=text, sleep=lambda s: None)
+        hits = ddg_text("q", attempts=2, text=text, sleep=lambda s: None)
         assert hits == [{"title": "AAPL", "body": "beat"}]
         assert len(calls) == 2
 
@@ -268,7 +268,7 @@ class TestDuckDuckGoRetries:
         text, calls = self._flaky(failures=10)
         with pytest.raises(RuntimeError, match="No results found"):
             ddg_text("q", text=text, sleep=lambda s: None)
-        assert len(calls) == 2
+        assert len(calls) == 1
 
     def test_backs_off_between_attempts(self) -> None:
         from examples.screencast.research_agent.shared.tools import ddg_text
@@ -276,7 +276,7 @@ class TestDuckDuckGoRetries:
         slept: list[float] = []
         text, _ = self._flaky(failures=2)
         with pytest.raises(RuntimeError, match="No results found"):
-            ddg_text("q", text=text, sleep=slept.append)
+            ddg_text("q", attempts=2, text=text, sleep=slept.append)
         assert slept == [0.25]
 
 

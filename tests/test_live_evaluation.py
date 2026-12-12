@@ -18,7 +18,12 @@ def _run(*, elapsed: float = 1.0, accuracy: float = 1.0, cost: float = 0.1):
     return SimpleNamespace(
         name="fake",
         status="ok",
-        cost_summary={"total_cost_usd": cost, "total_tokens": 12, "llm_call_count": 1},
+        cost_summary={
+            "total_cost_usd": cost,
+            "total_tokens": 12,
+            "llm_call_count": 1,
+            "search_elapsed_s": {"ddg": 2.0, "tavily": 0.5},
+        },
         summary_text="private generated summary",
         elapsed_s=elapsed,
         error=None,
@@ -118,6 +123,10 @@ def test_records_are_serializable_comparable_and_exclude_prompt_text(
     assert "private generated summary" not in serialized
     assert "private provider text" not in serialized
     assert "api_key" not in serialized.lower()
+    assert record["baseline"]["provider_search_elapsed_s"] == {
+        "ddg": 2.0,
+        "tavily": 0.5,
+    }
     summary_on_disk = json.loads(Path(first["summary_path"]).read_text())
     assert summary_on_disk["configuration"]["benchmark_version"] == "fixture-v1"
     assert summary_on_disk["configuration"]["catalog_hash"] == "abc123"
