@@ -54,6 +54,7 @@ def _kwargs(tmp_path: Path, **overrides):
         "candidate_policy": {"search": "optimized"},
         "catalog_hash": "abc123",
         "benchmark_version": "fixture-v1",
+        "provenance": {"code_sha256": "abc"},
         "repetitions": 10,
         "max_spend_usd": 5.0,
         "pair_reserve_usd": 0.3,
@@ -104,6 +105,7 @@ def test_incomplete_pair_is_persisted_and_stops_following_pairs(tmp_path: Path) 
     assert summary["stopped_reason"] == "incomplete_pair"
     assert record["complete"] is False
     assert record["error"] == "RuntimeError"
+    assert record["run_order"] == ["baseline"]
     assert "do-not-persist" not in pair_lines[0]
 
 
@@ -123,17 +125,27 @@ def test_records_are_serializable_comparable_and_exclude_prompt_text(
     assert "private generated summary" not in serialized
     assert "private provider text" not in serialized
     assert "api_key" not in serialized.lower()
-    assert record["baseline"]["provider_search_elapsed_s"] == {
+    assert record["baseline"]["provider_search_cumulative_call_s"] == {
         "ddg": 2.0,
         "tavily": 0.5,
     }
     summary_on_disk = json.loads(Path(first["summary_path"]).read_text())
     assert summary_on_disk["configuration"]["benchmark_version"] == "fixture-v1"
     assert summary_on_disk["configuration"]["catalog_hash"] == "abc123"
+    assert summary_on_disk["configuration"]["provenance"]["code_sha256"] == "abc"
+    assert record["run_order"] == ["baseline", "candidate"]
+    second_record = json.loads(Path(first["pairs_path"]).read_text().splitlines()[1])
+    assert second_record["run_order"] == ["candidate", "baseline"]
 
 
 def test_pareto_gate_requires_no_regression_and_an_improvement() -> None:
-    def differences(*, success=(0.0, 0.0), accuracy=(0.0, 0.0), latency=(-1.0, -0.5)):
+    def differences(
+        *,
+        success=(0.0, 0.0),
+        accuracy=(0.0, 0.0),
+        cost=(0.0, 0.0),
+        latency=(-1.0, -0.5),
+    ):
         return {
             "success_rate": {
                 "direction": "higher",
@@ -144,6 +156,11 @@ def test_pareto_gate_requires_no_regression_and_an_improvement() -> None:
                 "direction": "higher",
                 "comparable_pairs": 10,
                 "ci95": list(accuracy),
+            },
+            "mean_cost_usd": {
+                "direction": "lower",
+                "comparable_pairs": 10,
+                "ci95": list(cost),
             },
             "p95_elapsed_s": {
                 "direction": "lower",
@@ -171,6 +188,7 @@ def test_pareto_gate_does_not_treat_a_zero_crossing_interval_as_noninferior() ->
     differences = {
         "success_rate": metric("higher", (0.0, 0.0)),
         "factual_accuracy": metric("higher", (0.5, 1.0)),
+        "mean_cost_usd": metric("lower", (0.0, 0.0)),
         "p95_elapsed_s": metric("lower", (-0.8, 16.4)),
     }
 
@@ -181,7 +199,7 @@ def test_pareto_gate_does_not_treat_a_zero_crossing_interval_as_noninferior() ->
     assert gate["uncertain"] == ["p95_elapsed_s"]
 
 
-def test_pareto_gate_requires_three_comparable_pairs_per_objective() -> None:
+def test_pareto_gate_requires_ten_comparable_pairs_per_objective() -> None:
     def metric(direction: str, ci: tuple[float, float], pairs: int):
         return {
             "direction": direction,
@@ -192,6 +210,7 @@ def test_pareto_gate_requires_three_comparable_pairs_per_objective() -> None:
     differences = {
         "success_rate": metric("higher", (0.0, 0.0), 2),
         "factual_accuracy": metric("higher", (1.0, 1.0), 1),
+        "mean_cost_usd": metric("lower", (0.0, 0.0), 10),
         "p95_elapsed_s": metric("lower", (-0.8, 16.4), 2),
     }
 
@@ -204,3 +223,9 @@ def test_pareto_gate_requires_three_comparable_pairs_per_objective() -> None:
         "factual_accuracy",
         "p95_elapsed_s",
     ]
+
+
+def test_percentile_uses_linear_interpolation_for_small_samples() -> None:
+    from examples.screencast.research_agent.live_evaluation import _percentile
+
+    assert _percentile([1.0, 10.0], 0.95) == pytest.approx(9.55)

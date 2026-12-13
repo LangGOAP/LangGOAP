@@ -44,6 +44,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
+from packaging.version import Version
 
 from langgoap.distill import (
     distill_actions,
@@ -61,11 +62,13 @@ from tests.integration.test_trace_import import (
 )
 
 Invocation = tuple[Any, dict[str, Any] | None]
-_LANGSMITH_VERSION = tuple(
-    int(part) for part in importlib.metadata.version("langsmith").split(".")[:3]
-)
+_LANGSMITH_VERSION = Version(importlib.metadata.version("langsmith"))
 #: Runs invocations of a graph and returns the spans they exported.
 Exporter = Callable[[Any, list[Invocation]], list[ReadableSpan]]
+
+
+def _needs_legacy_langsmith_ordering(version: Version) -> bool:
+    return version < Version("0.16.12")
 
 
 def _provider() -> tuple[TracerProvider, InMemorySpanExporter]:
@@ -104,9 +107,11 @@ def langsmith_spans(graph: Any, invocations: list[Invocation]) -> list[ReadableS
         for input, config in invocations:
             _invoke(graph, input, {**(config or {}), "callbacks": [tracer]})
             tracer.wait_for_futures()
-            client.flush()
+        # All invocation queues are drained above; flush the exporter once
+        # after capture instead of forcing a network-client flush per run.
+        client.flush()
 
-    if _LANGSMITH_VERSION < (0, 16, 12):
+    if _needs_legacy_langsmith_ordering(_LANGSMITH_VERSION):
         with patch.object(TracingQueueItem, "__lt__", _run_start_first):
             capture()
     else:
@@ -136,6 +141,16 @@ CONVENTIONS = pytest.mark.parametrize(
     [langsmith_spans, openinference_spans],
     ids=["langsmith", "openinference"],
 )
+
+
+@pytest.mark.parametrize(
+    ("version", "needs_workaround"),
+    [("0.16.11", True), ("0.16.12", False), ("0.17.0rc1", False)],
+)
+def test_langsmith_prerelease_versions_are_supported(
+    version: str, needs_workaround: bool
+) -> None:
+    assert _needs_legacy_langsmith_ordering(Version(version)) is needs_workaround
 
 
 def _otlp_json(spans: list[ReadableSpan], *, hex_ids: bool) -> dict[str, Any]:

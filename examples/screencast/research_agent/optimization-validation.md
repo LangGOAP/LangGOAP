@@ -150,32 +150,18 @@ call, the request timeout is not a strict whole-call deadline. A single
 in-tool retry has been removed because the planner already replans through
 budgeted Tavily after a search failure.
 
-A live rerun on 2026-12-12 then showed that the pinned DuckDuckGo backend
-returned no results for all three calibration queries. All seven evaluated
-candidate runs consequently replanned through Tavily. In that run the
-candidate's p95 elapsed time was 6.16 s versus 9.86 s for the baseline, with a
-paired p95 difference of -3.70 s (95% CI: [-4.19, -2.74]). This supports the
-overall candidate configuration, but does not validate DDG search latency:
-both paths used Tavily, while the candidate also used parallel extraction and
-deterministic comparison.
 
-A subsequent seven-pair live run confirmed the auto backend returned results
-in calibration (0/3 failures), but the candidate still failed the latency
-gate: p95 elapsed was 11.07 s versus 9.35 s for the baseline, with a paired
-difference of +1.72 s (95% CI: [+0.53, +2.61]). DDG was used successfully in
-four pairs, with search stages lasting 2.47–5.25 s; three pairs fell back to
-Tavily after DDG failure. The candidate improved factual accuracy (0.57 vs
-0.00) and mean cost ($0.0108 vs $0.0247), but the latency regression is
-conclusive on this cohort. Failed DDG attempts were missing from stage
-timings, so paired records now preserve provider search durations. The
-tool-level retry removal was then evaluated in a fresh seven-pair run on
-2026-12-13. Calibration had one DDG failure out of three; the candidate used
-DDG successfully in three pairs and fell back to Tavily in four. Candidate p95
-elapsed was 7.79 s versus 9.12 s for the baseline. The paired difference was
--1.33 s (95% CI: [-2.77, -0.68]); mean cost fell from $0.02478 to $0.01431,
-and factual accuracy rose from 0.00 to 0.43. The Pareto gate passed. This
-confirms the end-to-end latency improvement for this cohort and policy
-configuration. DDG search itself remains slower than Tavily when it succeeds;
-the improvement comes from avoiding duplicate retries, parallel extraction,
-and deterministic comparison. The three-ticker result should not be treated
-as a general provider ranking.
+## Evidence boundary
+
+Several later live runs were reported in shell output and in an untracked
+local `research/` directory. Their raw pair records are not committed, so
+their numerical outcomes and any pass claims are excluded from the evidence
+here. The committed records are limited to the evaluation directories listed
+above; none demonstrates the acceptance criterion in #272.
+
+The next live result must come from the current script and be committed with
+its optimizer trial records, calibration snapshot, code digest, live catalog
+hashes, and alternating paired-run records. The script now refuses to run a
+candidate unless the simulated front dominates the same hand LangGOAP policy
+used as the live baseline. A successful gate on that fresh artifact will be
+required before making a live-dominance claim.

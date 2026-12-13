@@ -7,7 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The `optimize` extra accepts Optuna 4 and 5 (`optuna>=4.0,<6`). Development installs use LangSmith 0.16.12 or newer where supported (Python 3.11+), which fixes missing spans in LangSmith's OpenTelemetry export.
+
+### Fixed
+
+- OTel trace-import tests parse LangSmith versions with PEP 440 semantics, including prereleases, and flush the LangSmith client once after capturing the queued invocations.
+
 ### Added
+
+- `distill.ground_catalog(candidates, families, entities)` grounds lifted action
+  schemas against an explicit per-entity universe. `replay_fidelity` now plans
+  against those grounded actions instead of only replaying each observed call.
+  Planning remains scoped to entities present in the trace; cross-entity
+  discovery from list/lookup actions is not inferred. On the checked-in τ²
+  fixtures (14 retail orders, 13 airline reservations), grounding plus a
+  one-step plan measured 134 μs and 129 μs mean respectively on Python 3.13;
+  this is a microbenchmark of one action, not end-to-end planner scaling.
 
 - `distill.observed_records(turns, records={"order": "order_id"})` turns what a message-based agent saw into a trace of entity facts (`order_status[#W1]`). A field that an observed record lacks is observed absent (`None`), so `backfill` keeps a field that a later write adds as a change (#299). With a catalog, `GoalCandidate.unmodelled` keeps what the runs changed outside the catalog's facts (a refund in a payment history), where before it was dropped. On the τ² run below, recall rose from 0.333 to 0.667 and precision went from 1.000 to 0.857. The one wrong condition is the recorded agent's own cancellation reason, which differs from τ²'s reference. The 0.90 bars are still missed.
 - `distill.backfill(trace)`: each observed fact holds from the start until it is first seen (the frame assumption). In traces labelled from what an agent saw, a lookup then reads as no change, and goals and preconditions see changes rather than discoveries. Goals inferred from a ReAct agent's τ²-bench retail runs (#271, pre-registered in `research/experiments/2026-12-09-goal-inference-tau2.md`, test `test_goal_inference_tau2.py`):

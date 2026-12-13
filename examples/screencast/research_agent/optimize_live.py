@@ -15,16 +15,20 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
+import json
 import math
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
 from langchain_openai import ChatOpenAI
 
 import langgoap
-from examples.screencast.research_agent import langgoap_planned, langgraph_routed
+from examples.screencast.research_agent import langgoap_planned
 from examples.screencast.research_agent.live_evaluation import run_paired_evaluation
 from examples.screencast.research_agent.shared import (
     TICKERS,
@@ -130,10 +134,23 @@ def _space(trial: Any) -> Policy:
 
 
 HAND = _provider_policy("tavily", "llm", "hand_tavily")
-SCENARIOS = (
-    Scenario("normal"),
-    Scenario("tavily_outage", (FailureRate("search_all_via_tavily", 1.0),)),
-)
+
+
+def _scenarios(ddg_failure_rate: float) -> tuple[Scenario, ...]:
+    return (
+        Scenario("normal"),
+        Scenario("tavily_outage", (FailureRate("search_all_via_tavily", 1.0),)),
+        Scenario(
+            "ddg_calibrated_failure_rate",
+            (
+                FailureRate(
+                    "search_all_via_ddg",
+                    ddg_failure_rate,
+                ),
+            ),
+        ),
+    )
+
 
 # Provider latency is filled from live search-only calibration in ``main``.
 _COHORT_SIZE = 3
@@ -143,7 +160,7 @@ def _twin(calibration: dict[str, float]) -> Twin:
     return Twin(
         truths={
             "search_all_via_tavily": ActionTruth(
-                cost=0.008 * _COHORT_SIZE,
+                cost=calibration["tavily_cost"],
                 latency_ms=calibration["tavily_ms"],
             ),
             "search_all_via_ddg": ActionTruth(
@@ -161,13 +178,26 @@ def _twin(calibration: dict[str, float]) -> Twin:
                 cost=calibration["compare_cost"],
                 latency_ms=calibration["compare_ms"],
             ),
-            "compare_all_deterministically": ActionTruth(cost=0.0, latency_ms=1.0),
-            "synthesize_summary": ActionTruth(cost=0.0005, latency_ms=1_000),
+            "compare_all_deterministically": ActionTruth(
+                cost=0.0,
+                latency_ms=calibration["compare_deterministic_ms"],
+            ),
+            "synthesize_summary": ActionTruth(
+                cost=calibration["synthesize_cost"],
+                latency_ms=calibration["synthesize_ms"],
+            ),
         }
     )
 
 
-def find_candidate(twin: Twin) -> OptimizationReport:
+def find_candidate(
+    twin: Twin,
+    *,
+    ddg_failure_rate: float,
+    storage: str,
+    snapshot_version: str,
+    study_name: str,
+) -> OptimizationReport:
     """Run fixed-seed simulation using live-calibrated provider latencies."""
     report = optimize(
         _catalog(),
@@ -175,22 +205,80 @@ def find_candidate(twin: Twin) -> OptimizationReport:
         _space,
         start=START,
         twin=twin,
-        scenarios=SCENARIOS,
+        scenarios=_scenarios(ddg_failure_rate),
         trials=16,
         runs=40,
         seeds=3,
         sampler_seed=17,
         baseline=HAND,
+        storage=storage,
+        study_name=study_name,
+        snapshot_version=snapshot_version,
     )
-    if not any(
-        t.params.get("preferred_search") == "ddg"
-        and t.params.get("comparison_mode") == "deterministic"
-        for t in report.front
-    ):
-        raise RuntimeError(
-            "DDG with deterministic comparison is not on the calibrated front"
-        )
     return report
+
+
+def _live_catalog_hash(
+    tickers: list[str],
+    *,
+    provider: Literal["tavily", "ddg"],
+    comparison_mode: Literal["llm", "deterministic"],
+    extraction_workers: int,
+) -> str:
+    """Hash the executable LangGOAP action schema for one live arm."""
+    no_op = lambda *args, **kwargs: None
+    functions = {
+        name: no_op
+        for name in (
+            "tavily_search",
+            "duckduckgo_search",
+            "extract_earnings",
+            "compare_to_consensus",
+            "synthesize_summary",
+        )
+    }
+    actions = langgoap_planned.build_actions(
+        tickers,
+        functions,
+        preferred_search=provider,
+        comparison_mode=comparison_mode,
+        extraction_workers=extraction_workers,
+    )
+    return catalog_hash(actions)
+
+
+def _trial_live_catalog_hash(tickers: list[str], trial: Any) -> str:
+    params = trial.params
+    return _live_catalog_hash(
+        tickers,
+        provider=params.get("preferred_search", "tavily"),
+        comparison_mode=params.get("comparison_mode", "llm"),
+        extraction_workers=int(params.get("extraction_workers", 1)),
+    )
+
+
+def _code_provenance() -> dict[str, str]:
+    """Identify the committed revision and exact experiment implementation."""
+    root = Path(__file__).resolve().parents[3]
+    files = sorted((root / "langgoap").rglob("*.py")) + sorted(
+        (root / "examples/screencast/research_agent").rglob("*.py")
+    )
+    files.extend((root / "pyproject.toml", root / "uv.lock"))
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.relative_to(root).as_posix().encode())
+        digest.update(path.read_bytes())
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        commit = "unavailable"
+    return {"git_commit": commit, "code_sha256": digest.hexdigest()}
 
 
 def _calibrate_search_latency(
@@ -216,6 +304,7 @@ def _calibrate_search_latency(
             calibration["tavily_cost"] = float(meter.snapshot()["total_cost_usd"])
             calibration["tavily_cost"] -= tavily_cost_before
         else:
+
             def search_ddg(ticker: str) -> tuple[str, Any | None]:
                 try:
                     return ticker, tools["duckduckgo_search"](ticker)
@@ -225,9 +314,7 @@ def _calibrate_search_latency(
             with ThreadPoolExecutor(max_workers=min(3, len(tickers))) as pool:
                 results = list(pool.map(search_ddg, tickers))
             ddg_snippets = {
-                ticker: snippet
-                for ticker, snippet in results
-                if snippet is not None
+                ticker: snippet for ticker, snippet in results if snippet is not None
             }
             failures = len(tickers) - len(ddg_snippets)
             calibration["ddg_failures"] = float(failures)
@@ -257,7 +344,17 @@ def _calibrate_search_latency(
     calibration["compare_ms"] = (time.monotonic() - started) * 1_000
     after_compare = float(meter.snapshot()["total_cost_usd"])
     calibration["compare_cost"] = after_compare - after_extract
-    return calibration, after_compare
+    started = time.monotonic()
+    for ticker in tickers:
+        langgoap_planned._compare_eps(ticker, earnings[ticker])
+    calibration["compare_deterministic_ms"] = (time.monotonic() - started) * 1_000
+    before_synthesis = float(meter.snapshot()["total_cost_usd"])
+    started = time.monotonic()
+    tools["synthesize_summary"]([earnings[ticker] for ticker in tickers])
+    calibration["synthesize_ms"] = (time.monotonic() - started) * 1_000
+    total_cost = float(meter.snapshot()["total_cost_usd"])
+    calibration["synthesize_cost"] = total_cost - before_synthesis
+    return calibration, total_cost
 
 
 def _extract_batch(
@@ -303,8 +400,8 @@ def main() -> None:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=Path("research/live-evaluations"),
-        help="Directory where paired JSONL records and summary JSON are written.",
+        default=Path("examples/screencast/research_agent/evaluations"),
+        help="Directory where immutable optimization and paired-run evidence is written.",
     )
     args = parser.parse_args()
     if args.repetitions < 1:
@@ -315,19 +412,26 @@ def main() -> None:
         parser.error("--pair-reserve-usd must be positive")
 
     tickers = list(TICKERS[:_COHORT_SIZE])
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     calibration, calibration_cost = _calibrate_search_latency(tickers)
     twin = _twin(calibration)
-    report = find_candidate(twin)
-    candidate = next(
-        t
-        for t in report.front
-        if t.params.get("preferred_search") == "ddg"
-        and t.params.get("comparison_mode") == "deterministic"
+    snapshot_version = (
+        "live-calibration-"
+        + hashlib.sha256(
+            json.dumps(calibration, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()[:16]
     )
-    provider = str(candidate.params["preferred_search"])
-    comparison_mode = candidate.params["comparison_mode"]
-    extraction_workers = int(candidate.params["extraction_workers"])
-
+    study_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    study_name = f"research-agent-{study_stamp}-{snapshot_version[-8:]}"
+    storage_path = (args.output_dir / f"{study_name}.sqlite3").resolve()
+    report = find_candidate(
+        twin,
+        ddg_failure_rate=calibration["ddg_failures"] / len(tickers),
+        storage=f"sqlite:///{storage_path}",
+        snapshot_version=snapshot_version,
+        study_name=study_name,
+    )
+    eligible = report.beats_baseline()
     print("## Live action calibration")
     print(
         f"Tavily={calibration['tavily_ms']:.0f} ms; "
@@ -345,14 +449,117 @@ def main() -> None:
     )
     print("## Simulated selection")
     print(report.to_markdown())
+    code_provenance = _code_provenance()
+
+    def trial_evidence(trial: Any) -> dict[str, Any]:
+        return {
+            **trial.to_dict(),
+            "simulation_catalog_hash": trial.catalog,
+            "live_catalog_hash": _trial_live_catalog_hash(tickers, trial),
+            **code_provenance,
+        }
+
+    if not eligible:
+        baseline_live_hash = _live_catalog_hash(
+            tickers,
+            provider="tavily",
+            comparison_mode="llm",
+            extraction_workers=1,
+        )
+        optimizer_artifact = {
+            "schema_version": "langgoap-optimization-evidence-v1",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "snapshot_version": snapshot_version,
+            "simulation_catalog_hash": (
+                report.trials[0].catalog if report.trials else None
+            ),
+            "trials": [trial_evidence(trial) for trial in report.trials],
+            "baseline": trial_evidence(report.baseline) if report.baseline else None,
+            "front": [trial_evidence(trial) for trial in report.front],
+            "eligible_front": [],
+            "selected_trial": None,
+            "calibration": calibration,
+            "calibration_cost_usd": calibration_cost,
+            "live_catalog_hashes": {"baseline": baseline_live_hash},
+            "selection": "no simulated front trial dominates the hand policy",
+            **code_provenance,
+        }
+        optimizer_path = args.output_dir / f"{study_name}-optimization.json"
+        optimizer_path.write_text(
+            json.dumps(optimizer_artifact, indent=2, sort_keys=True, allow_nan=False)
+            + "\n",
+            encoding="utf-8",
+        )
+        print(f"No eligible live candidate; optimization evidence: {optimizer_path}")
+        return
+
+    candidate = min(
+        eligible,
+        key=lambda trial: (
+            trial.metrics["latency_p95_ms"],
+            trial.metrics["cost_per_success"],
+            trial.number,
+        ),
+    )
+    provider = str(candidate.params["preferred_search"])
+    comparison_mode = candidate.params["comparison_mode"]
+    extraction_workers = int(candidate.params["extraction_workers"])
     print(
         f"Selected policy: preferred_search={provider}; "
         f"comparison_mode={comparison_mode}; extraction_workers={extraction_workers}; "
         f"live cohort={tickers}"
     )
 
+    baseline_live_hash = _live_catalog_hash(
+        tickers,
+        provider="tavily",
+        comparison_mode="llm",
+        extraction_workers=1,
+    )
+    candidate_live_hash = _live_catalog_hash(
+        tickers,
+        provider=provider,  # type: ignore[arg-type] -- optimizer categorical space
+        comparison_mode=comparison_mode,  # type: ignore[arg-type]
+        extraction_workers=extraction_workers,
+    )
+    optimizer_artifact = {
+        "schema_version": "langgoap-optimization-evidence-v1",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "snapshot_version": snapshot_version,
+        "simulation_catalog_hash": report.trials[0].catalog if report.trials else None,
+        "trials": [trial_evidence(trial) for trial in report.trials],
+        "baseline": trial_evidence(report.baseline) if report.baseline else None,
+        "front": [trial_evidence(trial) for trial in report.front],
+        "eligible_front": [trial_evidence(trial) for trial in eligible],
+        "selected_trial": trial_evidence(candidate),
+        "calibration": calibration,
+        "calibration_cost_usd": calibration_cost,
+        "live_catalog_hashes": {
+            "baseline": baseline_live_hash,
+            "candidate": candidate_live_hash,
+        },
+        **code_provenance,
+    }
+    optimizer_path = args.output_dir / f"{study_name}-optimization.json"
+    optimizer_path.write_text(
+        json.dumps(optimizer_artifact, indent=2, sort_keys=True, allow_nan=False)
+        + "\n",
+        encoding="utf-8",
+    )
+    live_catalog_pair_hash = hashlib.sha256(
+        json.dumps(
+            {"baseline": baseline_live_hash, "candidate": candidate_live_hash},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
     summary = run_paired_evaluation(
-        baseline=lambda: langgraph_routed.run(tickers=tickers),
+        baseline=lambda: langgoap_planned.run(
+            tickers=tickers,
+            preferred_search="tavily",
+            comparison_mode="llm",
+            extraction_workers=1,
+        ),
         candidate=lambda: langgoap_planned.run(
             tickers=tickers,
             preferred_search=provider,
@@ -363,7 +570,7 @@ def main() -> None:
         cohort=tickers,
         model="gpt-4o-mini",
         baseline_policy={
-            "graph": "hand_routed",
+            "graph": "langgoap_planned",
             "search": "tavily",
             "comparison": "llm",
             "extraction_workers": 1,
@@ -373,14 +580,24 @@ def main() -> None:
             "comparison": comparison_mode,
             "extraction_workers": extraction_workers,
         },
-        catalog_hash=catalog_hash(_catalog()),
+        catalog_hash=live_catalog_pair_hash,
         benchmark_version=BENCHMARK_VERSION,
+        provenance={
+            **code_provenance,
+            "snapshot_version": snapshot_version,
+            "simulation_catalog_hash": optimizer_artifact["simulation_catalog_hash"],
+            "live_catalog_hashes": optimizer_artifact["live_catalog_hashes"],
+            "optimizer_evidence_path": str(optimizer_path),
+            "optimizer_storage_path": str(storage_path),
+            "selected_trial": candidate.to_dict(),
+        },
         repetitions=args.repetitions,
         max_spend_usd=args.max_spend_usd,
         pair_reserve_usd=args.pair_reserve_usd,
         initial_spend_usd=calibration_cost,
     )
     print("## Budgeted paired evaluation")
+    print(f"Optimization evidence: {optimizer_path}")
     print(f"Results: {summary['summary_path']}")
     print(
         f"Completed pairs: {summary['completed_pairs']}/{summary['requested_pairs']}; "

@@ -53,6 +53,7 @@ import base64
 import dataclasses
 import enum
 import hashlib
+import itertools
 import json
 import logging
 import math
@@ -348,11 +349,13 @@ def traces_from_otel(
     traces are what :func:`record_trace` would have recorded; each step's
     ``run_id`` is its span id (hex).
 
-    .. note:: LangSmith's OTel mode can leave a span out of the export
-       (seen through langsmith 0.16.10, #284): when a run's start and end
-       are drained in different batches, the end is handled first and the
-       span is never ended.  That node run is then missing from the trace.
-       OpenInference's instrumentation does not have this problem.
+    .. note:: LangSmith's OTel mode could leave a span out of the export
+       before langsmith 0.16.12 (#284): when a run's start and end were
+       drained in different batches, the end could be handled first and the
+       span was never ended.  LangSmith 0.16.12 fixes the queue ordering.
+       That release requires Python 3.11+, so Python 3.10 users remain on an
+       older release; the integration test applies the ordering workaround
+       there.  OpenInference's instrumentation does not have this problem.
     """
     return traces_from_runs([_SpanRun.of(s) for s in _otel_spans(spans)], keys=keys)
 
@@ -938,6 +941,71 @@ class ActionCandidate:
             )
             for outcome in self.outcomes
         ]
+
+
+def ground_catalog(
+    candidates: Sequence[ActionCandidate],
+    families: Mapping[str, str],
+    entities: Mapping[str, Iterable[Any]],
+) -> list[ActionSpec]:
+    """Ground a lifted catalog for the entities currently in scope.
+
+    ``families`` maps entity-keyed fact names to action argument names, as in
+    :func:`distill_actions`. ``entities`` maps those argument names to the
+    known entity ids (for example ``{"order_id": ["#1", "#2"]}``). Only
+    arguments used by a candidate's lifted facts are expanded, so unrelated
+    entities do not duplicate global actions. Each output action has a
+    unique, entity-qualified name. Call this again when the known entity set
+    changes; bindings absent from ``entities`` cannot enter the plan.
+    """
+    families = dict(families)
+    values: dict[str, tuple[Any, ...]] = {}
+    for argument in set(families.values()):
+        if argument not in entities:
+            raise ValueError(f"entities is missing argument {argument!r}")
+        values[argument] = tuple(entities[argument])
+        for entity in values[argument]:
+            try:
+                hash(entity)
+            except TypeError as exc:
+                raise TypeError(f"entity id for {argument!r} must be hashable") from exc
+
+    grounded: list[ActionSpec] = []
+    for candidate in candidates:
+        fact_keys = (
+            *candidate.preconditions,
+            *candidate.effects,
+            *(key for outcome in candidate.outcomes for key in outcome),
+        )
+        arguments = sorted(
+            {
+                argument
+                for family, argument in families.items()
+                if _entity_key(family, argument) in fact_keys
+            }
+        )
+        bindings = (
+            (
+                dict(zip(arguments, binding))
+                for binding in itertools.product(*(values[arg] for arg in arguments))
+            )
+            if arguments
+            else [dict()]
+        )
+        for binding in bindings:
+            suffix = ",".join(f"{arg}={binding[arg]!r}" for arg in arguments)
+            bound = replace(
+                candidate,
+                name=f"{candidate.name}[{suffix}]" if suffix else candidate.name,
+                preconditions=_ground(candidate.preconditions, binding, families),
+                effects=_ground(candidate.effects, binding, families),
+                outcomes=tuple(
+                    _ground(outcome, binding, families)
+                    for outcome in candidate.outcomes
+                ),
+            )
+            grounded.extend(bound.determinized())
+    return grounded
 
 
 def _outcome_name(name: str, outcome: Mapping[str, Any]) -> str:
@@ -2145,11 +2213,11 @@ def replay_fidelity(
 ) -> ReplayReport:
     """Check ``candidates`` against ``traces`` (see :class:`ReplayReport`).
 
-    With ``families`` (as for :func:`distill_actions`), the replayed state
-    keeps one key per entity, and each step's candidate is grounded with
-    the step's arguments before it is checked.  The planner cannot use a
-    lifted catalog until it is grounded per entity, so such a replay does
-    not plan: ``reproduced`` stays 0.
+    With ``families`` (as for :func:`distill_actions`), each step is checked
+    against its call arguments, then the catalog is grounded over the entity
+    ids found in the trace's states and arguments.  This offline entity
+    universe is used to plan from the trace's initial facts to its final
+    facts; a live caller should ground against the current world state.
     """
     by_name = {c.name: c for c in candidates}
     families = dict(families or {})
@@ -2209,14 +2277,16 @@ def replay_fidelity(
                 ok = False
             state.update(wrote)
         valid += ok
-        if families:
-            continue  # a lifted catalog is planned once grounded
-
         goal = _trace_goal(start, facts(trace.final))
         if not goal:
             reproduced += 1
             continue
-        found = plan(start, GoalSpec(goal), actions)
+        planning_actions = (
+            ground_catalog(candidates, families, _entities_for_trace(trace, families))
+            if families
+            else actions
+        )
+        found = plan(start, GoalSpec(goal), planning_actions)
         # Failed runs changed nothing, so they are not part of the budget.
         ran = sum(1 for step in trace.steps if step.error is None)
         if found is not None and len(found.actions) <= ran:
@@ -2256,6 +2326,32 @@ def _fact_view(
         }
 
     return facts
+
+
+def _entities_for_trace(
+    trace: Trace, families: Mapping[str, str]
+) -> dict[str, list[Any]]:
+    """Entity universe observed in a trace, grouped by action argument."""
+    found: dict[str, dict[str, Any]] = {argument: {} for argument in families.values()}
+    states = [trace.initial, trace.final]
+    for step in trace.steps:
+        states.extend((step.before, step.update))
+        for argument, entities in found.items():
+            if argument in step.args:
+                entity = step.args[argument]
+                try:
+                    hash(entity)
+                    entities.setdefault(repr(entity), entity)
+                except TypeError:
+                    continue
+    for state in states:
+        for family, argument in families.items():
+            prefix = f"{family}["
+            for key in state:
+                if key.startswith(prefix) and key.endswith("]"):
+                    entity = key[len(prefix) : -1]
+                    found[argument].setdefault(repr(entity), entity)
+    return {argument: list(entities.values()) for argument, entities in found.items()}
 
 
 def observed_records(
@@ -2767,26 +2863,27 @@ def _value_source(key: str, value: Any, imports: set[str]) -> str:
 
 
 __all__ = [
-    "backfill",
-    "observed_records",
-    "ActionCandidate",
-    "ArgumentSource",
-    "DataDependency",
-    "DistillReport",
     "MAX_FACT_STRING",
     "MIN_DATA_OBSERVATIONS",
     "MIN_SPECIFIC_DIGITS",
     "MIN_SPECIFIC_LENGTH",
     "RESPOND",
+    "ActionCandidate",
+    "ArgumentSource",
+    "DataDependency",
+    "DistillReport",
     "ReplayReport",
     "ToolEvidence",
     "ToolStep",
     "Trace",
     "TraceStep",
     "arecord_trace",
+    "backfill",
     "check_distilled",
     "distill_actions",
     "distill_tool_actions",
+    "ground_catalog",
+    "observed_records",
     "record_trace",
     "render_catalog",
     "replay_fidelity",

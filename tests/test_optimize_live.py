@@ -25,9 +25,14 @@ from langgoap.simulation import Scenario, simulate
 def test_policy_and_twin_use_the_selected_worker_count() -> None:
     calibration = {
         "tavily_ms": 1.0,
+        "tavily_cost": 0.024,
         "ddg_ms": 1.0,
+        "ddg_failures": 1.0,
         "compare_cost": 0.0,
         "compare_ms": 1.0,
+        "compare_deterministic_ms": 1.0,
+        "synthesize_cost": 0.0005,
+        "synthesize_ms": 1_000.0,
     }
     calibration.update(
         {
@@ -154,6 +159,7 @@ def test_calibration_falls_back_to_tavily_when_ddg_has_no_results(
         "duckduckgo_search": ddg,
         "extract_earnings": lambda ticker, snippet: {"ticker": ticker},
         "compare_to_consensus": lambda ticker, earnings: earnings,
+        "synthesize_summary": lambda findings: "summary",
     }
     monkeypatch.setattr(optimize_live, "CostMeter", Meter)
     monkeypatch.setattr(optimize_live, "ChatOpenAI", lambda **_: object())

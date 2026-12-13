@@ -4,7 +4,10 @@ from types import SimpleNamespace
 from typing import Any
 
 from examples.screencast.research_agent.shared.cost_meter import CostMeter
-from examples.screencast.research_agent.shared.eps_benchmark import BENCHMARK_VERSION
+from examples.screencast.research_agent.shared.eps_benchmark import (
+    BENCHMARK_VERSION,
+    EPS_BENCHMARK,
+)
 from examples.screencast.research_agent.shared.result import assess_eps_accuracy
 from examples.screencast.research_agent.shared.tickers import TICKER_HINTS
 from examples.screencast.research_agent.shared.tools import build_research_tools
@@ -20,7 +23,9 @@ def _finding(**changes: Any) -> dict[str, Any]:
         "verdict": "beat",
         "source_evidence": [
             {
-                "url": "https://example.test/source",
+                "url": EPS_BENCHMARK[("AAPL", "FY2026 Q4")]["reference_sources"][0][
+                    "url"
+                ],
                 "title": "Retrieved source",
                 "retrieved_at": "2026-12-11T12:00:00+00:00",
             }
@@ -37,7 +42,10 @@ def test_scores_correct_eps_and_verdict_against_versioned_reference() -> None:
     assert score["scorable_findings"] == 1
     assert score["eps_pairs_correct"] == 1
     assert score["verdict_accuracy"] == 1.0
-    assert score["findings"][0]["evidence"][0]["url"] == "https://example.test/source"
+    assert (
+        score["findings"][0]["evidence"][0]["url"]
+        == EPS_BENCHMARK[("AAPL", "FY2026 Q4")]["reference_sources"][0]["url"]
+    )
 
 
 def test_reports_wrong_extracted_value_and_wrong_verdict_separately() -> None:
@@ -50,18 +58,28 @@ def test_reports_wrong_extracted_value_and_wrong_verdict_separately() -> None:
     assert wrong_verdict["correct_verdicts"] == 0
 
 
-def test_wrong_quarter_basis_or_missing_citation_is_unscorable() -> None:
+def test_wrong_quarter_basis_or_missing_reference_citation_is_unscorable() -> None:
     score = assess_eps_accuracy(
         [
             _finding(quarter="FY2025 Q1"),
             _finding(eps_basis="non-GAAP adjusted"),
             _finding(source_evidence=[]),
+            _finding(
+                source_evidence=[
+                    {
+                        "url": "https://example.test/unrelated",
+                        "title": "Unrelated source",
+                        "retrieved_at": "2026-12-11T12:00:00Z",
+                    }
+                ]
+            ),
             _finding(eps_reported=None),
         ]
     )
 
     assert score["scorable_findings"] == 0
-    assert score["extraction_accuracy"] is None
+    assert score["unscorable_findings"] == 5
+    assert score["extraction_accuracy"] == 0.0
     assert all(not item["scorable"] for item in score["findings"])
 
 

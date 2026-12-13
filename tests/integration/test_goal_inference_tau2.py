@@ -238,6 +238,37 @@ def test_the_wrong_reason_is_what_the_agent_sent(
     assert cancel.args["reason"] == "ordered by mistake"
 
 
+def test_reference_mismatch_is_separated_from_agent_execution_accuracy(
+    runs: dict[str, Trace],
+    raw_runs: dict[str, list[Trace]],
+    report: GoalReport,
+) -> None:
+    """Measure inference against executed outcomes as a diagnostic only.
+
+    This must not replace the pre-registered τ² reference-action score above:
+    an agent can execute a semantically wrong action consistently.
+    """
+    names = list(runs)
+    hits = proposed = targets = 0
+    for name in ("return_mouse", "cancel_laptop", "cancel_luggage"):
+        index = names.index(name)
+        trace = runs[name]
+        seen = {key.split("[")[1].rstrip("]") for key in trace.final}
+        actual = {
+            key: value
+            for key, value in _executed_target(raw_runs[name]).items()
+            if key.split("[")[1].rstrip("]") in seen
+        }
+        got = _recovered(report, index)
+        hits += sum(value == actual.get(key, object()) for key, value in got.items())
+        proposed += len(got)
+        targets += len(actual)
+
+    assert (hits, proposed, targets) == (7, 7, 9)
+    assert hits / proposed == 1.0
+    assert hits / targets == pytest.approx(7 / 9)
+
+
 def test_the_refunds_are_reported_as_unmodelled(
     runs: dict[str, Trace], report: GoalReport
 ) -> None:
