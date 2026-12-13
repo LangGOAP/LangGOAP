@@ -226,6 +226,15 @@ pairs, and a $0.06 per-pair reserve. Calibration stopped before the first
 evaluation pair because this runner could not resolve `api.tavily.com`.
 No paired artifact was produced, and no result is attributed to this attempt.
 
+The same revision was then dispatched on GitHub Actions as run
+[49167676010](https://github.com/LangGOAP/LangGOAP/actions/runs/49167676010).
+GitHub Actions resolved Tavily, but Tavily rejected the configured key because
+the plan's usage limit had been reached. Calibration again stopped before any
+paired runs; the run produced no optimization or pair artifact and provides no
+acceptance evidence. A fresh live run requires a Tavily key with available
+usage. Do not treat a successful workflow dispatch or a calibration-only run
+as satisfying the live paired acceptance criterion.
+
 ## Post-merge live run: still inconclusive
 
 After #326 merged, workflow run [49160727410](https://github.com/LangGOAP/LangGOAP/actions/runs/49160727410)
