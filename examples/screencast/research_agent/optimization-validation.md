@@ -160,6 +160,17 @@ and list its reference URLs; metasearch avoids Brave's opaque links. Per-finding
 records retain the extracted EPS, verdict, citation, and score flags so the
 next hosted run can be audited. A new paired run is required after these fixes.
 
+The first corrected-query run, [49151824423](https://github.com/LangGOAP/LangGOAP/actions/runs/49151824423),
+completed 10/10 pairs at $0.47218 on PR #326's initial revision. The pinned
+quarter fixed Microsoft's period, and the candidate improved p95 latency
+(4.22 s vs. 7.53 s) and mean cost ($0.01995 vs. $0.02487). Accuracy still had
+zero scorable findings: Tavily returned unrelated hosts, and one cited
+Microsoft result led to adjusted EPS despite the GAAP benchmark. The hardened
+gate correctly marked this run **inconclusive**. Its full evidence is in
+[`evaluations/hosted-2026-12-13-fixed-quarter-unscorable/`](evaluations/hosted-2026-12-13-fixed-quarter-unscorable/).
+The next revision restricts Tavily to the frozen reference hosts and tells the
+extractor to reject adjusted EPS when the benchmark requires GAAP diluted EPS.
+
 An earlier ten-pair attempt from commit `72a749d2efaf79c6e4f8f88b980bdbb0bef65a50`
 is retained in [`evaluations/codex-321-live/`](evaluations/codex-321-live/).
 It also had zero scorable findings in both arms and is not independent accuracy

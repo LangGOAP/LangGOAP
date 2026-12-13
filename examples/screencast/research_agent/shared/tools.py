@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 from langchain_core.tools import BaseTool, tool
 from langchain_openai import ChatOpenAI
@@ -74,10 +75,18 @@ def build_research_tools(
             from tavily import TavilyClient
 
             client = TavilyClient(api_key=key)
+            domains = _benchmark_domains(ticker)
+            search_options: dict[str, Any] = {}
+            if domains:
+                search_options = {
+                    "include_domains": domains,
+                    "include_domains_mode": "restrict",
+                }
             resp = client.search(
                 query=_earnings_search_query(ticker),
                 max_results=3,
                 search_depth="basic",
+                **search_options,
             )
             sources = [
                 {"url": item.get("url"), "title": item.get("title") or ""}
@@ -132,8 +141,10 @@ def build_research_tools(
             f"the snippet below. Respond as compact JSON with keys: "
             f"eps_reported (float), eps_consensus (float), quarter (str in "
             f"'FY2026 Q4' format), and eps_basis (exactly 'GAAP diluted', "
-            f"'non-GAAP adjusted', or 'unknown'). "
-            f"If a value is unknown, use null. Snippet:\n{snippet_text}"
+            f"'non-GAAP adjusted', or 'unknown'). Use GAAP diluted EPS and a "
+            f"GAAP diluted consensus estimate only; never substitute adjusted "
+            f"EPS. If the snippet does not establish the requested period and "
+            f"basis, use null values and 'unknown'. Snippet:\n{snippet_text}"
         )
         resp = llm.invoke(prompt)
         result = _parse_json_loose(resp.content) or {
@@ -263,10 +274,24 @@ def _earnings_search_query(ticker: str) -> str:
     if period is None:
         return f"{ticker} latest quarterly earnings EPS consensus beat miss"
     benchmark = EPS_BENCHMARK[(ticker.upper(), period)]
-    sources = " ".join(str(source["url"]) for source in benchmark["reference_sources"])
-    return (
-        f"{ticker} {period} GAAP diluted EPS reported consensus beat miss; "
-        f"prefer these benchmark sources: {sources}"
+    domains = " OR ".join(
+        f"site:{urlsplit(str(source['url'])).netloc}"
+        for source in benchmark["reference_sources"]
+    )
+    return f"{ticker} {period} GAAP diluted EPS reported consensus beat miss; {domains}"
+
+
+def _benchmark_domains(ticker: str) -> list[str]:
+    """Restrict live benchmark searches to the frozen reference hosts."""
+    period = _benchmark_period(ticker)
+    if period is None:
+        return []
+    benchmark = EPS_BENCHMARK[(ticker.upper(), period)]
+    return list(
+        dict.fromkeys(
+            urlsplit(str(source["url"])).netloc
+            for source in benchmark["reference_sources"]
+        )
     )
 
 
