@@ -122,8 +122,13 @@ def test_live_query_pins_the_frozen_period_and_reference_urls() -> None:
 
     assert "FY2027 Q1" in query
     assert "FY2026 Q4" not in query
-    assert "site:www.microsoft.com" in query
     assert "site:bbn.kiwoom.com" in query
-    assert _benchmark_domains("MSFT") == ["www.microsoft.com", "bbn.kiwoom.com"]
+    assert "site:www.microsoft.com" not in query
+    assert _benchmark_domains("MSFT") == ["bbn.kiwoom.com"]
     assert "latest quarterly" in _earnings_search_query("NVDA")
     assert _benchmark_domains("NVDA") == []
+    assert all(
+        benchmark["accuracy_source"]
+        in [source["url"] for source in benchmark["reference_sources"]]
+        for benchmark in EPS_BENCHMARK.values()
+    )
