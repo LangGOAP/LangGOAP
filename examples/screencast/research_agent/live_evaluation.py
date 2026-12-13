@@ -226,14 +226,28 @@ def _serialize_run(result: RunResult) -> dict[str, Any]:
             }
             for item in accuracy.get("findings", [])
         ],
-        "eps_pair_accuracy": accuracy.get("extraction_accuracy"),
-        "verdict_accuracy": accuracy.get("verdict_accuracy"),
+        # No returned findings means no correct findings; keeping this as
+        # None would drop the run from the paired accuracy denominator.
+        "eps_pair_accuracy": _accuracy_or_zero(accuracy.get("extraction_accuracy")),
+        "verdict_accuracy": _accuracy_or_zero(accuracy.get("verdict_accuracy")),
         "eps_scorable_findings": int(accuracy.get("scorable_findings", 0)),
     }
 
 
 def _success(result: RunResult) -> bool:
     return result.status in {"ok", "goal_achieved"} and bool(result.summary_text)
+
+
+def _accuracy_or_zero(value: Any) -> float:
+    """Use zero for missing/invalid accuracy so failed scoring cannot vanish."""
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not math.isfinite(value)
+        or not 0.0 <= value <= 1.0
+    ):
+        return 0.0
+    return float(value)
 
 
 def _run_cost(result: RunResult) -> float:

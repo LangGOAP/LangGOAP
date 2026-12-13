@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import threading
-import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -96,6 +95,7 @@ def test_optimizer_search_space_includes_extraction_workers() -> None:
 def test_extraction_batch_is_bounded_and_keeps_ticker_order() -> None:
     tickers = ["A", "B", "C", "D"]
     lock = threading.Lock()
+    rendezvous = threading.Barrier(2)
     active = 0
     maximum = 0
 
@@ -104,10 +104,12 @@ def test_extraction_batch_is_bounded_and_keeps_ticker_order() -> None:
         with lock:
             active += 1
             maximum = max(maximum, active)
-        time.sleep((ord("D") - ord(ticker)) * 0.005)
-        with lock:
-            active -= 1
-        return {"ticker": ticker, "snippet": snippet}
+        try:
+            rendezvous.wait(timeout=2)
+            return {"ticker": ticker, "snippet": snippet}
+        finally:
+            with lock:
+                active -= 1
 
     result = _extract_batch(
         tickers,
@@ -116,7 +118,7 @@ def test_extraction_batch_is_bounded_and_keeps_ticker_order() -> None:
         workers=2,
     )
 
-    assert 1 < maximum <= 2
+    assert maximum == 2
     assert list(result) == tickers
     assert [finding["ticker"] for finding in result.values()] == tickers
 
@@ -174,3 +176,56 @@ def test_calibration_falls_back_to_tavily_when_ddg_has_no_results(
     assert calibration["ddg_failures"] == 1
     assert calibration["ddg_ms"] >= calibration["tavily_ms"]
     assert calibration["ddg_cost"] == calibration["tavily_cost"] == 0.024
+
+
+def test_find_candidate_persists_snapshot_and_calibrated_failure_scenario(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_optimize(*args: Any, **kwargs: Any) -> object:
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(optimize_live, "optimize", fake_optimize)
+    snapshot = "live-calibration-test"
+    storage = "sqlite:////tmp/study.sqlite3"
+    study = "study-123"
+
+    optimize_live.find_candidate(
+        _twin(
+            {
+                "tavily_ms": 10,
+                "tavily_cost": 0.02,
+                "ddg_ms": 20,
+                "ddg_cost": 0,
+                "compare_ms": 30,
+                "compare_cost": 0.01,
+                "compare_deterministic_ms": 1,
+                "synthesize_ms": 100,
+                "synthesize_cost": 0.001,
+                "extract_1_ms": 40,
+                "extract_2_ms": 20,
+                "extract_4_ms": 10,
+                "extract_1_cost": 0.001,
+                "extract_2_cost": 0.001,
+                "extract_4_cost": 0.001,
+            }
+        ),
+        ddg_failure_rate=1 / 3,
+        storage=storage,
+        snapshot_version=snapshot,
+        study_name=study,
+    )
+
+    assert captured["storage"] == storage
+    assert captured["snapshot_version"] == snapshot
+    assert captured["study_name"] == study
+    assert [scenario.name for scenario in captured["scenarios"]] == [
+        "normal",
+        "tavily_outage",
+        "ddg_calibrated_failure_rate",
+    ]
+    (ddg_failure,) = captured["scenarios"][-1].deltas
+    assert ddg_failure.target == frozenset({"search_all_via_ddg"})
+    assert ddg_failure.rate == pytest.approx(1 / 3)

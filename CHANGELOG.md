@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The `optimize` extra accepts Optuna 4 and 5 (`optuna>=4.0,<6`). Development installs use LangSmith 0.16.12 or newer where supported (Python 3.11+), which fixes missing spans in LangSmith's OpenTelemetry export.
+- The research-agent live optimizer now persists simulation and live-catalog
+  provenance, checks simulated candidates against its hand baseline, and gates
+  paired live results on cost, latency, success, and factual accuracy. Empty
+  or unscorable findings count as incorrect rather than disappearing from the
+  accuracy comparison.
 
 ### Fixed
 
