@@ -30,7 +30,6 @@ jobs:
       contents: write
     env:
       LIVE_EVIDENCE_DIR: examples/screencast/research_agent/evaluations/codex-321-live/run-${{ github.run_id }}
-    env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
     steps:
