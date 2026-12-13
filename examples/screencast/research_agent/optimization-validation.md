@@ -168,5 +168,14 @@ Tavily after DDG failure. The candidate improved factual accuracy (0.57 vs
 0.00) and mean cost ($0.0108 vs $0.0247), but the latency regression is
 conclusive on this cohort. Failed DDG attempts were missing from stage
 timings, so paired records now preserve provider search durations. The
-tool-level retry removal needs a fresh live comparison; the regression is not
-yet resolved.
+tool-level retry removal was then evaluated in a fresh seven-pair run on
+2026-12-13. Calibration had one DDG failure out of three; the candidate used
+DDG successfully in three pairs and fell back to Tavily in four. Candidate p95
+elapsed was 7.79 s versus 9.12 s for the baseline. The paired difference was
+-1.33 s (95% CI: [-2.77, -0.68]); mean cost fell from $0.02478 to $0.01431,
+and factual accuracy rose from 0.00 to 0.43. The Pareto gate passed. This
+confirms the end-to-end latency improvement for this cohort and policy
+configuration. DDG search itself remains slower than Tavily when it succeeds;
+the improvement comes from avoiding duplicate retries, parallel extraction,
+and deterministic comparison. The three-ticker result should not be treated
+as a general provider ranking.
