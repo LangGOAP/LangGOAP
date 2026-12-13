@@ -10,7 +10,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from langgoap.distill import Trace, TraceStep, distill_actions, replay_fidelity
+from langgoap.distill import (
+    ActionCandidate,
+    Trace,
+    TraceStep,
+    distill_actions,
+    ground_catalog,
+    replay_fidelity,
+)
 
 FAMILIES = {"order_status": "order_id"}
 FACTS = ["logged_in", "order_status"]
@@ -101,7 +108,28 @@ class TestReplay:
     def test_a_lifted_catalog_replays_entity_keyed_traces(self) -> None:
         candidates = distill_actions([_two_orders()], facts=FACTS, families=FAMILIES)
         report = replay_fidelity(candidates, [_two_orders()], families=FAMILIES)
-        assert (report.valid, report.problems) == (1, [])
+        assert (report.valid, report.reproduced, report.problems) == (1, 1, [])
+
+    def test_ground_catalog_expands_only_known_entities(self) -> None:
+        lifted = ActionCandidate(
+            "cancel",
+            {"order_status[order_id]": "pending"},
+            {"order_status[order_id]": "cancelled"},
+        )
+        actions = ground_catalog([lifted], FAMILIES, {"order_id": ["#1", "#2"]})
+        assert [action.name for action in actions] == [
+            "cancel[order_id='#1']",
+            "cancel[order_id='#2']",
+        ]
+        assert actions[0].preconditions == {"order_status[#1]": "pending"}
+        assert actions[1].effects == {"order_status[#2]": "cancelled"}
+
+    def test_ground_catalog_rejects_missing_entity_universe(self) -> None:
+        lifted = ActionCandidate("cancel", {}, {"order_status[order_id]": "cancelled"})
+        import pytest
+
+        with pytest.raises(ValueError, match="missing argument 'order_id'"):
+            ground_catalog([lifted], FAMILIES, {})
 
     def test_cancelling_an_order_that_is_not_pending_breaks_the_precondition(
         self,
@@ -119,10 +147,12 @@ class TestReplay:
         )
         report = replay_fidelity(candidates, [wrong], families=FAMILIES)
         assert report.valid == 0
-        assert report.problems == [
-            "trace 0 step 0 (cancel): precondition order_status[#1] == 'pending' "
-            "not met (was 'delivered')"
-        ]
+        assert any(
+            "precondition order_status[#1] == 'pending' not met (was 'delivered')"
+            in problem
+            for problem in report.problems
+        )
+        assert report.reproduced == 0
 
     def test_a_call_that_names_no_entity_cannot_meet_the_precondition(self) -> None:
         candidates = distill_actions([_two_orders()], facts=FACTS, families=FAMILIES)
@@ -177,4 +207,8 @@ def test_a_lookup_that_mentions_other_entities_discovers_them() -> None:
     assert found["list_orders"].effects == {}
     assert found["cancel"].preconditions["order_status[order_id]"] == "pending"
     report = replay_fidelity(candidates, [trace], families=FAMILIES)
-    assert (report.valid, report.problems) == (1, [])
+    assert report.valid == 1
+    # `list_orders` observes entity facts but doesn't bind to one entity. Its
+    # observation is replayed into state, though this catalog cannot plan the
+    # observation from an initially empty state.
+    assert report.reproduced == 0

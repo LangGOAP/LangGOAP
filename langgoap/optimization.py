@@ -235,9 +235,13 @@ def dominates(
 
 
 def catalog_hash(actions: Iterable[ActionSpec]) -> str:
-    """A short, stable hash of what a catalog declares: names,
-    preconditions, effects and costs (a callable by its qualified name and
-    keys)."""
+    """Hash planning semantics and runtime hooks declared by a catalog.
+
+    The digest covers names, conditions, effects, costs, executors,
+    validators, approval, retry, resource, and duration metadata. Callables
+    are represented by qualified name, not implementation bytes; pair the
+    catalog digest with a code revision or source digest for provenance.
+    """
 
     def describe(value: Any) -> Any:
         if callable(value):
@@ -254,6 +258,13 @@ def catalog_hash(actions: Iterable[ActionSpec]) -> str:
             "effect_keys": sorted(a.effect_keys or ()),
             "cost": describe(a.cost),
             "cost_keys": None if a.cost_keys is None else sorted(a.cost_keys),
+            "execute": describe(a.execute),
+            "aexecute": describe(a.aexecute),
+            "effect_validator": describe(a.effect_validator),
+            "max_retries": a.max_retries,
+            "require_human_approval": describe(a.require_human_approval),
+            "resources": describe(a.resources),
+            "duration": describe(a.duration),
         }
         for a in sorted(actions, key=lambda a: a.name)
     ]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from examples.screencast.research_agent.shared.eps_benchmark import (
     BENCHMARK_VERSION,
@@ -57,9 +58,11 @@ def assess_eps_accuracy(
 ) -> dict[str, Any]:
     """Score extracted values and derived verdicts against frozen references.
 
-    A case is scorable only when ticker, fiscal quarter, EPS basis, and at least
-    one complete retrieved source citation are present. This is an evaluation
-    set for the screencast, not a live financial-data service.
+    A cited URL must match one of the benchmark's frozen reference URLs. The
+    strict accuracies use every finding as the denominator: missing or
+    unscorable values count as incorrect rather than disappearing from the
+    result. This is an evaluation set for the screencast, not a live financial
+    data service.
     """
     scored: list[dict[str, Any]] = []
     for finding in findings:
@@ -79,12 +82,22 @@ def assess_eps_accuracy(
             if isinstance(evidence, list)
             else []
         )
+        reference_urls = {
+            _canonical_url(str(source.get("url", "")))
+            for source in (reference or {}).get("reference_sources", [])
+            if source.get("url")
+        }
+        matched_evidence = [
+            item
+            for item in valid_evidence
+            if _canonical_url(str(item["url"])) in reference_urls
+        ]
         reported = finding.get("eps_reported")
         consensus = finding.get("eps_consensus")
         if (
             reference is None
             or finding.get("eps_basis") != reference["basis"]
-            or not valid_evidence
+            or not matched_evidence
             or not _valid_eps(reported)
             or not _valid_eps(consensus)
         ):
@@ -93,8 +106,18 @@ def assess_eps_accuracy(
                     "ticker": ticker,
                     "quarter": quarter,
                     "scorable": False,
-                    "reason": "unknown reference, mismatched quarter/basis, or missing source citation",
+                    "reported_eps_correct": False,
+                    "consensus_eps_correct": False,
+                    "eps_pair_correct": False,
+                    "verdict_scorable": False,
+                    "verdict_correct": False,
+                    "reason": (
+                        "unknown reference, mismatched quarter/basis, missing valid EPS, "
+                        "or no citation matching a benchmark source URL"
+                    ),
                     "evidence": valid_evidence,
+                    "matched_reference_evidence": matched_evidence,
+                    "reference_sources": (reference or {}).get("reference_sources", []),
                 }
             )
             continue
@@ -121,7 +144,8 @@ def assess_eps_accuracy(
                 ),
                 "expected_verdict": expected_verdict,
                 "reference_sources": reference["reference_sources"],
-                "evidence": valid_evidence,
+                "evidence": matched_evidence,
+                "matched_reference_evidence": matched_evidence,
             }
         )
 
@@ -144,19 +168,40 @@ def assess_eps_accuracy(
         "correct_verdicts": sum(
             bool(item.get("verdict_correct")) for item in verdict_scorable
         ),
+        "unscorable_findings": len(scored) - len(scorable),
         "extraction_accuracy": (
+            sum(bool(item.get("eps_pair_correct")) for item in scored) / len(scored)
+            if scored
+            else None
+        ),
+        "scorable_extraction_accuracy": (
             sum(bool(item.get("eps_pair_correct")) for item in scorable) / len(scorable)
             if scorable
             else None
         ),
         "verdict_accuracy": (
-            sum(bool(item.get("verdict_correct")) for item in verdict_scorable)
-            / len(verdict_scorable)
-            if verdict_scorable
+            sum(bool(item.get("verdict_correct")) for item in scored) / len(scored)
+            if scored
             else None
         ),
         "findings": scored,
     }
+
+
+def _canonical_url(url: str) -> str:
+    """Normalize only URL casing and a trailing path slash for citation checks."""
+    parsed = urlsplit(url.strip())
+    if not parsed.scheme or not parsed.netloc:
+        return ""
+    return urlunsplit(
+        (
+            parsed.scheme.lower(),
+            parsed.netloc.lower(),
+            parsed.path.rstrip("/"),
+            parsed.query,
+            "",
+        )
+    )
 
 
 def _matches_eps(value: Any, expected: object, tolerance: float) -> bool:

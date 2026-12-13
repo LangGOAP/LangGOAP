@@ -15,9 +15,9 @@ from typing import Any
 
 from examples.screencast.research_agent.shared import RunResult
 
-_SCHEMA_VERSION = "langgoap-live-evaluation-v1"
+_SCHEMA_VERSION = "langgoap-live-evaluation-v2"
 _DEFAULT_RESAMPLES = 2_000
-_MIN_COMPARABLE_PAIRS = 3
+_MIN_COMPARABLE_PAIRS = 10
 
 
 def run_paired_evaluation(
@@ -31,6 +31,7 @@ def run_paired_evaluation(
     candidate_policy: Mapping[str, Any],
     catalog_hash: str,
     benchmark_version: str,
+    provenance: Mapping[str, Any] | None = None,
     repetitions: int = 10,
     max_spend_usd: float,
     pair_reserve_usd: float,
@@ -68,7 +69,9 @@ def run_paired_evaluation(
         "max_spend_usd": max_spend_usd,
         "pair_reserve_usd": pair_reserve_usd,
         "requested_pairs": repetitions,
+        "pair_order_policy": "alternate baseline-first and candidate-first",
         "bootstrap_seed": seed,
+        "provenance": dict(provenance or {}),
     }
     config_json = json.dumps(configuration, sort_keys=True, separators=(",", ":"))
     signature = hashlib.sha256(config_json.encode()).hexdigest()
@@ -95,20 +98,32 @@ def run_paired_evaluation(
                 "configuration_signature": signature,
                 "pair_index": pair_index,
                 "pair_reserve_usd": pair_reserve_usd,
+                "run_order": [],
+                "provenance": dict(provenance or {}),
                 "baseline": None,
                 "candidate": None,
                 "complete": False,
                 "error": None,
             }
             try:
-                baseline_result = baseline()
-                record["baseline"] = _serialize_run(baseline_result)
-                spent += _run_cost(baseline_result)
-                candidate_result = candidate()
-                record["candidate"] = _serialize_run(candidate_result)
-                spent += _run_cost(candidate_result)
+                order = (
+                    (
+                        ("baseline", baseline),
+                        ("candidate", candidate),
+                    )
+                    if pair_index % 2
+                    else (
+                        ("candidate", candidate),
+                        ("baseline", baseline),
+                    )
+                )
+                for name, run in order:
+                    result = run()
+                    record[name] = _serialize_run(result)
+                    record["run_order"].append(name)
+                    spent += _run_cost(result)
                 record["complete"] = True
-            except Exception as exc:  # noqa: BLE001 - record pair failures and stop safely.
+            except Exception as exc:  # noqa: BLE001 - persist pair failures safely.
                 # Do not persist exception text: clients may include request
                 # payloads or credentials in their error messages.
                 record["error"] = type(exc).__name__
@@ -170,7 +185,9 @@ def _serialize_run(result: RunResult) -> dict[str, Any]:
         "llm_calls": int(result.cost_summary.get("llm_call_count", 0)),
         "elapsed_s": float(result.elapsed_s),
         "stage_elapsed_s": dict(result.stage_elapsed_s or {}),
-        "provider_search_elapsed_s": dict(
+        # Concurrent provider calls' durations sum wall time across workers;
+        # stage_elapsed_s holds the corresponding end-to-end wall duration.
+        "provider_search_cumulative_call_s": dict(
             result.cost_summary.get("search_elapsed_s", {})
         ),
         "path_taken": list(result.path_taken or []),
@@ -181,10 +198,34 @@ def _serialize_run(result: RunResult) -> dict[str, Any]:
             key: quality.get(key)
             for key in (
                 "scorable_findings",
+                "unscorable_findings",
                 "consistent_findings",
                 "consistency_rate",
             )
         },
+        "citation_checks": [
+            {
+                "ticker": item.get("ticker"),
+                "quarter": item.get("quarter"),
+                "scorable": bool(item.get("scorable")),
+                "cited_urls": [
+                    str(evidence.get("url"))
+                    for evidence in item.get("evidence", [])
+                    if isinstance(evidence, Mapping) and evidence.get("url")
+                ],
+                "matching_reference_urls": [
+                    str(evidence.get("url"))
+                    for evidence in item.get("matched_reference_evidence", [])
+                    if isinstance(evidence, Mapping) and evidence.get("url")
+                ],
+                "reference_urls": [
+                    str(source.get("url"))
+                    for source in item.get("reference_sources", [])
+                    if isinstance(source, Mapping) and source.get("url")
+                ],
+            }
+            for item in accuracy.get("findings", [])
+        ],
         "eps_pair_accuracy": accuracy.get("extraction_accuracy"),
         "verdict_accuracy": accuracy.get("verdict_accuracy"),
         "eps_scorable_findings": int(accuracy.get("scorable_findings", 0)),
@@ -313,7 +354,12 @@ def _paired_differences(
 
 
 def _pareto_gate(differences: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-    required = ("success_rate", "factual_accuracy", "p95_elapsed_s")
+    required = (
+        "success_rate",
+        "factual_accuracy",
+        "mean_cost_usd",
+        "p95_elapsed_s",
+    )
     insufficient = [
         key
         for key in required
@@ -422,8 +468,15 @@ def _percentile(values: Sequence[float], percentile: float) -> float:
     ordered = sorted(values)
     if not ordered:
         raise ValueError("percentile requires at least one value")
-    index = max(0, math.ceil(percentile * len(ordered)) - 1)
-    return float(ordered[index])
+    if not 0.0 <= percentile <= 1.0:
+        raise ValueError("percentile must be in [0, 1]")
+    if len(ordered) == 1:
+        return float(ordered[0])
+    position = percentile * (len(ordered) - 1)
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    fraction = position - lower
+    return float(ordered[lower] * (1.0 - fraction) + ordered[upper] * fraction)
 
 
 def _validate_positive_finite(name: str, value: float) -> None:
