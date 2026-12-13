@@ -393,6 +393,8 @@ def _accuracy_diagnostics(pairs_path: Path) -> list[str]:
                             "matched_urls": 0,
                             "eps_values": set(),
                             "hosts": set(),
+                            "cited_urls": set(),
+                            "reference_urls": set(),
                         },
                     )
                     values["findings"] += 1
@@ -413,6 +415,12 @@ def _accuracy_diagnostics(pairs_path: Path) -> list[str]:
                         for url in finding.get("cited_urls", [])
                         if urlsplit(str(url)).netloc
                     )
+                    values["cited_urls"].update(
+                        str(url) for url in finding.get("cited_urls", []) if url
+                    )
+                    values["reference_urls"].update(
+                        str(url) for url in finding.get("reference_urls", []) if url
+                    )
 
     lines: list[str] = []
     for (arm, ticker), values in sorted(stats.items()):
@@ -431,6 +439,8 @@ def _accuracy_diagnostics(pairs_path: Path) -> list[str]:
             f"{arm} {ticker}: {values['scorable']}/{values['findings']} scorable; "
             f"{values['matched_urls']}/{values['findings']} with a reference URL; "
             f"EPS records={eps_records!r}; cited hosts={sorted(values['hosts'])!r}"
+            f"; cited URLs={sorted(values['cited_urls'])!r}; "
+            f"reference URLs={sorted(values['reference_urls'])!r}"
         )
     return lines
 

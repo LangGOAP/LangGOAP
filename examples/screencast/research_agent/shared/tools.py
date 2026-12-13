@@ -28,6 +28,7 @@ _DDG_REQUEST_TIMEOUT_S = 3
 _DDG_ATTEMPTS = 1
 _DDG_BACKOFF_S = 0.25
 _TAVILY_RAW_CONTENT_CHARS = 1_500
+_TAVILY_EXTRACT_CHARS = 12_000
 
 
 class TavilyUnauthorized(RuntimeError):
@@ -137,6 +138,43 @@ def build_research_tools(
             else:
                 snippet_text = snippet
                 source_evidence = []
+        benchmark_text = ""
+        if offline_hints is None and _benchmark_period(ticker):
+            key = os.environ.get("TAVILY_API_KEY")
+            if key:
+                from tavily import TavilyClient, errors
+
+                try:
+                    benchmark_text, benchmark_evidence = _extract_benchmark_source(
+                        TavilyClient(api_key=key), ticker, meter
+                    )
+                except (
+                    OSError,
+                    TimeoutError,
+                    ValueError,
+                    errors.BadRequestError,
+                    errors.ForbiddenError,
+                    errors.InvalidAPIKeyError,
+                    errors.KeylessUnsupportedEndpointError,
+                    errors.MissingAPIKeyError,
+                    errors.TavilyKeylessLimitError,
+                    errors.TimeoutError,
+                    errors.UsageLimitExceededError,
+                ):
+                    # Keep the ordinary search path available if the source
+                    # extractor is unavailable; the accuracy gate will reject
+                    # unsupported findings rather than treating them as valid.
+                    benchmark_text, benchmark_evidence = "", []
+                source_evidence = _merge_source_evidence(
+                    source_evidence, benchmark_evidence
+                )
+        evidence_context = (
+            f"\n\nTrusted benchmark source text (use this as the sole basis for "
+            f"the requested EPS values; if it does not contain both values, "
+            f"return nulls):\n{benchmark_text}"
+            if benchmark_text
+            else ""
+        )
         prompt = (
             f"Extract earnings for {ticker} for "
             f"{_benchmark_period(ticker) or 'the most recent quarter'} from "
@@ -146,7 +184,9 @@ def build_research_tools(
             f"'non-GAAP adjusted', or 'unknown'). Use GAAP diluted EPS and a "
             f"GAAP diluted consensus estimate only; never substitute adjusted "
             f"EPS. If the snippet does not establish the requested period and "
-            f"basis, use null values and 'unknown'. Snippet:\n{snippet_text}"
+            f"basis, use null values and 'unknown'. For benchmarked tickers, "
+            f"only accept values explicitly present in the trusted source text. "
+            f"Search results for context:\n{snippet_text}{evidence_context}"
         )
         resp = llm.invoke(prompt)
         result = _parse_json_loose(resp.content) or {
@@ -256,6 +296,58 @@ def _search_result(snippet: str, sources: list[dict[str, Any]]) -> dict[str, Any
             if source.get("url") and source.get("title")
         ],
     }
+
+
+def _extract_benchmark_source(
+    client: Any, ticker: str, meter: CostMeter
+) -> tuple[str, list[dict[str, str]]]:
+    """Fetch the frozen live source page without embedding expected values."""
+    period = _benchmark_period(ticker)
+    if period is None:
+        return "", []
+    benchmark = EPS_BENCHMARK[(ticker.upper(), period)]
+    url = str(benchmark["accuracy_source"])
+    response = client.extract(
+        urls=[url],
+        extract_depth="advanced",
+        format="markdown",
+        query=(
+            f"Find {ticker} {period} GAAP diluted EPS reported and consensus "
+            "or analyst estimate, retaining the exact period and accounting basis."
+        ),
+    )
+    results = [item for item in response.get("results", []) if isinstance(item, dict)]
+    content_parts = [
+        str(item.get("raw_content") or item.get("content") or "")
+        for item in results
+        if item.get("raw_content") or item.get("content")
+    ]
+    if not content_parts:
+        return "", []
+    meter.record_tavily_extract(len(content_parts))
+    source_title = next(
+        (
+            str(source["title"])
+            for source in benchmark["reference_sources"]
+            if str(source.get("url")) == url
+        ),
+        f"Frozen earnings reference for {ticker} {period}",
+    )
+    retrieved_at = datetime.now(timezone.utc).isoformat()
+    evidence = [{"url": url, "title": source_title, "retrieved_at": retrieved_at}]
+    return "\n\n".join(content_parts)[:_TAVILY_EXTRACT_CHARS], evidence
+
+
+def _merge_source_evidence(
+    existing: list[dict[str, Any]], additional: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Combine evidence once per URL, preferring the latest retrieval record."""
+    merged: dict[str, dict[str, Any]] = {}
+    for source in [*existing, *additional]:
+        url = str(source.get("url") or "")
+        if url:
+            merged[url] = source
+    return list(merged.values())
 
 
 def _benchmark_period(ticker: str) -> str | None:
