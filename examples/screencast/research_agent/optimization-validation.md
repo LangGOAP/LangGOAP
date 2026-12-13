@@ -165,3 +165,10 @@ hashes, and alternating paired-run records. The script now refuses to run a
 candidate unless the simulated front dominates the same hand LangGOAP policy
 used as the live baseline. A successful gate on that fresh artifact will be
 required before making a live-dominance claim.
+
+## Current-revision attempt
+
+On 2026-12-13, the current script was started with a $0.60 cap, ten requested
+pairs, and a $0.06 per-pair reserve. Calibration stopped before the first
+evaluation pair because this runner could not resolve `api.tavily.com`.
+No paired artifact was produced, and no result is attributed to this attempt.

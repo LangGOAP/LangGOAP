@@ -1,4 +1,4 @@
-"""Ground lifted catalogs at τ² fixture entity counts (#323).
+"""Ground and plan hand-fact catalogs on the τ² retail/airline fixtures (#323).
 
 Run with::
 
@@ -15,60 +15,82 @@ from typing import Any
 import pytest
 
 from langgoap.distill import (
-    ActionCandidate,
-    ground_catalog,
-    tool_steps,
+    backfill,
+    distill_actions,
+    observed_records,
+    replay_fidelity,
     traces_from_genai,
 )
-from langgoap.goals import GoalSpec
-from langgoap.planner.astar import plan
 
 _DATA = (
     Path(__file__).resolve().parents[2] / "examples/tutorials/tutorial_examples/data"
 )
+_MCP_MESSAGE = "mcp__environment__message"
 
 
-def _entity_ids(domain: str, argument: str) -> list[str]:
-    with gzip.open(
-        _DATA / f"exgentic_tau2_{domain}.json.gz", "rt", encoding="utf-8"
-    ) as stream:
-        dataset = json.load(stream)
-    spans = [span for row in dataset["traces"] for span in row["spans"]]
-    traces = traces_from_genai(spans)
-    return sorted(
-        {
-            str(step.args[argument])
-            for trace in traces
-            for step in tool_steps(trace)
-            if argument in step.args
-        }
+def _fixture(domain: str, kind: str, entity_key: str, family: str) -> tuple[Any, ...]:
+    with gzip.open(_DATA / f"exgentic_tau2_{domain}.json.gz", "rt") as stream:
+        rows = json.load(stream)["traces"]
+    raw = traces_from_genai([span for row in rows for span in row["spans"]])
+    traces = [
+        backfill(
+            observed_records(
+                [trace],
+                records={kind: entity_key},
+                user_tools=(_MCP_MESSAGE,),
+            )
+        )
+        for trace in raw
+    ]
+    candidates = distill_actions(traces, facts=[family])
+    lifted_candidates = distill_actions(
+        traces, facts=[family], families={family: entity_key}
     )
+    entities = set()
+    for trace in traces:
+        for step in trace.steps:
+            if entity_key in step.args:
+                entities.add(str(step.args[entity_key]))
+        for state in (trace.initial, trace.final):
+            entities.update(
+                key[len(f"{family}[") : -1]
+                for key in state
+                if key.startswith(f"{family}[") and key.endswith("]")
+            )
+    return traces, candidates, lifted_candidates, len(entities)
 
 
 @pytest.mark.parametrize(
-    ("domain", "argument", "family"),
+    ("domain", "kind", "entity_key", "family", "expected_traces", "expected_entities"),
     [
-        ("retail", "order_id", "order_status"),
-        ("airline", "reservation_id", "reservation_status"),
+        ("retail", "order", "order_id", "order_status", 7, 14),
+        ("airline", "reservation", "reservation_id", "reservation_status", 5, 14),
     ],
 )
-def test_bench_ground_and_plan_at_tau2_fixture_entity_counts(
-    benchmark: Any, domain: str, argument: str, family: str
+def test_bench_tau2_grounding_and_full_fixture_replay(
+    benchmark: Any,
+    domain: str,
+    kind: str,
+    entity_key: str,
+    family: str,
+    expected_traces: int,
+    expected_entities: int,
 ) -> None:
-    entities = _entity_ids(domain, argument)
-    assert entities, f"no {argument} entities found in the {domain} τ² fixture"
-    candidate = ActionCandidate(
-        "complete_entity_task",
-        {f"{family}[{argument}]": "pending"},
-        {f"{family}[{argument}]": "complete"},
+    traces, flat_candidates, candidates, entity_count = _fixture(
+        domain, kind, entity_key, family
     )
-    start = {f"{family}[{entity}]": "pending" for entity in entities}
-    goal = GoalSpec({f"{family}[{entities[-1]}]": "complete"})
+    assert len(traces) == expected_traces
+    assert entity_count == expected_entities
 
-    def run() -> object:
-        actions = ground_catalog([candidate], {family: argument}, {argument: entities})
-        return plan(start, goal, actions)
+    flat = replay_fidelity(flat_candidates, traces)
+    lifted = replay_fidelity(candidates, traces, families={family: entity_key})
+    assert (flat.valid, flat.reproduced) == (expected_traces, expected_traces)
+    assert (lifted.valid, lifted.reproduced) == (flat.valid, flat.reproduced)
 
-    result = benchmark(run)
-    assert result is not None
-    assert len(result.actions) == 1
+    benchmark.extra_info["fixture_entity_count"] = entity_count
+    benchmark.extra_info["replayed_trace_count"] = expected_traces
+    benchmark.extra_info["reproduced_trace_count"] = lifted.reproduced
+    result = benchmark(
+        replay_fidelity, candidates, traces, families={family: entity_key}
+    )
+    assert result.reproduced == expected_traces

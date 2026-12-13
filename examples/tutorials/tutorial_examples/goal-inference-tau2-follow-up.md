@@ -33,6 +33,15 @@ and other noncatalog side effects visible as unmodelled outcomes, not silently
 discarded conditions. Preserve task-level outcomes and aggregate counts in a
 committed machine-readable artifact.
 
+## Scope decision for noncatalog outcomes
+
+Inferred **goals** contain only facts in the declared planning catalog. Refunds
+and other effects outside that model remain visible as unmodelled outcomes;
+the inference code must not silently promote them into goals or discard them
+from the benchmark denominator. The τ² reference-action score continues to
+include all changed reference facts, so this design choice does not waive the
+current recall miss.
+
 ## Current evidence boundary
 
 The checked-in test exercises four scripted conversations, of which three
