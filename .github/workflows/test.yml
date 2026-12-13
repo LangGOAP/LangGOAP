@@ -104,14 +104,6 @@ jobs:
         # ``deepagents`` carries a Python>=3.11 marker and is skipped on 3.10.
         run: uv sync --extra checkpoint-postgres --extra checkpoint-redis --extra deepagents
 
-      - name: Install bc (Ubuntu)
-        if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y bc
-
-      - name: Install bc (macOS)
-        if: matrix.os == 'macos-latest'
-        run: brew install bc
-
       # GitHub-hosted Windows and macOS runners have no Docker daemon,
       # so testcontainers-based tests are excluded there. Only Linux
       # runners exercise the Postgres/Redis checkpointing suite.
@@ -162,13 +154,10 @@ jobs:
           ")
           echo "Current MFCQI Score: $MFCQI_SCORE"
 
-          THRESHOLD="0.75"
-          if command -v bc >/dev/null 2>&1; then
-            if (( $(echo "$MFCQI_SCORE < $THRESHOLD" | bc -l) )); then
-              echo "⚠️  Warning: MFCQI score ($MFCQI_SCORE) is below recommended threshold ($THRESHOLD)"
-            else
-              echo "✅ MFCQI score meets quality threshold"
-            fi
+          if python -c 'import sys; sys.exit(float(sys.argv[1]) >= 0.75)' "$MFCQI_SCORE"; then
+            echo "⚠️  Warning: MFCQI score ($MFCQI_SCORE) is below recommended threshold (0.75)"
+          else
+            echo "✅ MFCQI score meets quality threshold"
           fi
 
 
@@ -271,9 +260,6 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra checkpoint-postgres --extra checkpoint-redis
 
-      - name: Install bc
-        run: sudo apt-get update && sudo apt-get install -y bc
-
       - name: Download coverage artifact
         uses: actions/download-artifact@v8
         with:
@@ -306,7 +292,7 @@ jobs:
             echo "security_issues=$SECURITY_ISSUES"
           } >> "$GITHUB_OUTPUT"
 
-          if (( $(echo "$MFCQI_SCORE >= 0.75" | bc -l) )) && (( $(echo "$COVERAGE >= 80" | bc -l) )) && [ "$SECURITY_ISSUES" -eq 0 ]; then
+          if python -c 'import sys; sys.exit(not (float(sys.argv[1]) >= 0.75 and float(sys.argv[2]) >= 80))' "$MFCQI_SCORE" "$COVERAGE" && [ "$SECURITY_ISSUES" -eq 0 ]; then
             {
               echo "status=passing"
               echo "emoji=✅"
