@@ -412,30 +412,58 @@ async def test_an_anytime_black_box_does_not_block_the_event_loop() -> None:
 
 async def test_an_anytime_black_box_past_its_budget_leaves_the_loop_free() -> None:
     actions, start, goal = _chain()
-    strategy = AnytimePlanningStrategy(time_budget_ms=200, inner=_Slow(1.0))
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    class Blocked:
+        def plan(self, *args: Any, **kwargs: Any) -> Any:
+            started.set()
+            release.wait(timeout=5)
+            finished.set()
+            return astar_plan(*args[:3], **kwargs)
+
+    strategy = AnytimePlanningStrategy(time_budget_ms=500, inner=Blocked())
     graph = GoapGraph(actions, strategy=strategy)
 
-    started = time.monotonic()
-    with pytest.warns(RuntimeWarning, match="budget"):
-        result, ticks = await _ticks_while(graph.ainvoke(goal, start))
+    try:
+        with pytest.warns(RuntimeWarning, match="budget"):
+            result, ticks = await _ticks_while(graph.ainvoke(goal, start))
 
-    assert result.status == "no_plan"
-    assert time.monotonic() - started < 0.9, "must not wait for the 1 s inner"
-    assert ticks >= 5, f"the loop ran only {ticks} ticks during a 0.2 s budget"
+        assert result.status == "no_plan"
+        assert started.is_set()
+        assert not finished.is_set(), "the black-box search should still be running"
+        assert ticks >= 5, f"the loop ran only {ticks} ticks during a 0.5 s budget"
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize("driver", DRIVERS)
 def test_an_anytime_deadline_is_the_same_on_both_drivers(driver: str) -> None:
     actions, start, goal = _chain()
-    strategy = AnytimePlanningStrategy(time_budget_ms=100, inner=_Slow(1.0))
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
 
-    started = time.monotonic()
-    with pytest.warns(RuntimeWarning, match="exceeded the 100 ms budget"):
-        graph = GoapGraph(actions, strategy=strategy)
-        result = Driver(driver).invoke(graph, goal, start)
+    class Blocked:
+        def plan(self, *args: Any, **kwargs: Any) -> Any:
+            started.set()
+            release.wait(timeout=5)
+            finished.set()
+            return astar_plan(*args[:3], **kwargs)
 
-    assert result.status == "no_plan"
-    assert time.monotonic() - started < 0.8
+    strategy = AnytimePlanningStrategy(time_budget_ms=500, inner=Blocked())
+    graph = GoapGraph(actions, strategy=strategy)
+
+    try:
+        with pytest.warns(RuntimeWarning, match="exceeded the 500 ms budget"):
+            result = Driver(driver).invoke(graph, goal, start)
+
+        assert result.status == "no_plan"
+        assert started.is_set()
+        assert not finished.is_set(), "both drivers should return while the search runs"
+    finally:
+        release.set()
 
 
 def test_an_anytime_black_box_sees_the_callers_context() -> None:
