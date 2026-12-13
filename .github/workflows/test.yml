@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       run_live_evaluation:
-        description: "Run the manually requested research-agent evaluation (10 pairs, $0.60 cap)"
+        description: "Run the manually requested research-agent evaluation (10 pairs, $0.85 cap)"
         required: false
         type: boolean
         default: false
@@ -57,8 +57,8 @@ jobs:
         run: >-
           uv run python -m examples.screencast.research_agent.optimize_live
           --repetitions 10
-          --max-spend-usd 0.60
-          --pair-reserve-usd 0.06
+          --max-spend-usd 0.85
+          --pair-reserve-usd 0.08
           --output-dir "$LIVE_EVIDENCE_DIR"
 
       - name: Commit sanitized evaluation records to the selected branch
@@ -67,7 +67,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "$LIVE_EVIDENCE_DIR"/*.json "$LIVE_EVIDENCE_DIR"/*.jsonl
+          find "$LIVE_EVIDENCE_DIR" -type f \
+            \( -name "*.json" -o -name "*.jsonl" \) -print0 \
+            | xargs -0 -r git add -f --
           if git diff --cached --quiet; then
             echo "No evaluation records to commit"
             exit 0
