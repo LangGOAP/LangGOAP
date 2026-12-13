@@ -61,7 +61,7 @@ def test_ddg_text_uses_one_attempt_by_default() -> None:
     assert calls == 1
 
 
-def test_ddgs_text_uses_auto_backends_and_a_request_timeout(
+def test_ddgs_text_uses_direct_url_backends_and_a_request_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -86,6 +86,6 @@ def test_ddgs_text_uses_auto_backends_and_a_request_timeout(
     assert calls == [
         (
             "AAPL earnings",
-            {"max_results": 3, "backend": "auto"},
+            {"max_results": 3, "backend": "duckduckgo,yahoo,bing"},
         )
     ]
