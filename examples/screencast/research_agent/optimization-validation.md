@@ -131,6 +131,39 @@ This establishes a latency regression for this fixed AAPL/MSFT/GOOG evaluation
 cohort and policy pair. It does not establish a general policy ranking across
 tickers, dates, or other applications; issue #272 remains open until the
 advisor/simulator meets its broader acceptance criteria.
+
+## Hosted #321 audit run: rejected for missing accuracy evidence
+
+GitHub Actions run [49150330443](https://github.com/LangGOAP/LangGOAP/actions/runs/49150330443)
+completed ten pre-registered pairs on commit `4d77c2c6ff71e7696767d7281b04ecfb77e8cc67`.
+It spent $0.39808 of the $0.60 cap. The old gate printed “pass” because both
+arms had factual accuracy 0.0, but none of the 30 findings in either arm had a
+benchmark-matching citation: each arm had zero scorable findings. That is not
+evidence of equal accuracy. The record is retained in
+[`evaluations/hosted-2026-12-13-unscorable/`](evaluations/hosted-2026-12-13-unscorable/)
+and is rejected for #321 acceptance.
+
+The frozen values were checked against their cited source records: Apple FY26
+Q4 reported EPS $2.10 and FactSet consensus $1.99 ([Apple release](https://www.sec.gov/Archives/edgar/data/320193/000032019326000024/a8-kex991q4202609262026.htm),
+[AP/FactSet](https://apnews.com/article/9698be9e0226091a537611382144eb44)); Microsoft FY27 Q1
+reported EPS $4.92 and Bloomberg consensus $4.72 ([Microsoft release](https://www.microsoft.com/en-us/Investor/earnings/FY-2027-Q1/press-release-webcast),
+[Bloomberg-based table](https://bbn.kiwoom.com/rfCC1723)); Alphabet FY26 Q3 reported EPS
+$2.12 and FactSet estimate $3.02 ([SEC release](https://www.sec.gov/Archives/edgar/data/1652044/000165204426000080/googexhibit991q32026.htm),
+[FactSet](https://advantage.factset.com/hubfs/Website/Resources%20Section/Research%20Desk/Earnings%20Insight/EarningsInsight_103026.pdf)).
+
+The run also exposed two harness defects: the open-ended “latest quarter” task
+let Microsoft drift to FY26 Q4, and the search stack returned non-reference
+citations (including opaque Brave `/go/v1` paths). The evaluation gate now
+requires at least ten scorable findings in each arm and ten matched ticker /
+quarter findings across arms. Benchmark searches now pin the frozen quarter
+and list its reference URLs; metasearch avoids Brave's opaque links. Per-finding
+records retain the extracted EPS, verdict, citation, and score flags so the
+next hosted run can be audited. A new paired run is required after these fixes.
+
+An earlier ten-pair attempt from commit `72a749d2efaf79c6e4f8f88b980bdbb0bef65a50`
+is retained in [`evaluations/codex-321-live/`](evaluations/codex-321-live/).
+It also had zero scorable findings in both arms and is not independent accuracy
+evidence; its earlier “pass” is superseded by the coverage requirement above.
 ## Latency regression diagnosis
 
 The paired measurements identify a real tail-latency regression, but not its

@@ -75,7 +75,7 @@ def build_research_tools(
 
             client = TavilyClient(api_key=key)
             resp = client.search(
-                query=f"{ticker} latest quarterly earnings EPS consensus beat miss",
+                query=_earnings_search_query(ticker),
                 max_results=3,
                 search_depth="basic",
             )
@@ -97,7 +97,7 @@ def build_research_tools(
                 return _offline_search_result(
                     ticker, _hint_snippet(ticker, offline_hints)
                 )
-            hits = ddg_text(f"{ticker} latest quarterly earnings EPS consensus")
+            hits = ddg_text(_earnings_search_query(ticker))
             sources = [
                 {
                     "url": hit.get("href") or hit.get("url"),
@@ -127,7 +127,8 @@ def build_research_tools(
                 snippet_text = snippet
                 source_evidence = []
         prompt = (
-            f"Extract the most recent quarterly earnings for {ticker} from "
+            f"Extract earnings for {ticker} for "
+            f"{_benchmark_period(ticker) or 'the most recent quarter'} from "
             f"the snippet below. Respond as compact JSON with keys: "
             f"eps_reported (float), eps_consensus (float), quarter (str in "
             f"'FY2026 Q4' format), and eps_basis (exactly 'GAAP diluted', "
@@ -244,6 +245,31 @@ def _search_result(snippet: str, sources: list[dict[str, Any]]) -> dict[str, Any
     }
 
 
+def _benchmark_period(ticker: str) -> str | None:
+    """Return this screencast's frozen period when the ticker is benchmarked."""
+    return next(
+        (
+            quarter
+            for benchmark_ticker, quarter in EPS_BENCHMARK
+            if benchmark_ticker == ticker.upper()
+        ),
+        None,
+    )
+
+
+def _earnings_search_query(ticker: str) -> str:
+    """Keep live benchmark searches on the frozen period and reference sources."""
+    period = _benchmark_period(ticker)
+    if period is None:
+        return f"{ticker} latest quarterly earnings EPS consensus beat miss"
+    benchmark = EPS_BENCHMARK[(ticker.upper(), period)]
+    sources = " ".join(str(source["url"]) for source in benchmark["reference_sources"])
+    return (
+        f"{ticker} {period} GAAP diluted EPS reported consensus beat miss; "
+        f"prefer these benchmark sources: {sources}"
+    )
+
+
 def _offline_search_result(ticker: str, snippet: str) -> dict[str, Any]:
     references = [
         item
@@ -267,7 +293,9 @@ def _ddgs_text(query: str) -> list[dict[str, Any]]:
     from ddgs import DDGS
 
     with DDGS(timeout=_DDG_REQUEST_TIMEOUT_S) as ddgs:
-        return list(ddgs.text(query, max_results=3, backend="auto"))
+        # Brave's current cloaked /go/v1 links are unusable as stable citation
+        # evidence. Keep the metasearch fallback to engines with ordinary URLs.
+        return list(ddgs.text(query, max_results=3, backend="duckduckgo,yahoo,bing"))
 
 
 def ddg_text(

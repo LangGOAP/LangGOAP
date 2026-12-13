@@ -31,14 +31,33 @@ def _run(*, elapsed: float = 1.0, accuracy: float = 1.0, cost: float = 0.1):
         path_taken=["search", "synthesize"],
         stage_elapsed_s={"search": elapsed / 2},
         quality_metrics={
-            "scorable_findings": 2,
-            "consistent_findings": 2,
+            "scorable_findings": 1,
+            "consistent_findings": 1,
             "consistency_rate": 1.0,
             "factual_accuracy": {
                 "extraction_accuracy": accuracy,
                 "verdict_accuracy": accuracy,
-                "scorable_findings": 2,
-                "findings": [{"evidence": "private provider text"}],
+                "scorable_findings": 1,
+                "findings": [
+                    {
+                        "ticker": "AAPL",
+                        "quarter": "FY2026 Q4",
+                        "eps_basis": "GAAP diluted",
+                        "eps_reported": 2.1,
+                        "eps_consensus": 1.99,
+                        "verdict": "beat",
+                        "scorable": True,
+                        "reported_eps_correct": True,
+                        "consensus_eps_correct": True,
+                        "eps_pair_correct": True,
+                        "verdict_correct": True,
+                        "evidence": [{"url": "https://example.test/source"}],
+                        "matched_reference_evidence": [
+                            {"url": "https://example.test/source"}
+                        ],
+                        "private_text": "private provider text",
+                    }
+                ],
             },
         },
     )
@@ -139,6 +158,11 @@ def test_records_are_serializable_comparable_and_exclude_prompt_text(
     serialized = json.dumps(record)
     assert record["baseline"]["cost_usd"] == pytest.approx(0.1)
     assert record["baseline"]["eps_pair_accuracy"] == 1.0
+    assert record["baseline"]["eps_scorable_findings"] == 1
+    citation = record["baseline"]["citation_checks"][0]
+    assert citation["eps_reported"] == 2.1
+    assert citation["eps_consensus"] == 1.99
+    assert citation["eps_pair_correct"] is True
     assert "private generated summary" not in serialized
     assert "private provider text" not in serialized
     assert "api_key" not in serialized.lower()
@@ -173,6 +197,9 @@ def test_pareto_gate_requires_no_regression_and_an_improvement() -> None:
                 "direction": "higher",
                 "comparable_pairs": 10,
                 "ci95": list(accuracy),
+                "candidate_scorable_findings": 10,
+                "baseline_scorable_findings": 10,
+                "comparable_scorable_findings": 10,
             },
             "mean_cost_usd": {
                 "direction": "lower",
@@ -194,6 +221,35 @@ def test_pareto_gate_requires_no_regression_and_an_improvement() -> None:
     assert _pareto_gate({})["status"] == "inconclusive"
 
 
+def test_pareto_gate_rejects_accuracy_with_no_scorable_findings() -> None:
+    differences = {
+        "success_rate": {"direction": "higher", "comparable_pairs": 10, "ci95": [0, 0]},
+        "factual_accuracy": {
+            "direction": "higher",
+            "comparable_pairs": 10,
+            "ci95": [0, 0],
+            "candidate_scorable_findings": 0,
+            "baseline_scorable_findings": 0,
+            "comparable_scorable_findings": 0,
+        },
+        "mean_cost_usd": {
+            "direction": "lower",
+            "comparable_pairs": 10,
+            "ci95": [-1, -1],
+        },
+        "p95_elapsed_s": {
+            "direction": "lower",
+            "comparable_pairs": 10,
+            "ci95": [-1, -1],
+        },
+    }
+
+    gate = _pareto_gate(differences)
+
+    assert gate["status"] == "inconclusive"
+    assert gate["insufficient_evidence"] == ["factual_accuracy"]
+
+
 def test_pareto_gate_does_not_treat_a_zero_crossing_interval_as_noninferior() -> None:
     def metric(direction: str, ci: tuple[float, float], pairs: int = 10):
         return {
@@ -208,6 +264,11 @@ def test_pareto_gate_does_not_treat_a_zero_crossing_interval_as_noninferior() ->
         "mean_cost_usd": metric("lower", (0.0, 0.0)),
         "p95_elapsed_s": metric("lower", (-0.8, 16.4)),
     }
+    differences["factual_accuracy"].update(
+        candidate_scorable_findings=10,
+        baseline_scorable_findings=10,
+        comparable_scorable_findings=10,
+    )
 
     gate = _pareto_gate(differences)
 

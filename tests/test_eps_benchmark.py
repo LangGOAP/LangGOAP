@@ -10,7 +10,10 @@ from examples.screencast.research_agent.shared.eps_benchmark import (
 )
 from examples.screencast.research_agent.shared.result import assess_eps_accuracy
 from examples.screencast.research_agent.shared.tickers import TICKER_HINTS
-from examples.screencast.research_agent.shared.tools import build_research_tools
+from examples.screencast.research_agent.shared.tools import (
+    _earnings_search_query,
+    build_research_tools,
+)
 
 
 def _finding(**changes: Any) -> dict[str, Any]:
@@ -42,6 +45,9 @@ def test_scores_correct_eps_and_verdict_against_versioned_reference() -> None:
     assert score["scorable_findings"] == 1
     assert score["eps_pairs_correct"] == 1
     assert score["verdict_accuracy"] == 1.0
+    assert score["findings"][0]["eps_reported"] == 2.10
+    assert score["findings"][0]["eps_consensus"] == 1.99
+    assert score["findings"][0]["eps_pair_correct"] is True
     assert (
         score["findings"][0]["evidence"][0]["url"]
         == EPS_BENCHMARK[("AAPL", "FY2026 Q4")]["reference_sources"][0]["url"]
@@ -108,3 +114,15 @@ def test_search_provenance_survives_extraction(monkeypatch: Any) -> None:
     assert search_result["source_evidence"]
     assert finding["source_evidence"] == search_result["source_evidence"]
     assert finding["ticker"] == "AAPL"
+
+
+def test_live_query_pins_the_frozen_period_and_reference_urls() -> None:
+    query = _earnings_search_query("MSFT")
+
+    assert "FY2027 Q1" in query
+    assert "FY2026 Q4" not in query
+    assert all(
+        source["url"] in query
+        for source in EPS_BENCHMARK[("MSFT", "FY2027 Q1")]["reference_sources"]
+    )
+    assert "latest quarterly" in _earnings_search_query("NVDA")

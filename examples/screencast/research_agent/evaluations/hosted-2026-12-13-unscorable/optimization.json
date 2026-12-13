@@ -1,0 +1,1295 @@
+{
+  "baseline": {
+    "catalog": "0be740c73cc1",
+    "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+    "feasible": true,
+    "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+    "intervals": {
+      "cost_per_success": [
+        0.032,
+        0.032
+      ],
+      "latency_p95_ms": [
+        20355.395055,
+        20355.395055
+      ],
+      "success_rate": [
+        1.0,
+        1.0
+      ]
+    },
+    "live_catalog_hash": "84df4de79ba1",
+    "metrics": {
+      "cost_per_success": 0.032,
+      "cvar95_cost": 0.048,
+      "latency_p95_ms": 20355.395055,
+      "mean_attempts": 4.333333333333333,
+      "mean_cost": 0.032,
+      "p95_cost": 0.048,
+      "success_rate": 1.0
+    },
+    "number": -1,
+    "params": {
+      "policy": "hand_tavily"
+    },
+    "sampler_seed": 17,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "simulation_catalog_hash": "0be740c73cc1",
+    "snapshot": "live-calibration-6e0a05917b0f12bb",
+    "violations": {}
+  },
+  "calibration": {
+    "compare_cost": 0.0,
+    "compare_deterministic_ms": 0.02589900000060652,
+    "compare_ms": 2597.917835000004,
+    "ddg_cost": 0.024,
+    "ddg_failures": 1.0,
+    "ddg_ms": 6044.632661999998,
+    "extract_1_cost": 0.0,
+    "extract_1_ms": 4050.303192000001,
+    "extract_2_cost": 0.0,
+    "extract_2_ms": 1953.7245160000011,
+    "extract_4_cost": 0.0,
+    "extract_4_ms": 1115.3909809999973,
+    "synthesize_cost": 0.0,
+    "synthesize_ms": 3186.119092999995,
+    "tavily_cost": 0.024,
+    "tavily_ms": 4476.422273000001
+  },
+  "calibration_cost_usd": 0.024,
+  "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+  "created_at": "2026-12-13T19:01:08.354840+00:00",
+  "eligible_front": [
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 9,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 10,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 11,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 13,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 15,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    }
+  ],
+  "front": [
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 9,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 10,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 11,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 13,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 15,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    }
+  ],
+  "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+  "live_catalog_hashes": {
+    "baseline": "84df4de79ba1",
+    "candidate": "c00e6c32caf7"
+  },
+  "schema_version": "langgoap-optimization-evidence-v1",
+  "selected_trial": {
+    "catalog": "0be740c73cc1",
+    "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+    "feasible": true,
+    "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+    "intervals": {
+      "cost_per_success": [
+        0.026600000000000002,
+        0.027000000000000003
+      ],
+      "latency_p95_ms": [
+        14822.590907999991,
+        14822.590907999991
+      ],
+      "success_rate": [
+        1.0,
+        1.0
+      ]
+    },
+    "live_catalog_hash": "c00e6c32caf7",
+    "metrics": {
+      "cost_per_success": 0.026733333333333335,
+      "cvar95_cost": 0.048,
+      "latency_p95_ms": 14822.590907999991,
+      "mean_attempts": 4.113888888888889,
+      "mean_cost": 0.026733333333333335,
+      "p95_cost": 0.048,
+      "success_rate": 1.0
+    },
+    "number": 9,
+    "params": {
+      "comparison_mode": "deterministic",
+      "extraction_workers": 4,
+      "preferred_search": "ddg"
+    },
+    "sampler_seed": 17,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "simulation_catalog_hash": "0be740c73cc1",
+    "snapshot": "live-calibration-6e0a05917b0f12bb",
+    "violations": {}
+  },
+  "simulation_catalog_hash": "0be740c73cc1",
+  "snapshot_version": "live-calibration-6e0a05917b0f12bb",
+  "trials": [
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          20355.395055,
+          20355.395055
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "365772d4202b",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 20355.395055,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 0,
+      "params": {
+        "comparison_mode": "llm",
+        "extraction_workers": 1,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.032,
+          0.032
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "a0f0e561df95",
+      "metrics": {
+        "cost_per_success": 0.032,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.333333333333333,
+        "mean_cost": 0.032,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 1,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "tavily"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          17757.503118999997,
+          17757.503118999997
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 17757.503118999997,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 2,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 1,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.032,
+          0.032
+        ],
+        "latency_p95_ms": [
+          18258.816379,
+          18258.816379
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "84df4de79ba1",
+      "metrics": {
+        "cost_per_success": 0.032,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 18258.816379,
+        "mean_attempts": 4.333333333333333,
+        "mean_cost": 0.032,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 3,
+      "params": {
+        "comparison_mode": "llm",
+        "extraction_workers": 2,
+        "preferred_search": "tavily"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.032,
+          0.032
+        ],
+        "latency_p95_ms": [
+          17757.503118999997,
+          17757.503118999997
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "a0f0e561df95",
+      "metrics": {
+        "cost_per_success": 0.032,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 17757.503118999997,
+        "mean_attempts": 4.333333333333333,
+        "mean_cost": 0.032,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 4,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 1,
+        "preferred_search": "tavily"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          17757.503118999997,
+          17757.503118999997
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 17757.503118999997,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 5,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 1,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.032,
+          0.032
+        ],
+        "latency_p95_ms": [
+          17757.503118999997,
+          17757.503118999997
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "a0f0e561df95",
+      "metrics": {
+        "cost_per_success": 0.032,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 17757.503118999997,
+        "mean_attempts": 4.333333333333333,
+        "mean_cost": 0.032,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 6,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 1,
+        "preferred_search": "tavily"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.032,
+          0.032
+        ],
+        "latency_p95_ms": [
+          15660.924442999996,
+          15660.924442999996
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "a0f0e561df95",
+      "metrics": {
+        "cost_per_success": 0.032,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 15660.924442999996,
+        "mean_attempts": 4.333333333333333,
+        "mean_cost": 0.032,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 7,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 2,
+        "preferred_search": "tavily"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          15660.924442999996,
+          15660.924442999996
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 15660.924442999996,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 8,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 2,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 9,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 10,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 11,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          17420.482843999995,
+          17420.482843999995
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "365772d4202b",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 17420.482843999995,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 12,
+      "params": {
+        "comparison_mode": "llm",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 13,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.032,
+          0.032
+        ],
+        "latency_p95_ms": [
+          17420.482843999995,
+          17420.482843999995
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "84df4de79ba1",
+      "metrics": {
+        "cost_per_success": 0.032,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 17420.482843999995,
+        "mean_attempts": 4.333333333333333,
+        "mean_cost": 0.032,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 14,
+      "params": {
+        "comparison_mode": "llm",
+        "extraction_workers": 4,
+        "preferred_search": "tavily"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    },
+    {
+      "catalog": "0be740c73cc1",
+      "code_sha256": "0ed3146832f6125b2eac5e244d233ecc985a4e3b750574a9deca5ed335573298",
+      "feasible": true,
+      "git_commit": "4d77c2c6ff71e7696767d7281b04ecfb77e8cc67",
+      "intervals": {
+        "cost_per_success": [
+          0.026600000000000002,
+          0.027000000000000003
+        ],
+        "latency_p95_ms": [
+          14822.590907999991,
+          14822.590907999991
+        ],
+        "success_rate": [
+          1.0,
+          1.0
+        ]
+      },
+      "live_catalog_hash": "c00e6c32caf7",
+      "metrics": {
+        "cost_per_success": 0.026733333333333335,
+        "cvar95_cost": 0.048,
+        "latency_p95_ms": 14822.590907999991,
+        "mean_attempts": 4.113888888888889,
+        "mean_cost": 0.026733333333333335,
+        "p95_cost": 0.048,
+        "success_rate": 1.0
+      },
+      "number": 15,
+      "params": {
+        "comparison_mode": "deterministic",
+        "extraction_workers": 4,
+        "preferred_search": "ddg"
+      },
+      "sampler_seed": 17,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot": "live-calibration-6e0a05917b0f12bb",
+      "violations": {}
+    }
+  ]
+}
