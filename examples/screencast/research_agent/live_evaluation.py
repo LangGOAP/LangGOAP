@@ -207,7 +207,15 @@ def _serialize_run(result: RunResult) -> dict[str, Any]:
             {
                 "ticker": item.get("ticker"),
                 "quarter": item.get("quarter"),
+                "eps_basis": item.get("eps_basis"),
+                "eps_reported": item.get("eps_reported"),
+                "eps_consensus": item.get("eps_consensus"),
+                "verdict": item.get("verdict"),
                 "scorable": bool(item.get("scorable")),
+                "reported_eps_correct": bool(item.get("reported_eps_correct")),
+                "consensus_eps_correct": bool(item.get("consensus_eps_correct")),
+                "eps_pair_correct": bool(item.get("eps_pair_correct")),
+                "verdict_correct": item.get("verdict_correct"),
                 "cited_urls": [
                     str(evidence.get("url"))
                     for evidence in item.get("evidence", [])
@@ -345,6 +353,17 @@ def _paired_differences(
             ),
         }
 
+    factual = output["factual_accuracy"]
+    factual["candidate_scorable_findings"] = sum(
+        int(pair["candidate"].get("eps_scorable_findings", 0)) for pair in complete
+    )
+    factual["baseline_scorable_findings"] = sum(
+        int(pair["baseline"].get("eps_scorable_findings", 0)) for pair in complete
+    )
+    factual["comparable_scorable_findings"] = sum(
+        len(_matched_scorable_findings(pair)) for pair in complete
+    )
+
     candidate_elapsed = [float(pair["candidate"]["elapsed_s"]) for pair in complete]
     baseline_elapsed = [float(pair["baseline"]["elapsed_s"]) for pair in complete]
     latency_differences = _bootstrap_percentile_difference_ci(
@@ -380,6 +399,14 @@ def _pareto_gate(differences: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]
         if differences.get(key, {}).get("ci95") is None
         or differences.get(key, {}).get("comparable_pairs", 0) < _MIN_COMPARABLE_PAIRS
     ]
+    factual = differences.get("factual_accuracy", {})
+    accuracy_coverage_insufficient = (
+        factual.get("candidate_scorable_findings", 0) < _MIN_COMPARABLE_PAIRS
+        or factual.get("baseline_scorable_findings", 0) < _MIN_COMPARABLE_PAIRS
+        or factual.get("comparable_scorable_findings", 0) < _MIN_COMPARABLE_PAIRS
+    )
+    if accuracy_coverage_insufficient and "factual_accuracy" not in insufficient:
+        insufficient.append("factual_accuracy")
     if insufficient:
         return {
             "dominates": False,
@@ -390,6 +417,13 @@ def _pareto_gate(differences: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]
                 "need at least "
                 f"{_MIN_COMPARABLE_PAIRS} comparable pairs with confidence intervals for: "
                 + ", ".join(insufficient)
+                + (
+                    "; factual accuracy also requires at least "
+                    f"{_MIN_COMPARABLE_PAIRS} scorable findings in each arm and "
+                    "matched scorable findings across arms"
+                    if accuracy_coverage_insufficient
+                    else ""
+                )
             ),
         }
     no_regression = True
@@ -437,6 +471,19 @@ def _pareto_gate(differences: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]
         "minimum_comparable_pairs": _MIN_COMPARABLE_PAIRS,
         "reason": reason,
     }
+
+
+def _matched_scorable_findings(pair: Mapping[str, Any]) -> set[tuple[str, str]]:
+    """Count only ticker/quarter facts scoreable from both policy arms."""
+
+    def keys(policy: str) -> set[tuple[str, str]]:
+        return {
+            (str(item.get("ticker", "")), str(item.get("quarter", "")))
+            for item in pair[policy].get("citation_checks", [])
+            if item.get("scorable")
+        }
+
+    return keys("candidate") & keys("baseline")
 
 
 def _bootstrap_mean_ci(

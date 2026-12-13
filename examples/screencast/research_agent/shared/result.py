@@ -105,6 +105,10 @@ def assess_eps_accuracy(
                 {
                     "ticker": ticker,
                     "quarter": quarter,
+                    "eps_basis": finding.get("eps_basis"),
+                    "eps_reported": reported,
+                    "eps_consensus": consensus,
+                    "verdict": finding.get("verdict"),
                     "scorable": False,
                     "reported_eps_correct": False,
                     "consensus_eps_correct": False,
@@ -132,6 +136,10 @@ def assess_eps_accuracy(
             {
                 "ticker": ticker,
                 "quarter": quarter,
+                "eps_basis": finding.get("eps_basis"),
+                "eps_reported": reported,
+                "eps_consensus": consensus,
+                "verdict": finding.get("verdict"),
                 "scorable": True,
                 "reported_eps_correct": reported_ok,
                 "consensus_eps_correct": consensus_ok,
