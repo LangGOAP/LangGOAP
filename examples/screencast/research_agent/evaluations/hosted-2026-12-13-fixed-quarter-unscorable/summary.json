@@ -1,0 +1,173 @@
+{
+  "baseline": {
+    "factual_accuracy": 0.0,
+    "mean_cost_per_success_usd": 0.024872280000000004,
+    "mean_cost_usd": 0.024872280000000004,
+    "p95_elapsed_s": 7.529569151399997,
+    "runs": 10,
+    "success_rate": 1.0,
+    "verdict_accuracy": 0.0
+  },
+  "calibration_spend_usd": 0.024,
+  "candidate": {
+    "factual_accuracy": 0.0,
+    "mean_cost_per_success_usd": 0.01994556,
+    "mean_cost_usd": 0.01994556,
+    "p95_elapsed_s": 4.217020505099998,
+    "runs": 10,
+    "success_rate": 1.0,
+    "verdict_accuracy": 0.0
+  },
+  "completed_pairs": 10,
+  "configuration": {
+    "baseline_policy": {
+      "comparison": "llm",
+      "extraction_workers": 1,
+      "graph": "langgoap_planned",
+      "search": "tavily"
+    },
+    "benchmark_version": "eps-2026-12-11-v1",
+    "bootstrap_seed": 17,
+    "candidate_policy": {
+      "comparison": "deterministic",
+      "extraction_workers": 4,
+      "search": "ddg"
+    },
+    "catalog_hash": "4e52b0e21320b50784d21001dd475cb37ac3409578d8115ba687de19e4c9e0f1",
+    "cohort": [
+      "AAPL",
+      "MSFT",
+      "GOOG"
+    ],
+    "max_spend_usd": 0.6,
+    "model": "gpt-4o-mini",
+    "pair_order_policy": "alternate baseline-first and candidate-first",
+    "pair_reserve_usd": 0.06,
+    "provenance": {
+      "code_sha256": "309cc599a09cabdd672d601eced221a733bc955c618f6674cc2495fbafd4f517",
+      "git_commit": "64e13f513ab46f361b5445a9d6c0529241706ab1",
+      "live_catalog_hashes": {
+        "baseline": "84df4de79ba1",
+        "candidate": "c00e6c32caf7"
+      },
+      "optimizer_evidence_path": "examples/screencast/research_agent/evaluations/codex-321-live/research-agent-20261213T191411Z-1289a5da-optimization.json",
+      "optimizer_storage_path": "/home/runner/work/LangGOAP/LangGOAP/examples/screencast/research_agent/evaluations/codex-321-live/research-agent-20261213T191411Z-1289a5da.sqlite3",
+      "selected_trial": {
+        "catalog": "0be740c73cc1",
+        "feasible": true,
+        "intervals": {
+          "cost_per_success": [
+            0.026600000000000002,
+            0.027000000000000003
+          ],
+          "latency_p95_ms": [
+            16379.294542999985,
+            16379.294542999985
+          ],
+          "success_rate": [
+            1.0,
+            1.0
+          ]
+        },
+        "metrics": {
+          "cost_per_success": 0.026733333333333335,
+          "cvar95_cost": 0.048,
+          "latency_p95_ms": 16379.294542999985,
+          "mean_attempts": 4.113888888888889,
+          "mean_cost": 0.026733333333333335,
+          "p95_cost": 0.048,
+          "success_rate": 1.0
+        },
+        "number": 9,
+        "params": {
+          "comparison_mode": "deterministic",
+          "extraction_workers": 4,
+          "preferred_search": "ddg"
+        },
+        "sampler_seed": 17,
+        "seeds": [
+          0,
+          1,
+          2
+        ],
+        "snapshot": "live-calibration-daa473ed1289a5da",
+        "violations": {}
+      },
+      "simulation_catalog_hash": "0be740c73cc1",
+      "snapshot_version": "live-calibration-daa473ed1289a5da"
+    },
+    "requested_pairs": 10,
+    "schema_version": "langgoap-live-evaluation-v2"
+  },
+  "configuration_signature": "8901024e38b9cef6f5dd7ac972d2f5b1790ad96b8692d3def1c2fe0629933b14",
+  "evaluation_id": "20261213T191505Z-8901024e38-afa7c0",
+  "incomplete_pairs": 0,
+  "initial_spend_usd": 0.024,
+  "max_spend_usd": 0.6,
+  "measured_pair_spend_usd": 0.44817840000000003,
+  "paired_differences": {
+    "factual_accuracy": {
+      "baseline_scorable_findings": 0,
+      "candidate_minus_baseline_mean": 0.0,
+      "candidate_scorable_findings": 0,
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "comparable_pairs": 10,
+      "comparable_scorable_findings": 0,
+      "direction": "higher"
+    },
+    "mean_cost_usd": {
+      "candidate_minus_baseline_mean": -0.004926720000000004,
+      "ci95": [
+        -0.012237648000000004,
+        -5.163000000000494e-05
+      ],
+      "comparable_pairs": 10,
+      "direction": "lower"
+    },
+    "p95_elapsed_s": {
+      "candidate_minus_baseline_mean": -3.312548646299999,
+      "ci95": [
+        -3.5224456349999826,
+        -3.1048805900250143
+      ],
+      "comparable_pairs": 10,
+      "direction": "lower"
+    },
+    "success_rate": {
+      "candidate_minus_baseline_mean": 0.0,
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "comparable_pairs": 10,
+      "direction": "higher"
+    },
+    "verdict_accuracy": {
+      "candidate_minus_baseline_mean": 0.0,
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "comparable_pairs": 10,
+      "direction": "higher"
+    }
+  },
+  "pairs_path": "examples/screencast/research_agent/evaluations/codex-321-live/evaluation-20261213T191505Z-8901024e38-afa7c0/pairs.jsonl",
+  "pareto_gate": {
+    "dominates": false,
+    "insufficient_evidence": [
+      "factual_accuracy"
+    ],
+    "minimum_comparable_pairs": 10,
+    "reason": "need at least 10 comparable pairs with confidence intervals for: factual_accuracy; factual accuracy also requires at least 10 scorable findings in each arm and matched scorable findings across arms",
+    "status": "inconclusive"
+  },
+  "requested_pairs": 10,
+  "schema_version": "langgoap-live-evaluation-v2",
+  "stopped_reason": "requested_pairs_completed",
+  "summary_path": "examples/screencast/research_agent/evaluations/codex-321-live/evaluation-20261213T191505Z-8901024e38-afa7c0/summary.json",
+  "total_measured_spend_usd": 0.4721784
+}

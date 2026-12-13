@@ -11,6 +11,7 @@ from examples.screencast.research_agent.shared.eps_benchmark import (
 from examples.screencast.research_agent.shared.result import assess_eps_accuracy
 from examples.screencast.research_agent.shared.tickers import TICKER_HINTS
 from examples.screencast.research_agent.shared.tools import (
+    _benchmark_domains,
     _earnings_search_query,
     build_research_tools,
 )
@@ -121,8 +122,8 @@ def test_live_query_pins_the_frozen_period_and_reference_urls() -> None:
 
     assert "FY2027 Q1" in query
     assert "FY2026 Q4" not in query
-    assert all(
-        source["url"] in query
-        for source in EPS_BENCHMARK[("MSFT", "FY2027 Q1")]["reference_sources"]
-    )
+    assert "site:www.microsoft.com" in query
+    assert "site:bbn.kiwoom.com" in query
+    assert _benchmark_domains("MSFT") == ["www.microsoft.com", "bbn.kiwoom.com"]
     assert "latest quarterly" in _earnings_search_query("NVDA")
+    assert _benchmark_domains("NVDA") == []
