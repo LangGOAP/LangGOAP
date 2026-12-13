@@ -27,7 +27,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: read
+      contents: write
+    env:
+      LIVE_EVIDENCE_DIR: examples/screencast/research_agent/evaluations/codex-321-live/run-${{ github.run_id }}
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
@@ -58,14 +60,28 @@ jobs:
           --repetitions 10
           --max-spend-usd 0.60
           --pair-reserve-usd 0.06
-          --output-dir examples/screencast/research_agent/evaluations/codex-321-live
+          --output-dir "$LIVE_EVIDENCE_DIR"
+
+      - name: Commit sanitized evaluation records to the selected branch
+        if: success()
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$LIVE_EVIDENCE_DIR"/*.json "$LIVE_EVIDENCE_DIR"/*.jsonl
+          if git diff --cached --quiet; then
+            echo "No evaluation records to commit"
+            exit 0
+          fi
+          git commit -m "docs(research): record live evaluation ${GITHUB_RUN_ID}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
 
       - name: Upload sanitized evaluation evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: codex-321-live-evaluation
-          path: examples/screencast/research_agent/evaluations/codex-321-live/
+          path: ${{ env.LIVE_EVIDENCE_DIR }}/
           if-no-files-found: warn
 
   test:

@@ -180,3 +180,99 @@ def test_tavily_search_requests_raw_markdown_for_frozen_sources(
     assert captured["include_raw_content"] == "markdown"
     assert captured["include_domains"] == ["apnews.com"]
     assert captured["include_domains_mode"] == "restrict"
+
+
+def test_live_extraction_fetches_the_frozen_source_and_preserves_its_url(
+    monkeypatch: Any,
+) -> None:
+    import tavily
+
+    source_url = str(EPS_BENCHMARK[("AAPL", "FY2026 Q4")]["accuracy_source"])
+    captured: dict[str, Any] = {}
+    prompts: list[str] = []
+
+    class FakeClient:
+        def __init__(self, *, api_key: str) -> None:
+            assert api_key == "test-key"
+
+        def extract(self, **kwargs: Any) -> dict[str, Any]:
+            captured.update(kwargs)
+            return {
+                "results": [
+                    {
+                        "url": source_url,
+                        "raw_content": "FY2026 Q4 diluted EPS was $2.10.",
+                    }
+                ]
+            }
+
+    class FakeLLM:
+        def invoke(self, prompt: str) -> Any:
+            prompts.append(prompt)
+            return SimpleNamespace(
+                content=(
+                    '{"eps_reported":2.10,"eps_consensus":1.99,'
+                    '"quarter":"FY2026 Q4","eps_basis":"GAAP diluted"}'
+                )
+            )
+
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
+    monkeypatch.setattr(tavily, "TavilyClient", FakeClient)
+    meter = CostMeter(world_state={})
+    tools = build_research_tools(llm=FakeLLM(), meter=meter).callables
+
+    finding = tools["extract_earnings"](
+        "AAPL", {"snippet": "Untrusted search snippet", "source_evidence": []}
+    )
+
+    assert captured["urls"] == [source_url]
+    assert captured["extract_depth"] == "advanced"
+    assert "FY2026 Q4" in captured["query"]
+    assert "Trusted benchmark source text" in prompts[0]
+    assert "FY2026 Q4 diluted EPS was $2.10" in prompts[0]
+    assert finding["source_evidence"][0]["url"] == source_url
+    assert meter.snapshot()["tavily_extract_url_count"] == 1
+    assert meter.snapshot()["total_cost_usd"] == 0.0032
+
+
+def test_live_extraction_without_trusted_source_keeps_search_evidence(
+    monkeypatch: Any,
+) -> None:
+    import tavily
+
+    source_url = str(EPS_BENCHMARK[("AAPL", "FY2026 Q4")]["accuracy_source"])
+
+    class FakeClient:
+        def __init__(self, *, api_key: str) -> None:
+            pass
+
+        def extract(self, **kwargs: Any) -> dict[str, Any]:
+            return {"results": [], "failed_results": [{"url": source_url}]}
+
+    class FakeLLM:
+        def invoke(self, prompt: str) -> Any:
+            return SimpleNamespace(
+                content=(
+                    '{"eps_reported":null,"eps_consensus":null,'
+                    '"quarter":"FY2026 Q4","eps_basis":"unknown"}'
+                )
+            )
+
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
+    monkeypatch.setattr(tavily, "TavilyClient", FakeClient)
+    tools = build_research_tools(
+        llm=FakeLLM(), meter=CostMeter(world_state={})
+    ).callables
+    search_evidence = [
+        {
+            "url": source_url,
+            "title": "Search hit",
+            "retrieved_at": "2026-12-13T00:00:00Z",
+        }
+    ]
+
+    finding = tools["extract_earnings"](
+        "AAPL", {"snippet": "Search snippet", "source_evidence": search_evidence}
+    )
+
+    assert finding["source_evidence"] == search_evidence

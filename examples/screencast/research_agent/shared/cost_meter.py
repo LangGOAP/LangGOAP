@@ -17,13 +17,16 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Iterator
+from typing import Any
 
 from langgoap.callbacks import CostAccumulator
 
 TAVILY_USD_PER_CALL: float = 0.008
+# Advanced extraction costs two Tavily credits per five successful URLs.
+TAVILY_EXTRACT_USD_PER_URL: float = 2 * TAVILY_USD_PER_CALL / 5
 
 REVEAL_ENV = "LANGGOAP_REVEAL_COST_LIVE"
 
@@ -78,6 +81,7 @@ class CostMeter:
         self.world_state.setdefault("total_tokens", 0)
         self.world_state.setdefault("llm_call_count", 0)
         self.world_state.setdefault("tavily_call_count", 0)
+        self.world_state.setdefault("tavily_extract_url_count", 0)
         self.world_state.setdefault("ddg_call_count", 0)
         # Build the LLM cost handler now so it shares our dict.
         self._llm_handler = _MeteredCostAccumulator(self)
@@ -93,6 +97,15 @@ class CostMeter:
         self._charge("tavily", self.tavily_per_call)
         self.world_state["tavily_call_count"] = (
             int(self.world_state.get("tavily_call_count", 0)) + 1
+        )
+
+    def record_tavily_extract(self, successful_urls: int = 1) -> None:
+        """Charge extraction per successfully fetched URL, separate from search."""
+        if successful_urls <= 0:
+            return
+        self._charge("tavily_extract", TAVILY_EXTRACT_USD_PER_URL * successful_urls)
+        self.world_state["tavily_extract_url_count"] = (
+            int(self.world_state.get("tavily_extract_url_count", 0)) + successful_urls
         )
 
     def record_ddg_call(self) -> None:
@@ -143,6 +156,7 @@ class CostMeter:
                 "total_tokens": int(ws.get("total_tokens", 0)),
                 "llm_call_count": int(ws.get("llm_call_count", 0)),
                 "tavily_call_count": int(ws.get("tavily_call_count", 0)),
+                "tavily_extract_url_count": int(ws.get("tavily_extract_url_count", 0)),
                 "ddg_call_count": int(ws.get("ddg_call_count", 0)),
                 "search_elapsed_s": dict(self.search_elapsed_s),
                 "elapsed_s": time.monotonic() - self._t0,

@@ -225,3 +225,30 @@ On 2026-12-13, the current script was started with a $0.60 cap, ten requested
 pairs, and a $0.06 per-pair reserve. Calibration stopped before the first
 evaluation pair because this runner could not resolve `api.tavily.com`.
 No paired artifact was produced, and no result is attributed to this attempt.
+
+## Post-merge live run: still inconclusive
+
+After #326 merged, workflow run [49160727410](https://github.com/LangGOAP/LangGOAP/actions/runs/49160727410)
+completed all ten pairs at $0.5146 of the $0.60 cap. The Pareto gate correctly
+remained **inconclusive**: neither arm produced ten scoreable matched findings.
+Baseline extraction returned AAPL EPS 1.29/1.26 and MSFT reported EPS 4.65 with
+no consensus; GOOG returned unknown values. The AAPL and MSFT citations were
+on the expected publisher hosts but did not match the frozen URLs. The live
+artifact is attached to that run; this run is not acceptance evidence.
+
+The benchmark itself was rechecked against primary and contemporaneous sources:
+Apple's SEC release reports Q4 diluted EPS of $2.10, Microsoft's investor
+release reports FY27 Q1 diluted EPS of $4.92, Kiwoom's Bloomberg-based table
+reports $4.92/$4.72 on a GAAP basis, and FactSet reports Alphabet Q3 EPS of
+$2.12 versus $3.02. The extraction failure is therefore in evidence retrieval
+and parsing, not a known mismatch in the frozen values.
+
+The next revision fetches each pre-registered public source with Tavily's
+advanced Extract API before model extraction. The expected values remain only
+in the scorer; the model receives fetched source text, and each extracted
+finding records the exact source URL. Extraction charges are metered and
+included in live calibration. The workflow will commit each sanitized summary,
+optimizer trial record, and paired JSONL to the selected branch, so the result
+is durable and reviewable. These changes still require a fresh capped run; no
+acceptance claim is made until the run has adequate matched scoreable findings
+and the Pareto gate passes.

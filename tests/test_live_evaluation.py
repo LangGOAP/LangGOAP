@@ -23,6 +23,9 @@ def _run(*, elapsed: float = 1.0, accuracy: float = 1.0, cost: float = 0.1):
             "total_cost_usd": cost,
             "total_tokens": 12,
             "llm_call_count": 1,
+            "tavily_call_count": 1,
+            "tavily_extract_url_count": 3,
+            "ddg_call_count": 0,
             "search_elapsed_s": {"ddg": 2.0, "tavily": 0.5},
         },
         summary_text="private generated summary",
@@ -169,6 +172,11 @@ def test_records_are_serializable_comparable_and_exclude_prompt_text(
     assert record["baseline"]["provider_search_cumulative_call_s"] == {
         "ddg": 2.0,
         "tavily": 0.5,
+    }
+    assert record["baseline"]["provider_call_counts"] == {
+        "tavily_search": 1,
+        "tavily_extract_urls": 3,
+        "ddg_search": 0,
     }
     summary_on_disk = json.loads(Path(first["summary_path"]).read_text())
     assert summary_on_disk["configuration"]["benchmark_version"] == "fixture-v1"

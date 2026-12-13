@@ -150,6 +150,7 @@ def test_accuracy_diagnostics_report_scoreability_values_and_cited_hosts(
                     "scorable": False,
                     "matching_reference_urls": [],
                     "cited_urls": ["https://apnews.com/article/example"],
+                    "reference_urls": ["https://apnews.com/article/reference"],
                 }
             ]
         },
@@ -175,6 +176,8 @@ def test_accuracy_diagnostics_report_scoreability_values_and_cited_hosts(
     assert "baseline AAPL: 0/1 scorable; 0/1 with a reference URL" in lines[0]
     assert "'consensus': None" in lines[0]
     assert "cited hosts=['apnews.com']" in lines[0]
+    assert "cited URLs=['https://apnews.com/article/example']" in lines[0]
+    assert "reference URLs=['https://apnews.com/article/reference']" in lines[0]
     assert "candidate AAPL: 1/1 scorable; 1/1 with a reference URL" in lines[1]
 
 

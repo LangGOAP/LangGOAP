@@ -190,6 +190,13 @@ def _serialize_run(result: RunResult) -> dict[str, Any]:
         "provider_search_cumulative_call_s": dict(
             result.cost_summary.get("search_elapsed_s", {})
         ),
+        "provider_call_counts": {
+            "tavily_search": int(result.cost_summary.get("tavily_call_count", 0)),
+            "tavily_extract_urls": int(
+                result.cost_summary.get("tavily_extract_url_count", 0)
+            ),
+            "ddg_search": int(result.cost_summary.get("ddg_call_count", 0)),
+        },
         "path_taken": list(result.path_taken or []),
         # Exception messages and raw finding/evidence payloads are unnecessary
         # for policy comparison and may contain provider response details.
