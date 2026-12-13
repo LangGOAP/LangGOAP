@@ -274,11 +274,11 @@ def _earnings_search_query(ticker: str) -> str:
     if period is None:
         return f"{ticker} latest quarterly earnings EPS consensus beat miss"
     benchmark = EPS_BENCHMARK[(ticker.upper(), period)]
-    domains = " OR ".join(
-        f"site:{urlsplit(str(source['url'])).netloc}"
-        for source in benchmark["reference_sources"]
+    domain = urlsplit(str(benchmark["accuracy_source"])).netloc
+    return (
+        f"{ticker} {period} GAAP diluted EPS reported consensus beat miss; "
+        f"site:{domain}"
     )
-    return f"{ticker} {period} GAAP diluted EPS reported consensus beat miss; {domains}"
 
 
 def _benchmark_domains(ticker: str) -> list[str]:
@@ -287,12 +287,8 @@ def _benchmark_domains(ticker: str) -> list[str]:
     if period is None:
         return []
     benchmark = EPS_BENCHMARK[(ticker.upper(), period)]
-    return list(
-        dict.fromkeys(
-            urlsplit(str(source["url"])).netloc
-            for source in benchmark["reference_sources"]
-        )
-    )
+    domain = urlsplit(str(benchmark["accuracy_source"])).netloc
+    return [domain] if domain else []
 
 
 def _offline_search_result(ticker: str, snippet: str) -> dict[str, Any]:

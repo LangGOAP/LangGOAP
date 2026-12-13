@@ -171,6 +171,15 @@ gate correctly marked this run **inconclusive**. Its full evidence is in
 The next revision restricts Tavily to the frozen reference hosts and tells the
 extractor to reject adjusted EPS when the benchmark requires GAAP diluted EPS.
 
+The domain-restricted run [49152636845](https://github.com/LangGOAP/LangGOAP/actions/runs/49152636845)
+completed 10/10 pairs at $0.49655, but still had zero scorable findings in
+either arm. Restricting to both issuer and estimate hosts was too broad: Tavily
+returned unrelated SEC filings for Apple and Alphabet, and Microsoft's issuer
+page URL did not match the benchmark's frozen URL. Its evidence is retained in
+[`evaluations/hosted-2026-12-13-domain-restricted-unscorable/`](evaluations/hosted-2026-12-13-domain-restricted-unscorable/).
+The current revision searches only the frozen source that reports both actual
+and consensus EPS for each ticker.
+
 An earlier ten-pair attempt from commit `72a749d2efaf79c6e4f8f88b980bdbb0bef65a50`
 is retained in [`evaluations/codex-321-live/`](evaluations/codex-321-live/).
 It also had zero scorable findings in both arms and is not independent accuracy

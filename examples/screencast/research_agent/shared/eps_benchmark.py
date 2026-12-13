@@ -13,6 +13,7 @@ EPS_BENCHMARK: dict[tuple[str, str], dict[str, object]] = {
         "reported": 2.10,
         "consensus": 1.99,
         "basis": "GAAP diluted",
+        "accuracy_source": "https://apnews.com/article/9698be9e0226091a537611382144eb44",
         "reference_sources": [
             {
                 "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000024/a8-kex991q4202609262026.htm",
@@ -30,6 +31,7 @@ EPS_BENCHMARK: dict[tuple[str, str], dict[str, object]] = {
         "reported": 4.92,
         "consensus": 4.72,
         "basis": "GAAP diluted",
+        "accuracy_source": "https://bbn.kiwoom.com/rfCC1723",
         "reference_sources": [
             {
                 "url": "https://www.microsoft.com/en-us/Investor/earnings/FY-2027-Q1/press-release-webcast",
@@ -47,6 +49,7 @@ EPS_BENCHMARK: dict[tuple[str, str], dict[str, object]] = {
         "reported": 2.12,
         "consensus": 3.02,
         "basis": "GAAP diluted",
+        "accuracy_source": "https://advantage.factset.com/hubfs/Website/Resources%20Section/Research%20Desk/Earnings%20Insight/EarningsInsight_103026.pdf",
         "reference_sources": [
             {
                 "url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000080/googexhibit991q32026.htm",
