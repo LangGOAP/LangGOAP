@@ -10,6 +10,7 @@ import pytest
 
 from examples.screencast.research_agent.live_evaluation import (
     _pareto_gate,
+    _serialize_run,
     run_paired_evaluation,
 )
 
@@ -81,6 +82,22 @@ def test_stops_before_starting_pair_without_full_reservation(tmp_path: Path) -> 
     assert summary["completed_pairs"] == 0
     assert summary["stopped_reason"] == "insufficient_budget_for_next_pair"
     assert summary["pareto_gate"]["status"] == "inconclusive"
+
+
+def test_empty_findings_count_as_incorrect_instead_of_unpaired() -> None:
+    failed = _run(accuracy=0.0)
+    failed.quality_metrics["factual_accuracy"] = {
+        "extraction_accuracy": None,
+        "verdict_accuracy": None,
+        "scorable_findings": 0,
+        "unscorable_findings": 0,
+        "findings": [],
+    }
+
+    serialized = _serialize_run(failed)
+
+    assert serialized["eps_pair_accuracy"] == 0.0
+    assert serialized["verdict_accuracy"] == 0.0
 
 
 def test_incomplete_pair_is_persisted_and_stops_following_pairs(tmp_path: Path) -> None:
