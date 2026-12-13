@@ -258,6 +258,34 @@ in the scorer; the model receives fetched source text, and each extracted
 finding records the exact source URL. Extraction charges are metered and
 included in live calibration. The workflow will commit each sanitized summary,
 optimizer trial record, and paired JSONL to the selected branch, so the result
-is durable and reviewable. These changes still require a fresh capped run; no
-acceptance claim is made until the run has adequate matched scoreable findings
-and the Pareto gate passes.
+is durable and reviewable. At that point a fresh capped run was still needed;
+the acceptance claim remained pending until the evidence below.
+
+## Current-revision live acceptance run
+
+Run [49175361108](https://github.com/LangGOAP/LangGOAP/actions/runs/49175361108)
+completed the pre-registered 10/10 pairs at $0.7683069 under its $0.85 cap.
+The optimizer selected the feasible simulated-front policy
+`preferred_search=ddg`, deterministic comparison, and two extraction workers;
+the hand baseline was the same LangGOAP graph with Tavily, LLM comparison, and
+one extraction worker. Both arms succeeded in all ten pairs. Each arm produced
+30/30 scoreable findings across the three frozen ticker-quarter cases; all EPS
+values and verdicts were correct, and all 30 citations per arm matched a frozen
+reference URL. Pair order alternated.
+
+The paired gate **passed**. Candidate mean cost was $0.03574728 versus
+$0.03580341 for baseline (difference -$0.00005613, 95% CI
+[-$0.00005931, -$0.00005259]); candidate p95 elapsed time was 5.482 s versus
+7.507 s (difference -2.025 s, 95% CI [-2.203, -1.941]). Success and factual
+accuracy were 1.0 in both arms, with no measured regressions. The optimizer
+trials, summary, and paired records are committed under
+[`evaluations/codex-321-live/run-49175361108/`](evaluations/codex-321-live/run-49175361108/).
+
+Interpret the result narrowly: the ten repetitions cover three unique
+ticker-quarter cases, so they support this benchmarked comparison but do not
+establish accuracy on a broader research workload. Also, DDG failed during
+calibration for one of three ticker requests, and the candidate fell back to
+Tavily in all ten live runs. The run validates the selected end-to-end policy
+with its fallback, not a DDG search-speed or DDG accuracy advantage. The measured
+latency improvement is consistent with parallel extraction and deterministic
+comparison. No provider-specific advantage is claimed.
