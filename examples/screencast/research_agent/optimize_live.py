@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from langchain_openai import ChatOpenAI
 
@@ -375,6 +376,65 @@ def _extract_batch(
         return dict(zip(tickers, earnings))
 
 
+def _accuracy_diagnostics(pairs_path: Path) -> list[str]:
+    """Summarize scoreability and cited hosts by arm and ticker for audit logs."""
+    stats: dict[tuple[str, str], dict[str, Any]] = {}
+    with pairs_path.open(encoding="utf-8") as pairs_file:
+        for line in pairs_file:
+            pair = json.loads(line)
+            for arm in ("baseline", "candidate"):
+                for finding in pair.get(arm, {}).get("citation_checks", []):
+                    ticker = str(finding.get("ticker") or "unknown")
+                    values = stats.setdefault(
+                        (arm, ticker),
+                        {
+                            "findings": 0,
+                            "scorable": 0,
+                            "matched_urls": 0,
+                            "eps_values": set(),
+                            "hosts": set(),
+                        },
+                    )
+                    values["findings"] += 1
+                    values["scorable"] += int(bool(finding.get("scorable")))
+                    values["matched_urls"] += int(
+                        bool(finding.get("matching_reference_urls"))
+                    )
+                    values["eps_values"].add(
+                        (
+                            finding.get("quarter"),
+                            finding.get("eps_basis"),
+                            finding.get("eps_reported"),
+                            finding.get("eps_consensus"),
+                        )
+                    )
+                    values["hosts"].update(
+                        urlsplit(str(url)).netloc.lower()
+                        for url in finding.get("cited_urls", [])
+                        if urlsplit(str(url)).netloc
+                    )
+
+    lines: list[str] = []
+    for (arm, ticker), values in sorted(stats.items()):
+        eps_records = [
+            {
+                "quarter": quarter,
+                "basis": basis,
+                "reported": reported,
+                "consensus": consensus,
+            }
+            for quarter, basis, reported, consensus in sorted(
+                values["eps_values"], key=str
+            )
+        ]
+        lines.append(
+            f"{arm} {ticker}: {values['scorable']}/{values['findings']} scorable; "
+            f"{values['matched_urls']}/{values['findings']} with a reference URL; "
+            f"EPS records={eps_records!r}; cited hosts={sorted(values['hosts'])!r}"
+        )
+    return lines
+
+
 def main() -> None:
     # Simulated failure warnings are expected in the outage scenario.
     langgoap.set_log_level("CRITICAL")
@@ -604,6 +664,9 @@ def main() -> None:
         f"spend=${summary['total_measured_spend_usd']:.4f}/"
         f"${summary['max_spend_usd']:.2f}; stop={summary['stopped_reason']}"
     )
+    print("Factual accuracy diagnostics:")
+    for line in _accuracy_diagnostics(Path(summary["pairs_path"])):
+        print(f"- {line}")
     print(
         f"Pareto gate: {summary['pareto_gate']['status']} — {summary['pareto_gate']['reason']}"
     )

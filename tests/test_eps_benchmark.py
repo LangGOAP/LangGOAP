@@ -13,6 +13,7 @@ from examples.screencast.research_agent.shared.tickers import TICKER_HINTS
 from examples.screencast.research_agent.shared.tools import (
     _benchmark_domains,
     _earnings_search_query,
+    _flatten_tavily,
     build_research_tools,
 )
 
@@ -132,3 +133,50 @@ def test_live_query_pins_the_frozen_period_and_reference_urls() -> None:
         in [source["url"] for source in benchmark["reference_sources"]]
         for benchmark in EPS_BENCHMARK.values()
     )
+
+
+def test_flatten_tavily_includes_bounded_raw_page_content() -> None:
+    flattened = _flatten_tavily(
+        {
+            "results": [
+                {
+                    "title": "Apple earnings",
+                    "content": "EPS was $2.10 against $1.99 consensus.",
+                    "raw_content": ("page text " + "x" * 2_000 + "must be truncated"),
+                }
+            ]
+        }
+    )
+
+    assert "EPS was $2.10 against $1.99 consensus." in flattened
+    assert "Page text: page text" in flattened
+    assert "must be truncated" not in flattened
+
+
+def test_tavily_search_requests_raw_markdown_for_frozen_sources(
+    monkeypatch: Any,
+) -> None:
+    import tavily
+
+    captured: dict[str, Any] = {}
+
+    class FakeClient:
+        def __init__(self, *, api_key: str) -> None:
+            assert api_key == "test-key"
+
+        def search(self, **kwargs: Any) -> dict[str, Any]:
+            captured.update(kwargs)
+            return {"results": []}
+
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
+    monkeypatch.setattr(tavily, "TavilyClient", FakeClient)
+    tools = build_research_tools(
+        llm=object(),  # type: ignore[arg-type]
+        meter=CostMeter(world_state={}),
+    ).callables
+
+    tools["tavily_search"]("AAPL")
+
+    assert captured["include_raw_content"] == "markdown"
+    assert captured["include_domains"] == ["apnews.com"]
+    assert captured["include_domains_mode"] == "restrict"

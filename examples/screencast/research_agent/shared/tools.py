@@ -27,6 +27,7 @@ from examples.screencast.research_agent.shared.tickers import TICKER_HINTS
 _DDG_REQUEST_TIMEOUT_S = 3
 _DDG_ATTEMPTS = 1
 _DDG_BACKOFF_S = 0.25
+_TAVILY_RAW_CONTENT_CHARS = 1_500
 
 
 class TavilyUnauthorized(RuntimeError):
@@ -81,6 +82,7 @@ def build_research_tools(
                 search_options = {
                     "include_domains": domains,
                     "include_domains_mode": "restrict",
+                    "include_raw_content": "markdown",
                 }
             resp = client.search(
                 query=_earnings_search_query(ticker),
@@ -306,6 +308,11 @@ def _flatten_tavily(resp: dict[str, Any]) -> str:
     for item in resp.get("results", [])[:3]:
         title = item.get("title") or ""
         content = item.get("content") or ""
+        raw_content = item.get("raw_content") or ""
+        if raw_content:
+            content = (
+                f"{content}\nPage text: {str(raw_content)[:_TAVILY_RAW_CONTENT_CHARS]}"
+            )
         parts.append(f"{title}: {content}")
     return " | ".join(parts) or str(resp.get("answer") or "")
 

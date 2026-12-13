@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,6 +12,7 @@ from examples.screencast.research_agent.optimize_live import (
     EXTRACTION_WORKERS,
     GOAL,
     START,
+    _accuracy_diagnostics,
     _catalog,
     _extract_batch,
     _extraction_action_name,
@@ -130,6 +132,50 @@ def test_extraction_batch_rejects_invalid_workers_and_accepts_empty_cohorts() ->
 
     assert _extract_batch([], {}, lambda *_: {}, 2) == {}
     assert EXTRACTION_WORKERS == (1, 2, 4)
+
+
+def test_accuracy_diagnostics_report_scoreability_values_and_cited_hosts(
+    tmp_path: Any,
+) -> None:
+    pairs_path = tmp_path / "pairs.jsonl"
+    pair = {
+        "baseline": {
+            "citation_checks": [
+                {
+                    "ticker": "AAPL",
+                    "quarter": "FY2026 Q4",
+                    "eps_basis": "GAAP diluted",
+                    "eps_reported": 2.1,
+                    "eps_consensus": None,
+                    "scorable": False,
+                    "matching_reference_urls": [],
+                    "cited_urls": ["https://apnews.com/article/example"],
+                }
+            ]
+        },
+        "candidate": {
+            "citation_checks": [
+                {
+                    "ticker": "AAPL",
+                    "quarter": "FY2026 Q4",
+                    "eps_basis": "GAAP diluted",
+                    "eps_reported": 2.1,
+                    "eps_consensus": 1.99,
+                    "scorable": True,
+                    "matching_reference_urls": ["https://apnews.com/article/example"],
+                    "cited_urls": ["https://apnews.com/article/example"],
+                }
+            ]
+        },
+    }
+    pairs_path.write_text(json.dumps(pair) + "\n", encoding="utf-8")
+
+    lines = _accuracy_diagnostics(pairs_path)
+
+    assert "baseline AAPL: 0/1 scorable; 0/1 with a reference URL" in lines[0]
+    assert "'consensus': None" in lines[0]
+    assert "cited hosts=['apnews.com']" in lines[0]
+    assert "candidate AAPL: 1/1 scorable; 1/1 with a reference URL" in lines[1]
 
 
 def test_calibration_falls_back_to_tavily_when_ddg_has_no_results(
