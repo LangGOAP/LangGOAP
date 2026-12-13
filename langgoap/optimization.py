@@ -40,7 +40,7 @@ import random
 import warnings
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from langgoap._sansio import Steps, drive_async, drive_sync, ok
 from langgoap.actions import ActionSpec
@@ -71,7 +71,7 @@ __all__ = [
 ]
 
 #: The metrics a search can optimise, with their direction.
-OBJECTIVES: Mapping[str, str] = {
+OBJECTIVES: Mapping[str, Literal["minimize", "maximize"]] = {
     "success_rate": "maximize",
     "cost_per_success": "minimize",
     "mean_cost": "minimize",
