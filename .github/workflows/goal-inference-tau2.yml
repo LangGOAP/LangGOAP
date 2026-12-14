@@ -64,7 +64,7 @@ jobs:
           echo "exit_code=$result" >> "$GITHUB_OUTPUT"
           exit 0
 
-      - name: Commit the sanitized task-level result to the selected branch
+      - name: Commit the results and recorded conversations to the selected branch
         if: always()
         shell: bash
         run: |
@@ -75,7 +75,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           find "$LIVE_EVIDENCE_DIR" -type f \
-            \( -name summary.json -o -name tasks.jsonl \) -print0 \
+            \( -name summary.json -o -name tasks.jsonl -o -name '*.jsonl.zst' \) -print0 \
             | xargs -0 -r git add -f --
           git commit -m "docs(research): record tau2 goal-inference run ${GITHUB_RUN_ID}"
           git push origin "HEAD:${GITHUB_REF_NAME}"

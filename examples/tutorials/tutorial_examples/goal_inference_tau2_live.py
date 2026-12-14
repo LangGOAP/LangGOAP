@@ -3,6 +3,11 @@
 This is an opt-in live evaluation. It uses the pinned τ²-bench package's
 retail environment and user simulator, while the agent itself is a one-node
 LangGraph that delegates tool calls to the τ² orchestrator.
+
+Every model call of a live run, the agent's and the simulated user's, is
+recorded with LLMTivo in ``conversations/`` beside the results, one tape per
+task.  ``--replay-from <evaluation directory>`` runs the evaluation again from
+those tapes, without network or key, to rescore a run after a harness fix.
 """
 
 from __future__ import annotations
@@ -16,7 +21,8 @@ import os
 import platform
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,10 +56,15 @@ RECORD_KEYS = {"order": "order_id", "user": "user_id"}
 AGENT_MODEL = "gpt-4o-mini"
 USER_MODEL = "openai/gpt-4o-mini"
 MAX_RESPONSE_TOKENS = 512
+CONVERSATIONS = "conversations"
 
 
 class _BudgetStop(RuntimeError):
     pass
+
+
+class _ReplayError(RuntimeError):
+    """A replay and its recording disagree, so its scores mean nothing."""
 
 
 def _call_reserve_usd(prompt: Any, model_name: str) -> float:
@@ -427,6 +438,66 @@ def _build_agent_class(
     return agent
 
 
+@contextmanager
+def _recorded_conversation(
+    directory: Path, task_id: str, *, replay: bool
+) -> Iterator[None]:
+    """Record one task's model calls to a tape, or answer them from it.
+
+    Each call is written as it is made, so a run that dies keeps what it paid
+    for.  A replay reaches no network, and raises when the block asks anything
+    the tape does not answer, or stops before its end: the harness turns a
+    task's exceptions into a result, which would hide both.
+    """
+    from llmtivo import FileStore, Mode, Recorder
+    from llmtivo.guard import blocked_network
+    from llmtivo.intercept import patched
+    from llmtivo.langchain import patched_langchain
+    from llmtivo.litellm import RESPONSE_CODEC, litellm_request
+    from tau2.utils import llm_utils
+
+    store, name = FileStore(directory), f"task-{task_id}"
+    if replay and not store.exists(name):
+        raise _ReplayError(f"No recording of task {task_id} in {directory}")
+    recorder = Recorder(store, name, mode=Mode.REPLAY if replay else Mode.RECORD)
+    blocked: list[Exception] = []
+    failure: Exception | None = None
+    with ExitStack() as stack:
+        if replay:
+            stack.enter_context(
+                blocked_network(on_block=lambda _, error: blocked.append(error))
+            )
+        # τ² imports LiteLLM's ``completion`` by name, so patching it in the
+        # litellm module would not reach the user simulator.
+        stack.enter_context(
+            patched(
+                llm_utils,
+                "completion",
+                recorder,
+                build_request=litellm_request,
+                codec=RESPONSE_CODEC,
+            )
+        )
+        stack.enter_context(patched_langchain(recorder))
+        try:
+            yield
+        except Exception as exc:
+            if not replay:
+                raise
+            failure = exc  # the recorded run's own failure, or the replay's?
+    if replay and (problems := [*recorder.violations, *blocked]):
+        raise _ReplayError(
+            f"The replay of task {task_id} left the recording: {problems[0]}"
+        ) from problems[0]
+    if replay and not recorder.all_played:
+        raise _ReplayError(
+            f"The replay of task {task_id} ended with {recorder.unplayed} calls of "
+            "the recording unused"
+        ) from failure
+    if failure is not None:
+        raise failure
+
+
 def _run() -> int:
     from loguru import logger
     from tau2.evaluator.evaluator import EvaluationType
@@ -444,10 +515,20 @@ def _run() -> int:
     )
     parser.add_argument("--agent-model", default=AGENT_MODEL)
     parser.add_argument("--user-model", default=USER_MODEL)
+    parser.add_argument(
+        "--replay-from",
+        type=Path,
+        help="rescore the recorded conversations of this evaluation directory, "
+        "without calling a model",
+    )
     args = parser.parse_args()
     if not 0 < args.max_spend_usd <= 5:
         parser.error("--max-spend-usd must be greater than 0 and at most 5")
-    if not os.environ.get("OPENAI_API_KEY"):
+    replay = args.replay_from is not None
+    if replay:
+        # The client wants a key to be built; a replay never sends it.
+        os.environ["OPENAI_API_KEY"] = "replay"
+    elif not os.environ.get("OPENAI_API_KEY"):
         parser.error("OPENAI_API_KEY is required for this live run")
     if args.agent_model != AGENT_MODEL or args.user_model != USER_MODEL:
         parser.error("The preregistered run freezes both models to gpt-4o-mini")
@@ -486,6 +567,11 @@ def _run() -> int:
 
     meter_state: dict[str, Any] = {}
     meter = CostMeter(meter_state)
+    output = args.output_dir / datetime.now(timezone.utc).strftime(
+        "evaluation-%Y%m%dT%H%M%SZ"
+    )
+    output.mkdir(parents=True, exist_ok=False)
+    conversations = (args.replay_from if replay else output) / CONVERSATIONS
     runs: list[_TaskRun] = []
     spend_state = {"user_cost_usd": 0.0}
     for task in tasks:
@@ -564,13 +650,18 @@ def _run() -> int:
         tau2_reward = None
         agent_cost_before = meter.snapshot()["total_cost_usd"]
         try:
-            result = run_simulation(orchestrator, evaluation_type=EvaluationType.ALL)
+            with _recorded_conversation(conversations, str(task.id), replay=replay):
+                result = run_simulation(
+                    orchestrator, evaluation_type=EvaluationType.ALL
+                )
             reward = getattr(result.reward_info, "reward", None)
             tau2_reward = None if reward is None else float(reward)
             executed = _changed(initial, _fact_records(env.tools.db))
             observed = _observed_trace(agent.final_state or [])
             user_cost = spend_state["user_cost_usd"] - user_cost_before
             status = "completed"
+        except _ReplayError:
+            raise
         except _BudgetStop as exc:
             error = str(exc)
             observed = _observed_trace(agent.final_state or [], error=error)
@@ -633,12 +724,9 @@ def _run() -> int:
     catalog = distill_actions(traces)
     report = infer_goals(traces, candidates=catalog, min_support=1)
     aggregate, rows = _score(runs, report, catalog)
-    output = args.output_dir / datetime.now(timezone.utc).strftime(
-        "evaluation-%Y%m%dT%H%M%SZ"
-    )
-    output.mkdir(parents=True, exist_ok=False)
     summary = {
         "protocol": prereg["protocol"],
+        "replayed_from": str(args.replay_from) if replay else None,
         "registered_at": prereg["registered_at"],
         "source": expected_source,
         "tau2_version": tau2_version,
