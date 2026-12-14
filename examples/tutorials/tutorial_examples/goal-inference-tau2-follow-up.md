@@ -1,6 +1,7 @@
 # τ² Goal Inference Follow-up Protocol
 
-Status: first preregistered live run completed; acceptance bars were not met.
+Status: the first preregistered live run is invalid (a harness bug, below); a valid
+run is still needed.
 The existing four scripted retail conversations remain too small to accept
 the 0.90 precision and recall bars.
 
@@ -80,13 +81,22 @@ recall 0.667. Against agent-executed changes, the diagnostic is precision
 changes, but omit two of nine changed facts and do not establish reference
 correctness.
 
-The first live preregistered run evaluated all 20 registered task IDs and is
+The first live preregistered run covered all 20 registered task IDs and is
 committed at
 `research/live-evaluations/goal-inference-tau2/run-49208070519/evaluation-20261214T035941Z/`.
-It produced 1 inferred goal against 92 reference target facts: 0 hits,
-precision 0.0, and recall 0.0. Six tasks were scoreable; the other 14 remain
-listed as unscoreable and are retained as misses in the fixed task and fact
-denominators. Two reference replay actions raised errors. The goal was
-plannable, and no goal was proposed for no-change tasks, but those checks do
-not compensate for the failed accuracy bars. Total recorded model spend was
-$0.20816145. This is a formal null result, not a pass; issue #322 remains open.
+It recorded 1 inferred goal and 0 hits against 92 reference target facts, with
+14 tasks marked unscoreable, at a model spend of $0.20816145.
+
+**That run is invalid: it neither passes nor fails the bars.** The harness built
+its messages without ids, and the trace reader told such messages apart by
+their text alone. Tool-calling messages are usually empty text, so all but the
+first in a conversation were dropped, and their tool results with them.
+Inference never saw most of what the agent did. Tasks 44 and 61, for example,
+earned full τ² reward, yet their orders are missing from the observed trace and
+they are marked unscoreable. The run did not save its messages, so it cannot be
+rescored. Its artifacts stay committed unchanged as a record of the failure.
+
+Both causes are fixed and tested offline. Issue #322 remains open until a new
+run of the same registered tasks, with the same bars, is recorded. That run
+will not be the first look at these tasks, but nothing about inference was
+tuned on them: the fixes only stop messages from being dropped.

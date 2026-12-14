@@ -1486,7 +1486,13 @@ class _Message:
             return ("tool", self.tool_call_id)
         if self.id:
             return self.id
-        return (self.type, json.dumps(self.content, sort_keys=True, default=repr))
+        # Tool-calling messages are usually all empty text, so the calls
+        # tell them apart.
+        calls = [c.get("id") or [c.get("name"), c.get("args")] for c in self.tool_calls]
+        return (
+            self.type,
+            json.dumps([self.content, calls], sort_keys=True, default=repr),
+        )
 
 
 #: Message class names in LangChain's serialized (``lc``) form.

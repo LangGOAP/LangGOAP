@@ -168,6 +168,41 @@ def _conversation() -> list[BaseMessage]:
     ]
 
 
+class TestMessagesWithoutIds:
+    def test_calls_in_messages_with_the_same_text_stay_apart(self) -> None:
+        """A model's tool-calling messages are usually all empty text."""
+        messages = [
+            HumanMessage("cancel my order"),
+            AIMessage(
+                "", tool_calls=[{"name": "lookup", "args": {"order": "1"}, "id": "c0"}]
+            ),
+            ToolMessage("pending", tool_call_id="c0"),
+            AIMessage(
+                "", tool_calls=[{"name": "cancel", "args": {"order": "1"}, "id": "c1"}]
+            ),
+            ToolMessage("cancelled", tool_call_id="c1"),
+        ]
+        trace = Trace({}, (TraceStep("agent", {}, {"messages": messages}),), {})
+        steps = tool_steps(trace, respond=None)
+        assert [(s.tool, s.result) for s in steps] == [
+            ("lookup", "pending"),
+            ("cancel", "cancelled"),
+        ]
+
+    def test_a_message_seen_twice_is_still_one_message(self) -> None:
+        call = AIMessage("", tool_calls=[{"name": "lookup", "args": {}, "id": "c0"}])
+        result = ToolMessage("pending", tool_call_id="c0")
+        trace = Trace(
+            {},
+            (
+                TraceStep("agent", {}, {"messages": [call]}),
+                TraceStep("tools", {"messages": [call]}, {"messages": [result]}),
+            ),
+            {},
+        )
+        assert [s.tool for s in tool_steps(trace, respond=None)] == ["lookup"]
+
+
 class TestMessageForms:
     @pytest.mark.parametrize(
         "encode",

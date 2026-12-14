@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import json
+import sys
+from dataclasses import dataclass, field
+from types import ModuleType
+from typing import Any
+
+import pytest
 
 from examples.tutorials.tutorial_examples.goal_inference_tau2_live import (
     PREREGISTRATION,
     _changed,
+    _lc_messages,
+    _observed_trace,
     _score,
     _TaskRun,
 )
@@ -115,7 +123,7 @@ def test_state_deletions_are_counted_as_reference_changes() -> None:
     assert _changed({"order_note[#1]": "old"}, {}) == {"order_note[#1]": None}
 
 
-def test_unscoreable_task_counts_as_a_miss_in_the_twenty_task_denominator() -> None:
+def test_incomplete_twenty_task_run_cannot_pass_with_high_point_scores() -> None:
     runs = [
         _TaskRun(
             task_id=str(index),
@@ -149,4 +157,100 @@ def test_unscoreable_task_counts_as_a_miss_in_the_twenty_task_denominator() -> N
     assert aggregate["precision"] == 1.0
     assert aggregate["recall"] == 0.95
     assert aggregate["scoreable_task_count"] == 19
-    assert aggregate["pass"] is True
+    assert aggregate["pass"] is False
+
+
+@dataclass
+class _Call:
+    """The fields of a τ² ``ToolCall`` the harness reads."""
+
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass
+class _Said:
+    content: str | None = None
+    tool_calls: list[_Call] | None = None
+
+
+class _UserSaid(_Said):
+    pass
+
+
+class _SystemSaid(_Said):
+    pass
+
+
+@dataclass
+class _Returned:
+    id: str
+    content: str
+    error: bool = False
+
+
+@dataclass
+class _ReturnedMany:
+    tool_messages: list[_Returned] = field(default_factory=list)
+
+
+@pytest.fixture
+def tau2_messages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand in for τ²'s message classes; τ² is installed only for live runs."""
+    module = ModuleType("tau2.data_model.message")
+    for name, cls in {
+        "AssistantMessage": _Said,
+        "UserMessage": _UserSaid,
+        "SystemMessage": _SystemSaid,
+        "ToolMessage": _Returned,
+        "MultiToolMessage": _ReturnedMany,
+    }.items():
+        setattr(module, name, cls)
+    monkeypatch.setitem(sys.modules, "tau2", ModuleType("tau2"))
+    monkeypatch.setitem(sys.modules, "tau2.data_model", ModuleType("tau2.data_model"))
+    monkeypatch.setitem(sys.modules, "tau2.data_model.message", module)
+
+
+def _conversation() -> list[Any]:
+    order = {"order_id": "#1", "status": "pending"}
+    other = {"order_id": "#2", "status": "delivered"}
+    cancelled = {**order, "status": "cancelled", "cancel_reason": "no longer needed"}
+    return [
+        _UserSaid("yes"),
+        _Said(
+            tool_calls=[
+                _Call("c0", "get_order_details", {"order_id": "#1"}),
+                _Call("c1", "get_order_details", {"order_id": "#2"}),
+            ]
+        ),
+        _ReturnedMany(
+            [_Returned("c0", json.dumps(order)), _Returned("c1", json.dumps(other))]
+        ),
+        _Said("Cancel it?"),
+        _UserSaid("yes"),
+        _Said(tool_calls=[_Call("c2", "cancel_pending_order", {"order_id": "#1"})]),
+        _Returned("c2", json.dumps(cancelled)),
+        _Said("Done."),
+    ]
+
+
+@pytest.mark.usefixtures("tau2_messages")
+def test_every_tool_call_of_a_conversation_is_observed() -> None:
+    trace = _observed_trace(_conversation())
+    assert [step.node for step in trace.steps] == [
+        "get_order_details",
+        "get_order_details",
+        "cancel_pending_order",
+    ]
+    assert trace.final["order_status[#1]"] == "cancelled"
+    assert trace.final["order_cancel_reason[#1]"] == "no longer needed"
+    assert trace.final["order_status[#2]"] == "delivered"
+
+
+@pytest.mark.usefixtures("tau2_messages")
+def test_messages_have_unique_ids_that_stay_put_as_the_conversation_grows() -> None:
+    conversation = _conversation()
+    ids = [m.id for m in _lc_messages(conversation)]
+    assert None not in ids and len(set(ids)) == len(ids) == 9
+    assert [m.id for m in _lc_messages(conversation[:5])] == ids[:6]
