@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `tool_steps` and everything built on it (`distill_tool_actions`, `observed_records`) no longer drop tool calls when messages have no ids. Such messages were told apart by their text alone, so a conversation's tool-calling messages, which are usually empty text, collapsed into the first one (#322).
 - OTel trace-import tests parse LangSmith versions with PEP 440 semantics, including prereleases, and flush the LangSmith client once after capturing the queued invocations.
 
 ### Added

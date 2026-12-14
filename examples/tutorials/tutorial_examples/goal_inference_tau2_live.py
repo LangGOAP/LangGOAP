@@ -288,6 +288,7 @@ def _score(
         "recall_bar": 0.9,
         "pass": (
             len(runs) >= 20
+            and scoreable_task_count == 20
             and precision >= 0.9
             and recall >= 0.9
             and not unplannable
@@ -309,14 +310,17 @@ def _lc_messages(messages: Sequence[Any]) -> list[AnyMessage]:
         SystemMessage as TauSystemMessage,
     )
 
+    # Without ids, messages with the same text ("yes") count as one message when
+    # the trace is read.  The history only grows, so a position is a stable id.
     result: list[AnyMessage] = []
     for message in messages:
+        message_id = f"tau2-{len(result)}"
         if isinstance(message, MultiToolMessage):
             result.extend(_lc_messages(message.tool_messages))
         elif isinstance(message, TauSystemMessage):
             continue
         elif isinstance(message, UserMessage):
-            result.append(HumanMessage(content=message.content or ""))
+            result.append(HumanMessage(content=message.content or "", id=message_id))
         elif isinstance(message, AssistantMessage):
             calls = [
                 {
@@ -326,12 +330,17 @@ def _lc_messages(messages: Sequence[Any]) -> list[AnyMessage]:
                 }
                 for call in message.tool_calls or []
             ]
-            result.append(AIMessage(content=message.content or "", tool_calls=calls))
+            result.append(
+                AIMessage(
+                    content=message.content or "", tool_calls=calls, id=message_id
+                )
+            )
         elif isinstance(message, ToolMessage):
             result.append(
                 LangChainToolMessage(
                     content=message.content or "",
                     tool_call_id=message.id,
+                    id=f"tau2-tool-{message.id}",
                     status="error" if message.error else "success",
                 )
             )
