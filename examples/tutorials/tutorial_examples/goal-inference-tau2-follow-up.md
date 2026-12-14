@@ -1,7 +1,7 @@
 # τ² Goal Inference Follow-up Protocol
 
-Status: preregistered follow-up; data collection is not complete. The existing
-four scripted retail conversations are not an adequate sample for accepting
+Status: first preregistered live run completed; acceptance bars were not met.
+The existing four scripted retail conversations remain too small to accept
 the 0.90 precision and recall bars.
 
 ## Question and fixed decision rule
@@ -78,5 +78,15 @@ change state. Against reference actions it remains at precision 0.857 and
 recall 0.667. Against agent-executed changes, the diagnostic is precision
 1.000 and recall 0.778. This shows the recognized goals fit the executed
 changes, but omit two of nine changed facts and do not establish reference
-correctness. The 20-task sample is registered, but no run or task-level
-results artifact exists yet, so issue #322 remains open.
+correctness.
+
+The first live preregistered run evaluated all 20 registered task IDs and is
+committed at
+`research/live-evaluations/goal-inference-tau2/run-49208070519/evaluation-20261214T035941Z/`.
+It produced 1 inferred goal against 92 reference target facts: 0 hits,
+precision 0.0, and recall 0.0. Six tasks were scoreable; the other 14 remain
+listed as unscoreable and are retained as misses in the fixed task and fact
+denominators. Two reference replay actions raised errors. The goal was
+plannable, and no goal was proposed for no-change tasks, but those checks do
+not compensate for the failed accuracy bars. Total recorded model spend was
+$0.20816145. This is a formal null result, not a pass; issue #322 remains open.
