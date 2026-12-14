@@ -1,0 +1,94 @@
+name: τ² goal-inference evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_spend_usd:
+        description: Maximum combined agent and user-simulator API spend
+        required: true
+        type: choice
+        options:
+          - "2"
+          - "5"
+        default: "5"
+
+permissions:
+  contents: write
+
+jobs:
+  tau2-goal-inference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      TAU2_SOURCE_DIR: ${{ runner.temp }}/tau2-bench-101
+      TAU2_DATA_DIR: ${{ runner.temp }}/tau2-bench-101/data
+      LIVE_EVIDENCE_DIR: research/live-evaluations/goal-inference-tau2/run-${{ github.run_id }}
+    steps:
+      - name: Check out selected ref
+        uses: actions/checkout@v7
+
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: latest
+
+      - run: uv python install 3.12
+
+      - name: Install LangGOAP dependencies
+        run: uv sync
+
+      - name: Fetch and verify pinned τ²-bench source and data
+        shell: bash
+        run: |
+          git clone --depth 1 --branch v1.0.1 \
+            https://github.com/sierra-research/tau2-bench.git "$TAU2_SOURCE_DIR"
+          test "$(git -C "$TAU2_SOURCE_DIR" rev-parse HEAD)" = \
+            fc0055dc4e0a316c3f83133267fbd6faaa770992
+          uv pip install --python .venv/bin/python -e "$TAU2_SOURCE_DIR"
+
+      - name: Require the configured provider key
+        run: test -n "$OPENAI_API_KEY"
+
+      - name: Run the preregistered evaluation
+        id: evaluation
+        shell: bash
+        run: |
+          set +e
+          uv run python -m examples.tutorials.tutorial_examples.goal_inference_tau2_live \
+            --max-spend-usd "${{ inputs.max_spend_usd }}" \
+            --output-dir "$LIVE_EVIDENCE_DIR"
+          result=$?
+          echo "exit_code=$result" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Commit the sanitized task-level result to the selected branch
+        if: always()
+        shell: bash
+        run: |
+          if [ ! -f "$LIVE_EVIDENCE_DIR/summary.json" ]; then
+            echo "No summary was produced; preserving the failed workflow log."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f "$LIVE_EVIDENCE_DIR/summary.json" "$LIVE_EVIDENCE_DIR/tasks.jsonl"
+          git commit -m "docs(research): record tau2 goal-inference run ${GITHUB_RUN_ID}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Upload the run artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tau2-goal-inference-${{ github.run_id }}
+          path: ${{ env.LIVE_EVIDENCE_DIR }}/
+          if-no-files-found: warn
+
+      - name: Enforce the preregistered pass criteria
+        if: always()
+        shell: bash
+        run: |
+          if [ "${{ steps.evaluation.outputs.exit_code }}" != "0" ]; then
+            echo "Evaluation did not pass; see the committed task-level summary."
+            exit 1
+          fi

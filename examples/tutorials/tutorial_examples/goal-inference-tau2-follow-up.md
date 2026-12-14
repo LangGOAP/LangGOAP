@@ -22,6 +22,34 @@ task IDs and source fixture revision before running inference. If fewer than
 20 tasks can be replayed faithfully, report the run as exploratory and do not
 make a pass/fail claim.
 
+The first follow-up sample is preregistered in
+`data/goal_inference_tau2_preregistered.json`: 20 task IDs drawn from the full
+114-task retail set with `random.Random(328)`, including no-change and handoff
+cases. It pins τ²-bench v1.0.1 and both source data blobs. Do not replace tasks
+after inspecting their traces or outcomes.
+
+The preregistered design keeps refunds and other changes outside the learned
+catalog visible in the reference-target denominator. They are reported per
+task as `reference_target_outside_catalog`; they must not be silently removed
+from recall to make the threshold pass. A successful result must therefore
+show the catalog can represent at least 90% of reference changes while every
+inferred goal remains plannable.
+
+Run the live harness with the pinned τ² source checkout and its bundled data:
+
+```bash
+git clone --depth 1 --branch v1.0.1 https://github.com/sierra-research/tau2-bench.git /tmp/tau2-bench-101
+uv pip install --python .venv/bin/python -e /tmp/tau2-bench-101
+export TAU2_DATA_DIR=/tmp/tau2-bench-101/data
+uv run python -m examples.tutorials.tutorial_examples.goal_inference_tau2_live \
+  --max-spend-usd 5 \
+  --output-dir research/live-evaluations/goal-inference-tau2/manual
+```
+
+The manual GitHub Actions workflow performs the same pinned install and commits
+the sanitized `summary.json` and `tasks.jsonl` to the selected branch. A run
+that stops early is retained as a null result; it does not pass the bars.
+
 ## Error attribution and reporting
 
 For each task, record the reference-action target, successful agent writes,
@@ -49,5 +77,5 @@ change state. Against reference actions it remains at precision 0.857 and
 recall 0.667. Against agent-executed changes, the diagnostic is precision
 1.000 and recall 0.778. This shows the recognized goals fit the executed
 changes, but omit two of nine changed facts and do not establish reference
-correctness. No 20-task run or machine-readable multi-task artifact is checked
-in yet, so issue #322 remains open.
+correctness. The 20-task sample is registered, but no run or task-level
+results artifact exists yet, so issue #322 remains open.
