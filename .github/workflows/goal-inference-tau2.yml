@@ -21,8 +21,6 @@ jobs:
     timeout-minutes: 90
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      TAU2_SOURCE_DIR: ${{ runner.temp }}/tau2-bench-101
-      TAU2_DATA_DIR: ${{ runner.temp }}/tau2-bench-101/data
       LIVE_EVIDENCE_DIR: research/live-evaluations/goal-inference-tau2/run-${{ github.run_id }}
     steps:
       - name: Check out selected ref
@@ -41,6 +39,10 @@ jobs:
       - name: Fetch and verify pinned τ²-bench source and data
         shell: bash
         run: |
+          export TAU2_SOURCE_DIR="$RUNNER_TEMP/tau2-bench-101"
+          export TAU2_DATA_DIR="$TAU2_SOURCE_DIR/data"
+          echo "TAU2_SOURCE_DIR=$TAU2_SOURCE_DIR" >> "$GITHUB_ENV"
+          echo "TAU2_DATA_DIR=$TAU2_DATA_DIR" >> "$GITHUB_ENV"
           git clone --depth 1 --branch v1.0.1 \
             https://github.com/sierra-research/tau2-bench.git "$TAU2_SOURCE_DIR"
           test "$(git -C "$TAU2_SOURCE_DIR" rev-parse HEAD)" = \
