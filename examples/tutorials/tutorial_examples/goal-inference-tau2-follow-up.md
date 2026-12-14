@@ -39,6 +39,7 @@ Run the live harness with the pinned τ² source checkout and its bundled data:
 
 ```bash
 git clone --depth 1 --branch v1.0.1 https://github.com/sierra-research/tau2-bench.git /tmp/tau2-bench-101
+uv sync
 uv pip install --python .venv/bin/python -e /tmp/tau2-bench-101
 export TAU2_DATA_DIR=/tmp/tau2-bench-101/data
 uv run python -m examples.tutorials.tutorial_examples.goal_inference_tau2_live \

@@ -15,6 +15,7 @@ import math
 import os
 import platform
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -105,6 +106,7 @@ class _TaskRun:
     cost_usd: float
     user_cost_usd: float
     tau2_reward: float | None
+    reference_action_errors: tuple[str, ...] = ()
 
 
 def _git_blob_sha(path: Path) -> str:
@@ -230,6 +232,7 @@ def _score(
                 "status": run.status,
                 "error": run.error,
                 "reference_target": expected,
+                "reference_action_errors": list(run.reference_action_errors),
                 "reference_target_outside_catalog": {
                     key: value
                     for key, value in expected.items()
@@ -258,12 +261,16 @@ def _score(
         else (1.0 if executed_targets == 0 else 0.0)
     )
     diagnostic_recall = executed_hits / executed_targets if executed_targets else 1.0
+    scoreable_task_count = sum(run.status == "completed" for run in runs)
     aggregate = {
         "task_count": len(runs),
-        "scoreable_task_count": sum(run.status == "completed" for run in runs),
+        "scoreable_task_count": scoreable_task_count,
         "unscoreable_task_ids": [
             run.task_id for run in runs if run.status != "completed"
         ],
+        "reference_action_error_count": sum(
+            len(run.reference_action_errors) for run in runs
+        ),
         "precision": precision,
         "recall": recall,
         "hits": hits,
@@ -281,6 +288,7 @@ def _score(
         "recall_bar": 0.9,
         "pass": (
             len(runs) >= 20
+            and scoreable_task_count == 20
             and precision >= 0.9
             and recall >= 0.9
             and not unplannable
@@ -412,10 +420,14 @@ def _build_agent_class(
 
 
 def _run() -> int:
+    from loguru import logger
     from tau2.evaluator.evaluator import EvaluationType
     from tau2.orchestrator.orchestrator import Orchestrator
     from tau2.runner import build_environment, build_user, get_tasks, run_simulation
     from tau2.utils.utils import DATA_DIR
+
+    logger.remove()
+    logger.add(sys.stderr, level="WARNING")
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-spend-usd", type=float, required=True)
@@ -475,9 +487,22 @@ def _run() -> int:
         initial = _fact_records(initial_env.tools.db)
         reference_env = build_environment("retail")
         reference_tools = {tool.name: tool for tool in reference_env.get_tools()}
+        reference_action_errors: list[str] = []
         for action in task.evaluation_criteria.actions:
-            reference_tools[action.name](**dict(action.arguments))
+            try:
+                reference_tools[action.name](**dict(action.arguments))
+            except (KeyError, TypeError, ValueError) as exc:
+                # Keep invalid alternatives in the report and try later actions.
+                reference_action_errors.append(
+                    f"{action.name}: {type(exc).__name__}: {exc}"
+                )
         reference = _changed(initial, _fact_records(reference_env.tools.db))
+        expected_state_writes = [
+            action
+            for action in task.evaluation_criteria.actions
+            if action.name in reference_env.tools.tools
+            and reference_env.tools.tool_mutates_state(action.name)
+        ]
 
         env = build_environment("retail")
         agent = _build_agent_class(
@@ -559,6 +584,8 @@ def _run() -> int:
         )
         if not scoreable:
             status = "unscoreable"
+        if expected_state_writes and not reference:
+            status = "unscoreable_reference"
         runs.append(
             _TaskRun(
                 task_id=str(task.id),
@@ -571,7 +598,21 @@ def _run() -> int:
                 cost_usd=meter.snapshot()["total_cost_usd"] - agent_cost_before,
                 user_cost_usd=user_cost,
                 tau2_reward=tau2_reward,
+                reference_action_errors=tuple(reference_action_errors),
             )
+        )
+        print(
+            json.dumps(
+                {
+                    "task_id": str(task.id),
+                    "status": status,
+                    "agent_cost_usd": runs[-1].cost_usd,
+                    "user_simulator_cost_usd": user_cost,
+                    "reference_action_errors": reference_action_errors,
+                },
+                sort_keys=True,
+            ),
+            flush=True,
         )
         if (
             meter.snapshot()["total_cost_usd"] + sum(r.user_cost_usd for r in runs)

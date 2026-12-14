@@ -113,3 +113,38 @@ def test_reference_fields_missing_from_catalog_remain_visible() -> None:
 
 def test_state_deletions_are_counted_as_reference_changes() -> None:
     assert _changed({"order_note[#1]": "old"}, {}) == {"order_note[#1]": None}
+
+
+def test_incomplete_twenty_task_run_cannot_pass_with_high_point_scores() -> None:
+    runs = [
+        _TaskRun(
+            task_id=str(index),
+            reference={f"order_status[#{index}]": "cancelled"},
+            observed={},
+            executed={},
+            trace=Trace({}, (), {}, error="run failed")
+            if index == 19
+            else Trace({}, (), {}),
+            status="unscoreable" if index == 19 else "completed",
+            error="run failed" if index == 19 else None,
+            cost_usd=0.0,
+            user_cost_usd=0.0,
+            tau2_reward=None,
+        )
+        for index in range(20)
+    ]
+    goals = tuple(
+        GoalCandidate(
+            conditions={f"order_status[#{index}]": "cancelled"},
+            support=(index,),
+            plannable=1.0,
+        )
+        for index in range(19)
+    )
+
+    aggregate, _ = _score(runs, GoalReport(goals, (), ()))
+
+    assert aggregate["precision"] == 1.0
+    assert aggregate["recall"] == 0.95
+    assert aggregate["scoreable_task_count"] == 19
+    assert aggregate["pass"] is False
