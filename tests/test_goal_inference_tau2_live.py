@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 
@@ -15,6 +16,8 @@ from examples.tutorials.tutorial_examples.goal_inference_tau2_live import (
     _changed,
     _lc_messages,
     _observed_trace,
+    _recorded_conversation,
+    _ReplayError,
     _score,
     _TaskRun,
 )
@@ -254,3 +257,117 @@ def test_messages_have_unique_ids_that_stay_put_as_the_conversation_grows() -> N
     ids = [m.id for m in _lc_messages(conversation)]
     assert None not in ids and len(set(ids)) == len(ids) == 9
     assert [m.id for m in _lc_messages(conversation[:5])] == ids[:6]
+
+
+class ModelResponse:
+    """Stands in for LiteLLM's response class."""
+
+    def __init__(self, **fields: Any) -> None:
+        self.fields = fields
+
+    def model_dump(self) -> dict[str, Any]:
+        return self.fields
+
+
+@pytest.fixture
+def simulator(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """τ²'s LLM module: it holds its own reference to LiteLLM's ``completion``."""
+    pytest.importorskip("llmtivo")
+    litellm = ModuleType("litellm")
+    setattr(litellm, "ModelResponse", ModelResponse)
+    monkeypatch.setitem(sys.modules, "litellm", litellm)
+
+    llm_utils = ModuleType("tau2.utils.llm_utils")
+
+    def completion(*, model: str, messages: list[dict[str, str]]) -> ModelResponse:
+        return ModelResponse(answer=f"user says: {messages[-1]['content']}")
+
+    setattr(llm_utils, "completion", completion)
+    utils = ModuleType("tau2.utils")
+    setattr(utils, "llm_utils", llm_utils)
+    monkeypatch.setitem(sys.modules, "tau2", ModuleType("tau2"))
+    monkeypatch.setitem(sys.modules, "tau2.utils", utils)
+    monkeypatch.setitem(sys.modules, "tau2.utils.llm_utils", llm_utils)
+    return llm_utils
+
+
+def _talk(simulator: ModuleType, agent_says: str, text: str = "hi") -> tuple[str, str]:
+    """One exchange: the simulated user speaks, the agent answers."""
+    from langchain_core.language_models import FakeListChatModel
+
+    said = simulator.completion(
+        model="user", messages=[{"role": "user", "content": text}]
+    ).fields["answer"]
+    return said, str(FakeListChatModel(responses=[agent_says]).invoke(said).content)
+
+
+def test_a_recorded_conversation_replays_both_sides(
+    simulator: ModuleType, tmp_path: Path
+) -> None:
+    with _recorded_conversation(tmp_path, "7", replay=False):
+        recorded = _talk(simulator, "live answer")
+    assert recorded == ("user says: hi", "live answer")
+    assert (tmp_path / "task-7.jsonl.zst").is_file()
+
+    def unreachable(**_: Any) -> None:
+        raise AssertionError("the simulator was called during a replay")
+
+    setattr(simulator, "completion", unreachable)
+    with _recorded_conversation(tmp_path, "7", replay=True):
+        assert _talk(simulator, "a different answer") == recorded
+
+
+def test_a_conversation_that_fails_partway_is_kept(
+    simulator: ModuleType, tmp_path: Path
+) -> None:
+    with pytest.raises(RuntimeError, match="crash"):
+        with _recorded_conversation(tmp_path, "7", replay=False):
+            recorded = _talk(simulator, "live answer")
+            raise RuntimeError("crash")
+    with _recorded_conversation(tmp_path, "7", replay=True):
+        assert _talk(simulator, "a different answer") == recorded
+
+
+def test_a_replay_that_leaves_the_recording_is_an_error_even_if_swallowed(
+    simulator: ModuleType, tmp_path: Path
+) -> None:
+    with _recorded_conversation(tmp_path, "7", replay=False):
+        _talk(simulator, "live answer")
+    # The harness turns a task's exceptions into an unscoreable task.
+    with pytest.raises(_ReplayError, match="task 7 .*recording"):
+        with _recorded_conversation(tmp_path, "7", replay=True):
+            try:
+                _talk(simulator, "live answer", text="something else")
+            except Exception:
+                pass
+    with pytest.raises(_ReplayError, match="task 7 .*recording"):
+        with _recorded_conversation(tmp_path, "7", replay=True):
+            pass  # asks nothing, so the recording is not used up
+
+
+def test_a_replay_that_leaves_the_recording_is_not_the_tasks_own_failure(
+    simulator: ModuleType, tmp_path: Path
+) -> None:
+    with _recorded_conversation(tmp_path, "7", replay=False):
+        _talk(simulator, "live answer")
+    with pytest.raises(_ReplayError, match="task 7 .*recording"):
+        with _recorded_conversation(tmp_path, "7", replay=True):
+            _talk(simulator, "live answer", text="something else")
+
+
+def test_a_replay_fails_the_way_the_recorded_run_did(
+    simulator: ModuleType, tmp_path: Path
+) -> None:
+    for replay in (False, True):
+        with pytest.raises(ValueError, match="out of steps"):
+            with _recorded_conversation(tmp_path, "7", replay=replay):
+                _talk(simulator, "live answer")
+                raise ValueError("out of steps")
+
+
+def test_a_replay_without_a_recording_is_an_error(
+    simulator: ModuleType, tmp_path: Path
+) -> None:
+    with pytest.raises(_ReplayError, match="task 7"):
+        with _recorded_conversation(tmp_path, "7", replay=True):
+            pass

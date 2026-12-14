@@ -49,8 +49,28 @@ uv run python -m examples.tutorials.tutorial_examples.goal_inference_tau2_live \
 ```
 
 The manual GitHub Actions workflow performs the same pinned install and commits
-the sanitized `summary.json` and `tasks.jsonl` to the selected branch. A run
-that stops early is retained as a null result; it does not pass the bars.
+`summary.json`, `tasks.jsonl` and the recorded conversations to the selected
+branch. A run that stops early is retained as a null result; it does not pass
+the bars.
+
+### Recorded conversations
+
+A live run records every model call (the agent's, the simulated user's and τ²'s
+own judge's) with [LLMTivo](https://github.com/integrallis/llmtivo), one tape
+per task in `conversations/` beside the results. Calls are written as they are
+made, so a run that dies keeps them. To score the same conversations again,
+without network or API cost:
+
+```bash
+uv run python -m examples.tutorials.tutorial_examples.goal_inference_tau2_live \
+  --max-spend-usd 5 \
+  --replay-from <evaluation directory> \
+  --output-dir research/live-evaluations/goal-inference-tau2/replay
+```
+
+A replay stops with an error if the harness asks a model anything the tape does
+not answer. Its summary names its source in `replayed_from`. A replay corrects
+how a recorded run was measured; it is not a new sample.
 
 ## Error attribution and reporting
 

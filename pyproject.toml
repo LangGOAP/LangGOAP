@@ -129,6 +129,7 @@ dev = [
     "opentelemetry-exporter-otlp-proto-common>=1.46.1",
     "openinference-instrumentation-langchain>=0.1.91",
     "optuna>=4.0,<6",
+    "llmtivo[langchain]>=0.2,<0.3 ; python_full_version >= '3.11'",
 ]
 
 [tool.pytest.ini_options]
