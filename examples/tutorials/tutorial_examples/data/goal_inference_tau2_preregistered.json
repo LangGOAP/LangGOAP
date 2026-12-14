@@ -1,0 +1,45 @@
+{
+  "protocol": "goal-inference-tau2-v1",
+  "registered_at": "2026-12-13",
+  "benchmark": "tau2-bench retail",
+  "source": {
+    "repository": "https://github.com/sierra-research/tau2-bench",
+    "release": "v1.0.1",
+    "commit": "fc0055dc4e0a316c3f83133267fbd6faaa770992",
+    "tasks_path": "data/tau2/domains/retail/tasks.json",
+    "tasks_blob": "e95a9f898b2d1f6568ea8faec78edc3767ce747d",
+    "database_path": "data/tau2/domains/retail/db.json",
+    "database_blob": "4d67b03b2d39ade5a7ab6facb2edd7ab3e013d48"
+  },
+  "sampling": {
+    "population": "all task IDs 0 through 113 in the pinned retail tasks file",
+    "method": "Python random.Random(328).sample(range(114), 20), sorted numerically",
+    "task_ids": [
+      "10", "24", "41", "44", "50", "56", "59", "61", "62", "64",
+      "68", "71", "80", "82", "92", "95", "96", "98", "103", "104"
+    ],
+    "state_changing_reference_tasks": 15,
+    "no_change_or_handoff_reference_tasks": 5
+  },
+  "acceptance": {
+    "precision_min": 0.9,
+    "recall_min": 0.9,
+    "no_goal_for_no_change_task": true,
+    "every_inferred_goal_must_be_plannable": true,
+    "reference_actions_are_the_acceptance_target": true,
+    "agent_executed_outcomes_are_diagnostic_only": true,
+    "unscorable_tasks_remain_in_denominator": true,
+    "payment_history_and_other_noncatalog_changes_remain_visible_as_unmodelled": true
+  },
+  "execution": {
+    "agent_model": "gpt-4o-mini",
+    "user_simulator_model": "openai/gpt-4o-mini",
+    "temperature": 0,
+    "max_response_tokens": 512,
+    "max_steps_per_task": 40,
+    "seed_per_task": "328 + integer task ID",
+    "goal_catalog": "distill_actions over the 20 recorded task traces",
+    "minimum_goal_support": 1
+  },
+  "status": "registered; no inference run has been performed on these task IDs"
+}
