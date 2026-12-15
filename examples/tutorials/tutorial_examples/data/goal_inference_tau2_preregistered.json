@@ -29,8 +29,23 @@
     "reference_actions_are_the_acceptance_target": true,
     "agent_executed_outcomes_are_diagnostic_only": true,
     "unscorable_tasks_remain_in_denominator": true,
-    "payment_history_and_other_noncatalog_changes_remain_visible_as_unmodelled": true
+    "payment_history_and_other_noncatalog_changes_remain_visible_as_unmodelled": true,
+    "excluded_data_families": [
+      "order_address",
+      "order_items",
+      "order_payment_history",
+      "user_address"
+    ],
+    "all_reference_facts_metric_reported_as_secondary": true
   },
+  "amendments": [
+    {
+      "date": "2026-12-15",
+      "change": "Precision and recall count reference facts outside excluded_data_families. The registered metric over every reference fact is still reported, as all_reference_precision and all_reference_recall.",
+      "reason": "distill_actions keeps a key whose values are mostly unique (an address, an item list, a payment history) as data, not a planning fact, and goals hold only planning facts. On 20 retail tasks outside this sample, an agent performing the reference actions reached precision 1.000 and recall 0.705 under the original metric. Every miss but one was in the four families named here, so the original bar could not be met by correct inference.",
+      "fixed_before_any_valid_run": "The only run on these task IDs (GitHub Actions run 49208070519) is invalid: its harness dropped most tool calls (#328). Its scores (0 hits) carry no information about these families. The families were chosen from the other sample alone, and user_payment_methods, also missed there, stays scored."
+    }
+  ],
   "execution": {
     "agent_model": "gpt-4o-mini",
     "user_simulator_model": "openai/gpt-4o-mini",
@@ -41,5 +56,5 @@
     "goal_catalog": "distill_actions over the 20 recorded task traces",
     "minimum_goal_support": 1
   },
-  "status": "registered; no inference run has been performed on these task IDs"
+  "status": "registered 2026-12-13, amended 2026-12-15 (see amendments); no valid inference run on these task IDs yet"
 }
