@@ -265,7 +265,7 @@ def _score(
     candidates: Sequence[ActionCandidate],
     view: Callable[[Mapping[str, Any]], dict[str, Any]],
 ) -> GoalCandidate:
-    actions = [spec for c in candidates for spec in c.determinized()]
+    actions = [spec for c in candidates for spec in c.determinized(goal.conditions)]
     costs = {spec.name: spec.cost for spec in actions}
     reached = 0
     ratios: list[float] = []

@@ -50,6 +50,7 @@ CATALOG: dict[str, list[str]] = {
         "what_if_simulation.ipynb",
         "distill_from_recorded_runs.ipynb",
         "distill_tool_actions.ipynb",
+        "learn_agent_from_conversations.ipynb",
     ],
     "tutorials": [
         # Tier 1 — Primers
