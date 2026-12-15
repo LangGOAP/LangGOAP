@@ -94,7 +94,10 @@ re-plans through the other. The LLM call is unchanged.
 1. **List the nodes.** Each becomes an action; keep its body, including
    every model or tool call. `langgoap.distill` can propose candidate
    preconditions and effects from recorded runs (`record_trace`,
-   `distill_actions`) for you to review.
+   `distill_actions`) for you to review. For a tool-calling (ReAct)
+   agent, `langgoap.integrations.learned.learn_tool_catalog` learns each
+   tool's preconditions and effects from its recorded conversations, and
+   `catalog.agent(goal)` runs them over the same tools.
 2. **Name the facts the routers check** (`has_docs`, `draft_ready`,
    `approved`). Make them booleans or other hashable values.
 3. **Give each action its preconditions** (the facts its incoming edges

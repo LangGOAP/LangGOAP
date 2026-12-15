@@ -1159,6 +1159,35 @@ only some starts reach is not); and, with `fuzz=True` (extra `fuzz`),
 `render_catalog(candidates, report.findings)` writes the findings into the
 generated file's header.
 
+A value a node sets from one of its call's arguments (a cancellation
+reason, a refund method, an address built from its address arguments) is
+not learned as a constant: it goes in `ActionCandidate.from_arguments`, and
+`determinized(values)` or `ground_catalog(..., goal=goal)` take the value
+from the goal. Each grounded action's `metadata["arguments"]` holds the call
+it stands for.
+
+**Learning an agent from a tool-calling agent's conversations.** A ReAct
+agent has two nodes and a `messages` list, so node-level distillation finds
+nothing to plan with. `langgoap.integrations.learned.learn_tool_catalog(
+conversations, tools, records={"order": "order_id"})` reads it at the level
+of its tool calls. A tool result holding `order_id` is an order record, and
+each of its fields becomes an entity fact (`order_status[#W1]`). An argument
+with the same name says which order a call is about. The returned
+`ToolCatalog` has:
+
+- the learned candidates, to review with `render_catalog`;
+- the tool that looked each kind of record up (`readers`);
+- `agent(goal)`, a compiled GOAP agent for one goal.
+
+That agent's actions call the real tools with the arguments the goal fixes.
+Each reader becomes a sensor that reads the goal's entities before every
+planning round. A tool's returned records are merged over the declared
+effects (`effect_mode="merged"`). The tools stay the authority: a tool that
+refuses fails its action, and the agent replans or stops with the reason.
+Rules about the dialogue itself ("authenticate the user first") are not
+facts on any record and stay with the application. Values a tool computes
+(a payment history) are data, not goals.
+
 **Reviewing plan changes in pull requests.** Planning is deterministic and
 needs no model, so the plan for a canonical goal can be pinned like a UI
 snapshot. `langgoap plan shop:ACTIONS shop:CHECKOUT --snapshot

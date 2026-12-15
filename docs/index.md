@@ -215,10 +215,12 @@ world_state (relevant keys): {'topic': 'GOAP for LangGraph', 'brief': 'Brief on 
 - **Multi-goal decomposition** — a `MultiGoal` wrapper sequences a
   list of subgoals into a single executable plan that satisfies
   them in order.
-- **Progressive API** — three entry points for different needs:
+- **Progressive API** — four entry points for different needs:
   `create_goap_agent` (one-liner from a list of LangChain tools),
   `goapify_tool` (decorate an existing tool with planning metadata),
-  and `GoapSubgraph` (embed planning inside a larger LangGraph).
+  `GoapSubgraph` (embed planning inside a larger LangGraph), and
+  `learn_tool_catalog` (learn the actions from an existing tool-calling
+  agent's recorded conversations, then run them as a GOAP agent).
 
 ## Install
 
