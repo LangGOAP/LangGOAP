@@ -20,11 +20,11 @@ Architecture::
 from __future__ import annotations
 
 from types import MappingProxyType
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field, WithJsonSchema
 
 from langgoap.actions import ActionSpec
 from langgoap.callbacks import llm_role
@@ -69,11 +69,64 @@ class InterpretedObjective(BaseModel):
     )
 
 
+def _conditions_from_pairs(value: Any) -> Any:
+    """``[{"key": k, "value": v}, ...]``, as the model writes the conditions,
+    as the mapping ``{k: v}``.  A mapping passes through."""
+    if not isinstance(value, list):
+        return value
+    conditions: dict[str, Any] = {}
+    for pair in value:
+        if not isinstance(pair, dict) or set(pair) != {"key", "value"}:
+            raise ValueError(f"a condition must be {{key, value}}, got {pair!r}")
+        if pair["key"] in conditions:
+            raise ValueError(f"condition {pair['key']!r} is given twice")
+        conditions[pair["key"]] = pair["value"]
+    return conditions
+
+
+#: How the model is asked for the conditions: a list of ``{key, value}``
+#: pairs.  A strict structured-output schema (Anthropic's ``json_schema``,
+#: OpenAI's strict mode) closes every object, so an open mapping would admit
+#: no key at all.
+_CONDITIONS_SCHEMA = {
+    "type": "array",
+    "description": (
+        "Required world-state conditions: one {key, value} pair per "
+        "world-state key, each value a hashable scalar"
+    ),
+    "items": {
+        "type": "object",
+        "properties": {
+            "key": {"type": "string"},
+            "value": {
+                "anyOf": [
+                    {"type": "string"},
+                    {"type": "integer"},
+                    {"type": "number"},
+                    {"type": "boolean"},
+                ]
+            },
+        },
+        "required": ["key", "value"],
+        "additionalProperties": False,
+    },
+}
+
+Conditions = Annotated[
+    dict[str, Any],
+    BeforeValidator(_conditions_from_pairs),
+    WithJsonSchema(_CONDITIONS_SCHEMA),
+]
+
+
 class InterpretedGoal(BaseModel):
     """Structured goal extracted from a natural language request.
 
     This is a transient LLM output — deliberately a mutable Pydantic model,
     not a frozen dataclass.  Converted to ``GoalSpec`` before use in planning.
+
+    ``conditions`` is a mapping in Python; the model writes it as a list of
+    ``{key, value}`` pairs (see :data:`_CONDITIONS_SCHEMA`).
 
     Note:
         ``conditions`` defaults to an empty dict so that LLM structured output
@@ -83,10 +136,7 @@ class InterpretedGoal(BaseModel):
         raises ``ValueError`` if no conditions were extracted.
     """
 
-    conditions: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Required world-state conditions (key → hashable scalar value)",
-    )
+    conditions: Conditions = Field(default_factory=dict)
     constraints: list[InterpretedConstraint] = Field(
         default_factory=list,
         description="Hard resource/budget constraints",
@@ -144,6 +194,15 @@ def build_action_catalog(actions: list[ActionSpec]) -> str:
             )
             if rendered:
                 parts.append(f"  Args: {rendered}")
+        copies = (action.metadata or {}).get("sets_from_arguments")
+        if copies:
+            parts.append(
+                "  Sets from its arguments: "
+                + ", ".join(
+                    f"{key} ({_copied_from(source, action)})"
+                    for key, source in dict(copies).items()
+                )
+            )
         if action.resources:
             parts.append(f"  Resources: {dict(action.resources)}")
         lines.append("\n".join(parts))
@@ -155,6 +214,17 @@ def build_action_catalog(actions: list[ActionSpec]) -> str:
             "request usually asks for): " + ", ".join(outcomes)
         )
     return "\n".join(lines)
+
+
+def _copied_from(source: str | list[str], action: ActionSpec) -> str:
+    """How a fact copied from ``source`` is written: the argument, as JSON
+    text when it is a list or an object."""
+    if not isinstance(source, str):
+        return f"a JSON object of {', '.join(source)}"
+    schema = dict((action.metadata or {}).get("args") or {}).get(source)
+    kind = schema.get("type") if isinstance(schema, dict) else None
+    shape = {"array": ", a JSON list", "object": ", a JSON object"}.get(str(kind), "")
+    return f"the {source} argument{shape}"
 
 
 def _outcomes(actions: list[ActionSpec]) -> list[str]:
@@ -281,8 +351,14 @@ carried out, taken from the action effects above with the value the effect \
 sets (for example, if an action has effect {{'report_sent': True}} and the \
 user wants a report sent, conditions = {{'report_sent': True}}). Prefer the \
 outcomes listed above, if any. Never copy the current world state, and never use a \
-value no action sets. Values must be hashable scalars: bool, str, int, or \
-float.
+value no action sets. An action that *sets from its arguments* takes those \
+values from the goal: when the request calls for that action, include every \
+fact it sets from its arguments, with the value the request gives (a JSON \
+list or object written as compact JSON text, e.g. '["1001"]'). Ask for \
+the outcome the user asked for even when the current world state seems to \
+rule it out (the planner decides what is possible), and never replace it \
+with a different outcome the user did not ask for. Values must be hashable \
+scalars: bool, str, int, or float.
 
 2. **constraints**: Extract resource constraints from budget/limit language \
 (e.g. "under $5" → key="cost_usd", max=5.0). Only include constraints \
@@ -306,11 +382,11 @@ Return ONLY the structured goal. Do not include actions or plans.\
 def _default_structured_output_kwargs(llm: BaseChatModel) -> dict[str, Any]:
     """Auto-detect provider-specific structured output kwargs.
 
-    OpenAI models default to strict JSON-schema mode which requires
-    ``additionalProperties: false`` on all objects — incompatible with
-    the open-ended ``conditions`` dict in :class:`InterpretedGoal`.
-    This helper detects OpenAI models and falls back to
-    ``function_calling`` mode automatically.
+    OpenAI models get ``function_calling``, as before ``conditions`` was
+    sent as pairs.  Claude models get ``json_schema`` (Anthropic's
+    structured outputs) when they have it: current models refuse the forced
+    tool call ``function_calling`` relies on, and would call the tool only
+    when they chose to.  Other models get their package's default.
     """
     try:
         # ``BaseChatOpenAI`` covers ``ChatOpenAI``, ``AzureChatOpenAI`` and
@@ -321,7 +397,26 @@ def _default_structured_output_kwargs(llm: BaseChatModel) -> dict[str, Any]:
             return {"method": "function_calling"}
     except ImportError:
         pass
+    try:
+        from langchain_anthropic import ChatAnthropic
+    except ImportError:
+        return {}
+    if isinstance(llm, ChatAnthropic) and not llm.model.startswith(
+        _CLAUDE_WITHOUT_STRUCTURED_OUTPUTS
+    ):
+        return {"method": "json_schema"}
     return {}
+
+
+#: Claude models released before Anthropic's structured outputs: Claude 3 and
+#: the first Claude 4 models.  Every later one has them.
+_CLAUDE_WITHOUT_STRUCTURED_OUTPUTS = (
+    "claude-3",
+    "claude-opus-4-0",
+    "claude-opus-4-2025",
+    "claude-sonnet-4-0",
+    "claude-sonnet-4-2025",
+)
 
 
 class GoalInterpreter:

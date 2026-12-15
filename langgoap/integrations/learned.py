@@ -32,6 +32,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 
@@ -51,6 +52,7 @@ from langgoap.goals import GoalSpec
 from langgoap.graph.builder import GoapGraph
 from langgoap.graph.options import GoapOptions, split_options
 from langgoap.integrations.tools import _strict_runner
+from langgoap.interpreter import GoalInterpreter
 
 __all__ = ["RecordSensor", "ToolCatalog", "learn_tool_catalog"]
 
@@ -69,8 +71,10 @@ class RecordSensor:
         kind: str,
         tool: BaseTool,
         entities: Sequence[str],
+        goal: Mapping[str, Any] | None = None,
     ) -> None:
         self._catalog = catalog
+        self._goal = dict(goal or {})
         self._kind = kind
         self._tool = _strict_runner(tool)
         self._argument = catalog.records[kind]
@@ -86,7 +90,7 @@ class RecordSensor:
             facts.update(
                 self._catalog.facts(self._tool.invoke({self._argument: entity}))
             )
-        return facts
+        return _as_asked(facts, self._goal)
 
     async def asense(self, world_state: dict[str, Any]) -> dict[str, Any]:
         facts: dict[str, Any] = {}
@@ -94,7 +98,7 @@ class RecordSensor:
             facts.update(
                 self._catalog.facts(await self._tool.ainvoke({self._argument: entity}))
             )
-        return facts
+        return _as_asked(facts, self._goal)
 
 
 @dataclass(frozen=True)
@@ -140,6 +144,61 @@ class ToolCatalog:
         """The entity facts in a tool's result (its records)."""
         return _record_facts(_records(result, self.records), self.records, self.fields)
 
+    def read(self, entities: Mapping[str, Iterable[str]]) -> dict[str, Any]:
+        """The facts of the records ``entities`` name, looked up with the
+        readers: ``{"order_id": ["#W1", "#W2"]}`` reads both orders.
+
+        Keys are id fields (:attr:`records` values); a kind without a
+        reader raises ``KeyError``.  No model is called.
+        """
+        facts: dict[str, Any] = {}
+        for argument, ids in entities.items():
+            kinds = [k for k, field in self.records.items() if field == argument]
+            if not kinds:
+                raise KeyError(f"no record kind is identified by {argument!r}")
+            for kind in kinds:
+                if kind not in self.readers:
+                    raise KeyError(f"no tool was seen reading a {kind!r} record")
+                tool = _strict_runner(self.tools[self.readers[kind]])
+                for entity in ids:
+                    facts.update(self.facts(tool.invoke({argument: entity})))
+        return facts
+
+    def interpreter(
+        self, llm: BaseChatModel, facts: Mapping[str, Any], **kwargs: Any
+    ) -> GoalInterpreter:
+        """A :class:`~langgoap.interpreter.GoalInterpreter` over the actions on
+        the records in ``facts`` (from :meth:`read`).
+
+        Its catalog shows each action grounded for those records, and which
+        facts it sets from its arguments, so a request like "cancel my
+        laptop order, I don't need it" becomes the goal ``{"order_status[#W2]":
+        "cancelled", "order_cancel_reason[#W2]": "no longer needed"}``.  Pass
+        ``facts`` as ``world_state`` when interpreting.  ``kwargs`` go to
+        :class:`~langgoap.interpreter.GoalInterpreter`.
+        """
+        families = self.families
+        entities = self._entities(facts)
+        by_argument = {
+            argument: [entity for _, entity in entities.get(argument, ())]
+            for argument in set(families.values())
+        }
+        described = [
+            replace(
+                spec,
+                metadata={
+                    **(spec.metadata or {}),
+                    "description": self.tools[candidate.name].description or "",
+                    "args": dict(self.tools[candidate.name].args),
+                },
+            )
+            for candidate in self.candidates
+            if candidate.name in self.tools
+            and (candidate.effects or candidate.outcomes or candidate.from_arguments)
+            for spec in ground_catalog([candidate], families, by_argument)
+        ]
+        return GoalInterpreter(llm, described, **kwargs)
+
     def actions(self, goal: Mapping[str, Any]) -> list[ActionSpec]:
         """Executable actions for the entities ``goal`` names.
 
@@ -165,7 +224,7 @@ class ToolCatalog:
                 call = _call(tool, metadata["arguments"])
                 if call is None:
                     continue
-                execute, aexecute = self._runner(tool, call)
+                execute, aexecute = self._runner(tool, call, goal)
                 actions.append(
                     replace(
                         spec,
@@ -189,19 +248,20 @@ class ToolCatalog:
             if entity not in by_kind.setdefault(kind, []):
                 by_kind[kind].append(entity)
         return [
-            RecordSensor(self, kind, self.tools[self.readers[kind]], entities)
+            RecordSensor(self, kind, self.tools[self.readers[kind]], entities, goal)
             for kind, entities in by_kind.items()
             if kind in self.readers and self.readers[kind] in self.tools
         ]
 
     def agent(
         self,
-        goal: Mapping[str, Any],
+        goal: Mapping[str, Any] | GoalSpec,
         *,
         options: GoapOptions | None = None,
         **kwargs: Any,
     ) -> CompiledStateGraph:
-        """A compiled GOAP agent for ``goal``: :meth:`actions`, :meth:`sensors`.
+        """A compiled GOAP agent for ``goal`` (facts, or a :class:`GoalSpec`
+        such as :meth:`interpreter` returns): :meth:`actions`, :meth:`sensors`.
 
         Takes :class:`GoapOptions` fields and :meth:`GoapGraph.compile`
         options as keywords, as :func:`create_goap_agent` does.  Without
@@ -215,11 +275,13 @@ class ToolCatalog:
             kwargs,
             compile_ok=True,
         )
-        spec = GoalSpec(dict(goal))
-        actions = self.actions(goal)
+        spec = goal if isinstance(goal, GoalSpec) else GoalSpec(dict(goal))
+        conditions = {k: _canonical_json(v) for k, v in spec.conditions.items()}
+        spec = replace(spec, conditions=conditions)
+        actions = self.actions(conditions)
         graph_options = graph_options.replace(
             goal=spec,
-            sensors=[*(graph_options.sensors or ()), *self.sensors(goal)],
+            sensors=[*(graph_options.sensors or ()), *self.sensors(conditions)],
         )
         compiled = GoapGraph(actions, options=graph_options).compile(**compile_kwargs)
         setattr(compiled, "goap_goal", spec)
@@ -245,17 +307,61 @@ class ToolCatalog:
                 listed.append(pair)
         return found
 
-    def _runner(self, tool: BaseTool, call: Mapping[str, Any]) -> tuple[Any, Any]:
+    def _runner(
+        self, tool: BaseTool, call: Mapping[str, Any], goal: Mapping[str, Any]
+    ) -> tuple[Any, Any]:
         runner = _strict_runner(tool)
         arguments = dict(call)
+        asked = dict(goal)
 
         def execute(state: dict[str, Any]) -> dict[str, Any]:
-            return self.facts(runner.invoke(arguments))
+            return _as_asked(self.facts(runner.invoke(arguments)), asked)
 
         async def aexecute(state: dict[str, Any]) -> dict[str, Any]:
-            return self.facts(await runner.ainvoke(arguments))
+            return _as_asked(self.facts(await runner.ainvoke(arguments)), asked)
 
         return execute, aexecute
+
+
+def _json(value: Any) -> Any:
+    """``value`` decoded, when it is JSON text for a list or an object."""
+    if isinstance(value, str) and value[:1] in ("[", "{"):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _canonical_json(value: Any) -> Any:
+    """A list or object given as JSON text, in the canonical form record
+    facts use (:func:`~langgoap.distill.observed_records`), so that
+    ``'["a","b"]'`` from a model meets ``'["a", "b"]'`` from a record.
+    Other values are returned unchanged."""
+    decoded = _json(value)
+    if isinstance(decoded, (list, dict)):
+        return json.dumps(decoded, sort_keys=True, default=str)
+    return value
+
+
+def _as_asked(facts: dict[str, Any], goal: Mapping[str, Any]) -> dict[str, Any]:
+    """``facts`` with each list the goal asks for reported as asked when the
+    record holds the same items in another order: a tool may store the item
+    ids of a return sorted, and that return is the one asked for."""
+    for key, wanted in goal.items():
+        asked, found = _json(wanted), _json(facts.get(key))
+        if (
+            isinstance(asked, list)
+            and isinstance(found, list)
+            and asked != found
+            and _items(asked) == _items(found)
+        ):
+            facts[key] = wanted
+    return facts
+
+
+def _items(values: list[Any]) -> list[str]:
+    return sorted(json.dumps(v, sort_keys=True, default=str) for v in values)
 
 
 def _call(tool: BaseTool, arguments: Mapping[str, Any]) -> dict[str, Any] | None:

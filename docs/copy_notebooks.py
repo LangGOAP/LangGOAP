@@ -79,6 +79,7 @@ CATALOG: dict[str, list[str]] = {
         "supply_chain_what_if.ipynb",
         "code_review_agent_mcp_deployment.ipynb",
         "from_routing_graphs_to_goap.ipynb",
+        "learned_agent_vs_react.ipynb",
     ],
     "screencast/research_agent": [
         "screencast.ipynb",

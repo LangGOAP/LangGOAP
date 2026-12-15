@@ -41,7 +41,7 @@ Single-mechanic primers, each runnable end-to-end without an LLM unless explicit
 
 ## Tutorials
 
-See [`tutorials/README.md`](tutorials/README.md) for the 22 featured tutorials across three tiers plus the five LangGraph-comparison notebooks.
+See [`tutorials/README.md`](tutorials/README.md) for the 24 featured tutorials across three tiers plus the five LangGraph-comparison notebooks.
 
 ## Screencasts
 

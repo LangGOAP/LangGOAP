@@ -73,6 +73,7 @@ Complete end-to-end walkthroughs across three tiers of complexity.
 21. `supply_chain_disruption_mediator.ipynb` — Stuck handlers and goal relaxation under cascading disruption.
 22. `code_review_agent_mcp_deployment.ipynb` — `langgoap deploy-init` scaffolds a `langgraph dev`-ready deployment with an `/mcp` endpoint.
 23. `supply_chain_what_if.ipynb` — What-if simulation (peak surcharge, carrier outage, silent price rise) and a multi-objective knob search.
+24. `learned_agent_vs_react.ipynb` — ReAct support agent on Claude Opus 5.5 against the GOAP agent `learn_tool_catalog` learns from its conversations: one model call turns each request into a goal, the planner calls the tools. Model calls, tokens, cost and correctness on five new requests, replayed offline from LLMTivo recordings.
 
 ```{toctree}
 :hidden:
@@ -157,4 +158,5 @@ tutorials/flexible_job_shop
 tutorials/supply_chain_disruption_mediator
 tutorials/supply_chain_what_if
 tutorials/code_review_agent_mcp_deployment
+tutorials/learned_agent_vs_react
 ```
