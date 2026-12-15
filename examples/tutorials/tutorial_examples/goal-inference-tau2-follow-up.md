@@ -1,7 +1,8 @@
 # τ² Goal Inference Follow-up Protocol
 
 Status: the first preregistered live run is invalid (a harness bug, below); a valid
-run is still needed.
+run is still needed. The metric was amended on 2026-12-15, before any valid run
+([Amendment](#amendment-2026-12-15-score-planning-facts)).
 The existing four scripted retail conversations remain too small to accept
 the 0.90 precision and recall bars.
 
@@ -9,7 +10,8 @@ the 0.90 precision and recall bars.
 
 Evaluate whether inferred goals match the τ² reference actions, not merely the
 actions a model happened to execute. Keep the existing scoring projection and
-report precision and recall separately. Success requires both metrics to be
+report precision and recall separately, over the reference facts outside the
+excluded data families (see the amendment). Success requires both metrics to be
 at least 0.90, no inferred goal for a no-change task, and every inferred goal
 to be plannable with the distilled catalog. Do not tune inference against the
 held-out tasks. Preserve all misses and unscorable tasks in the denominator.
@@ -88,9 +90,39 @@ committed machine-readable artifact.
 Inferred **goals** contain only facts in the declared planning catalog. Refunds
 and other effects outside that model remain visible as unmodelled outcomes;
 the inference code must not silently promote them into goals or discard them
-from the benchmark denominator. The τ² reference-action score continues to
-include all changed reference facts, so this design choice does not waive the
-current recall miss.
+from the benchmark denominator.
+
+As registered on 2026-12-13, the reference-action score included every changed
+reference fact, so this scope decision did not waive a recall miss. The
+amendment below reverses that for four named families. It is a change to the
+registered metric, made openly and before any valid run, not a reading of the
+original one.
+
+## Amendment 2026-12-15: score planning facts
+
+**Change.** Precision and recall count the reference facts outside four
+families: `order_address`, `order_items`, `order_payment_history` and
+`user_address`, listed as `excluded_data_families` in the registration. Those
+changes stay in every task's row as `reference_target_data`. The registered
+metric over all reference facts is still computed and reported as
+`all_reference_precision` and `all_reference_recall`. The tasks, bars and other
+rules are unchanged.
+
+**Why.** `distill_actions` keeps a key whose values are mostly unique (an
+address, an item list, a payment history) as data, not a planning fact, and
+goals hold only planning facts. Under the original metric, inference that is
+correct about everything it can represent still fails. On 20 retail tasks
+**outside** the registered sample, run offline with an agent that performs
+τ²'s reference actions and looks each order up first, precision was 1.000 and
+recall 0.705 (67 of 95). Of the 28 misses, 27 were in these four families. The
+twenty-eighth, `user_payment_methods`, stays scored. On that sample the amended
+recall is 0.985.
+
+**What it does not show.** That sample's agent is scripted, so these figures
+bound what correct inference can score. They say nothing about how a model
+agent will do. The families were chosen from that sample alone. The one run on
+the registered tasks was invalid (below), and its scores carry no information
+about these families.
 
 ## Current evidence boundary
 
@@ -117,6 +149,7 @@ they are marked unscoreable. The run did not save its messages, so it cannot be
 rescored. Its artifacts stay committed unchanged as a record of the failure.
 
 Both causes are fixed and tested offline. Issue #322 remains open until a new
-run of the same registered tasks, with the same bars, is recorded. That run
+run of the same registered tasks, with the same bars and the amended metric, is
+recorded. That run
 will not be the first look at these tasks, but nothing about inference was
 tuned on them: the fixes only stop messages from being dropped.

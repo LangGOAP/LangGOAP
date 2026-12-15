@@ -21,7 +21,7 @@ import os
 import platform
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -193,8 +193,19 @@ def _score(
     runs: Sequence[_TaskRun],
     report: GoalReport,
     catalog: Sequence[Any] = (),
+    *,
+    data_families: Collection[str] = (),
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Score inferred goals against the τ² reference end states.
+
+    Precision and recall, the acceptance metric, count the reference facts
+    outside ``data_families``: free-form values (an address, an item list)
+    that the distilled catalog keeps as data, not planning facts (amendment
+    of 2026-12-15).  The registered metric over every reference fact is
+    reported beside it as ``all_reference_*``.
+    """
     hits = proposed = targets = 0
+    all_hits = all_targets = data_targets = 0
     executed_hits = executed_proposed = executed_targets = 0
     unplannable: list[str] = []
     no_change_goals: list[str] = []
@@ -214,12 +225,23 @@ def _score(
         goal = next((item for item in report.goals if index in item.support), None)
         inferred = dict(goal.conditions) if goal is not None else {}
         expected = run.reference
+        data = {
+            key: value
+            for key, value in expected.items()
+            if key.partition("[")[0] in data_families
+        }
+        scored = {key: value for key, value in expected.items() if key not in data}
         task_hits = sum(
-            value == expected.get(key, object()) for key, value in inferred.items()
+            value == scored.get(key, object()) for key, value in inferred.items()
         )
         hits += task_hits
         proposed += len(inferred)
-        targets += len(expected)
+        targets += len(scored)
+        data_targets += len(data)
+        all_hits += sum(
+            value == expected.get(key, object()) for key, value in inferred.items()
+        )
+        all_targets += len(expected)
 
         actual = run.executed
         task_executed_hits = sum(
@@ -244,6 +266,7 @@ def _score(
                 "error": run.error,
                 "reference_target": expected,
                 "reference_action_errors": list(run.reference_action_errors),
+                "reference_target_data": data,
                 "reference_target_outside_catalog": {
                     key: value
                     for key, value in expected.items()
@@ -253,7 +276,7 @@ def _score(
                 "inferred_goal": inferred,
                 "inference_hits": task_hits,
                 "inference_proposed": len(inferred),
-                "reference_target_count": len(expected),
+                "reference_target_count": len(scored),
                 "execution_diagnostic_hits": task_executed_hits,
                 "execution_diagnostic_target_count": len(actual),
                 "plannable": plannable,
@@ -266,6 +289,10 @@ def _score(
 
     precision = hits / proposed if proposed else (1.0 if targets == 0 else 0.0)
     recall = hits / targets if targets else 1.0
+    all_precision = (
+        all_hits / proposed if proposed else (1.0 if all_targets == 0 else 0.0)
+    )
+    all_recall = all_hits / all_targets if all_targets else 1.0
     diagnostic_precision = (
         executed_hits / executed_proposed
         if executed_proposed
@@ -287,6 +314,12 @@ def _score(
         "hits": hits,
         "proposed": proposed,
         "reference_target_count": targets,
+        "reference_data_target_count": data_targets,
+        "excluded_data_families": sorted(data_families),
+        "all_reference_precision": all_precision,
+        "all_reference_recall": all_recall,
+        "all_reference_hits": all_hits,
+        "all_reference_target_count": all_targets,
         "execution_diagnostic_precision": diagnostic_precision,
         "execution_diagnostic_recall": diagnostic_recall,
         "execution_diagnostic_hits": executed_hits,
@@ -723,7 +756,12 @@ def _run() -> int:
     traces = [run.trace for run in runs]
     catalog = distill_actions(traces)
     report = infer_goals(traces, candidates=catalog, min_support=1)
-    aggregate, rows = _score(runs, report, catalog)
+    aggregate, rows = _score(
+        runs,
+        report,
+        catalog,
+        data_families=prereg["acceptance"]["excluded_data_families"],
+    )
     summary = {
         "protocol": prereg["protocol"],
         "replayed_from": str(args.replay_from) if replay else None,

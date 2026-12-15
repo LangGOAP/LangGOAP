@@ -38,6 +38,57 @@ def test_preregistration_pins_twenty_distinct_tasks_and_source() -> None:
     assert prereg["sampling"]["no_change_or_handoff_reference_tasks"] == 5
 
 
+def test_amendment_names_the_data_families_before_any_valid_run() -> None:
+    prereg = json.loads(PREREGISTRATION.read_text())
+    (amendment,) = prereg["amendments"]
+    assert amendment["date"] == "2026-12-15"
+    assert prereg["acceptance"]["excluded_data_families"] == [
+        "order_address",
+        "order_items",
+        "order_payment_history",
+        "user_address",
+    ]
+    # The task sample, the bars and the other rules are unchanged.
+    assert prereg["acceptance"]["precision_min"] == 0.9
+    assert prereg["acceptance"]["recall_min"] == 0.9
+    assert len(prereg["sampling"]["task_ids"]) == 20
+
+
+def test_data_family_changes_leave_recall_but_stay_reported() -> None:
+    run = _TaskRun(
+        task_id="cancel",
+        reference={
+            "order_status[#1]": "cancelled",
+            "order_payment_history[#1]": "[refund]",
+            "user_payment_methods[u]": "{gift card: 10}",
+        },
+        observed={},
+        executed={},
+        trace=Trace({}, (), {}),
+        status="completed",
+        error=None,
+        cost_usd=0.0,
+        user_cost_usd=0.0,
+        tau2_reward=1.0,
+    )
+    goal = GoalCandidate(
+        conditions={"order_status[#1]": "cancelled"}, support=(0,), plannable=1.0
+    )
+
+    aggregate, (row,) = _score(
+        [run], GoalReport((goal,), (), ()), data_families={"order_payment_history"}
+    )
+
+    # A family not named stays scored, even when it is missed.
+    assert (aggregate["hits"], aggregate["reference_target_count"]) == (1, 2)
+    assert aggregate["recall"] == 0.5
+    assert aggregate["reference_data_target_count"] == 1
+    assert row["reference_target_data"] == {"order_payment_history[#1]": "[refund]"}
+    # The registered metric over every reference fact is still reported.
+    assert aggregate["all_reference_recall"] == 1 / 3
+    assert aggregate["all_reference_target_count"] == 3
+
+
 def test_unscoreable_reference_facts_stay_in_the_recall_denominator() -> None:
     runs = [
         _TaskRun(
