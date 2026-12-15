@@ -1,0 +1,211 @@
+[
+  {
+    "agent": "ReAct",
+    "calls": 6,
+    "changes": {
+      "#W3614011": {
+        "cancel_reason": "ordered by mistake",
+        "status": "cancelled"
+      }
+    },
+    "correct": true,
+    "cost_usd": 0.086768,
+    "detail": {},
+    "input_tokens": 17447,
+    "output_tokens": 849,
+    "request": "cancel_purifier"
+  },
+  {
+    "agent": "learned GOAP",
+    "calls": 1,
+    "changes": {
+      "#W3614011": {
+        "cancel_reason": "ordered by mistake",
+        "status": "cancelled"
+      }
+    },
+    "correct": true,
+    "cost_usd": 0.021672,
+    "detail": {
+      "goal": {
+        "order_cancel_reason[#W3614011]": "ordered by mistake",
+        "order_status[#W3614011]": "cancelled"
+      },
+      "plan": [
+        "cancel_pending_order[order_id='#W3614011']"
+      ],
+      "status": "goal_achieved"
+    },
+    "input_tokens": 4618,
+    "output_tokens": 160,
+    "request": "cancel_purifier"
+  },
+  {
+    "agent": "ReAct",
+    "calls": 6,
+    "changes": {
+      "#W3586556": {
+        "cancel_reason": "no longer needed",
+        "status": "cancelled"
+      }
+    },
+    "correct": true,
+    "cost_usd": 0.079852,
+    "detail": {},
+    "input_tokens": 16068,
+    "output_tokens": 779,
+    "request": "cancel_tablet"
+  },
+  {
+    "agent": "learned GOAP",
+    "calls": 1,
+    "changes": {
+      "#W3586556": {
+        "cancel_reason": "no longer needed",
+        "status": "cancelled"
+      }
+    },
+    "correct": true,
+    "cost_usd": 0.01882,
+    "detail": {
+      "goal": {
+        "order_cancel_reason[#W3586556]": "no longer needed",
+        "order_status[#W3586556]": "cancelled"
+      },
+      "plan": [
+        "cancel_pending_order[order_id='#W3586556']"
+      ],
+      "status": "goal_achieved"
+    },
+    "input_tokens": 3885,
+    "output_tokens": 164,
+    "request": "cancel_tablet"
+  },
+  {
+    "agent": "ReAct",
+    "calls": 6,
+    "changes": {
+      "#W5490111": {
+        "return_items": [
+          "1421289881",
+          "4579334072"
+        ],
+        "return_payment_method_id": "credit_card_3124723",
+        "status": "return requested"
+      }
+    },
+    "correct": true,
+    "cost_usd": 0.085344,
+    "detail": {},
+    "input_tokens": 17136,
+    "output_tokens": 840,
+    "request": "return_two_items"
+  },
+  {
+    "agent": "learned GOAP",
+    "calls": 1,
+    "changes": {
+      "#W5490111": {
+        "return_items": [
+          "1421289881",
+          "4579334072"
+        ],
+        "return_payment_method_id": "credit_card_3124723",
+        "status": "return requested"
+      }
+    },
+    "correct": true,
+    "cost_usd": 0.019928,
+    "detail": {
+      "goal": {
+        "order_return_items[#W5490111]": "[\"4579334072\",\"1421289881\"]",
+        "order_return_payment_method_id[#W5490111]": "credit_card_3124723",
+        "order_status[#W5490111]": "return requested"
+      },
+      "plan": [
+        "return_delivered_order_items[order_id='#W5490111']"
+      ],
+      "status": "goal_achieved"
+    },
+    "input_tokens": 3922,
+    "output_tokens": 212,
+    "request": "return_two_items"
+  },
+  {
+    "agent": "ReAct",
+    "calls": 6,
+    "changes": {
+      "#W5605613": {
+        "return_items": [
+          "7195021808"
+        ],
+        "return_payment_method_id": "gift_card_8541487",
+        "status": "return requested"
+      }
+    },
+    "correct": true,
+    "cost_usd": 0.087096,
+    "detail": {},
+    "input_tokens": 17334,
+    "output_tokens": 888,
+    "request": "return_camera"
+  },
+  {
+    "agent": "learned GOAP",
+    "calls": 1,
+    "changes": {
+      "#W5605613": {
+        "return_items": [
+          "7195021808"
+        ],
+        "return_payment_method_id": "gift_card_8541487",
+        "status": "return requested"
+      }
+    },
+    "correct": true,
+    "cost_usd": 0.02274,
+    "detail": {
+      "goal": {
+        "order_return_items[#W5605613]": "[\"7195021808\"]",
+        "order_return_payment_method_id[#W5605613]": "gift_card_8541487",
+        "order_status[#W5605613]": "return requested"
+      },
+      "plan": [
+        "return_delivered_order_items[order_id='#W5605613']"
+      ],
+      "status": "goal_achieved"
+    },
+    "input_tokens": 4605,
+    "output_tokens": 216,
+    "request": "return_camera"
+  },
+  {
+    "agent": "ReAct",
+    "calls": 5,
+    "changes": {},
+    "correct": true,
+    "cost_usd": 0.066264,
+    "detail": {},
+    "input_tokens": 12531,
+    "output_tokens": 807,
+    "request": "cancel_delivered"
+  },
+  {
+    "agent": "learned GOAP",
+    "calls": 1,
+    "changes": {},
+    "correct": true,
+    "cost_usd": 0.0213,
+    "detail": {
+      "goal": {
+        "order_cancel_reason[#W5490111]": "no longer needed",
+        "order_status[#W5490111]": "cancelled"
+      },
+      "plan": [],
+      "status": "no_plan"
+    },
+    "input_tokens": 3905,
+    "output_tokens": 284,
+    "request": "cancel_delivered"
+  }
+]

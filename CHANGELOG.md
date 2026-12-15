@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `langgoap.integrations.learned.learn_tool_catalog` learns a GOAP agent from a tool-calling agent's recorded conversations. Each tool that changed something becomes an action, and `ToolCatalog.agent(goal)` builds a compiled agent for one goal. Its actions call the real tools with the arguments the goal fixes. The tool the agent used to look each kind of record up becomes a sensor, so each planning round starts from the real state. What a tool returns updates the world state. See the *Learn a GOAP agent from a ReAct agent's conversations* notebook.
+- `ToolCatalog.read(entities)` looks records up with the learned lookup tools, with no model. `ToolCatalog.interpreter(llm, facts)` is a `GoalInterpreter` over the actions on those records, so one model call turns a plain-English request into a goal, values copied from arguments included (a cancellation's reason). `ToolCatalog.agent` takes that `GoalSpec`. The *From a ReAct agent to a learned GOAP agent* tutorial compares the two on Claude Opus 5.5: on five new retail requests both are right every time, and the learned agent makes 5 model calls to the ReAct agent's 29, at $0.10 to $0.41, replayed from LLMTivo recordings by `test_learned_vs_react.py`.
+- `build_action_catalog` lists the facts an action sets from its arguments (`metadata["sets_from_arguments"]`, which `ground_catalog` now fills), and the interpreter's prompt asks for them, written as compact JSON for list and object arguments.
 - `distill_actions` learns facts a call sets to its own arguments (`ActionCandidate.from_arguments`): a cancellation's reason, a return's payment method, or an address built from separate address arguments. These were learned as one outcome per recorded value or, when no value repeated, as data, so no goal could ask for a new value. `determinized(values)` and `ground_catalog(..., goal=)` take the value from the goal, and each grounded action's `metadata["arguments"]` holds the call it stands for. `replay_fidelity` checks that a recorded write equals its argument, and `render_catalog` lists the copied facts.
 
 ### Changed
@@ -23,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `GoalInterpreter` works with current Claude models. Anthropic's structured outputs close every object in the schema, so the open `conditions` mapping admitted no key and every goal came back empty; current models also refuse the forced tool call `function_calling` relies on. `conditions` is now sent to the model as a list of `{key, value}` pairs (still a mapping in Python), and `ChatAnthropic` models with structured outputs default to `method="json_schema"`.
+- The interpreter's prompt asks for the outcome the user asked for even when the world state seems to rule it out, and never for a different one. Asked to cancel a delivered order, Claude Opus 5.5 returned a goal to return all its items instead; the planner is what refuses.
+- A learned agent reaches a goal that copies a list argument when the tool stores the same items in another order or with other JSON spacing (a return's item ids, kept sorted). Such goals ended in `no_plan` after the tool had run.
 - `tool_steps` and everything built on it (`distill_tool_actions`, `observed_records`) no longer drop tool calls when messages have no ids. Such messages were told apart by their text alone, so a conversation's tool-calling messages, which are usually empty text, collapsed into the first one (#322).
 - OTel trace-import tests parse LangSmith versions with PEP 440 semantics, including prereleases, and flush the LangSmith client once after capturing the queued invocations.
 

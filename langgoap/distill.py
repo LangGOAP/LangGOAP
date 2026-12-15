@@ -980,7 +980,10 @@ def ground_catalog(
     :attr:`ActionCandidate.from_arguments` their values.  Each action's
     ``metadata["arguments"]`` holds the call it stands for: the entity
     arguments, and the copied arguments the goal fixes (an object of
-    arguments unpacked by name).
+    arguments unpacked by name).  ``metadata["sets_from_arguments"]`` maps
+    each grounded copied fact to its argument (or list of arguments), which
+    :func:`~langgoap.interpreter.build_action_catalog` shows the goal
+    interpreter.
     """
     families = dict(families)
     values: dict[str, tuple[Any, ...]] = {}
@@ -1031,8 +1034,14 @@ def ground_catalog(
                 from_arguments=_ground(candidate.from_arguments, binding, families),
             )
             call = {**binding, **_copied_arguments(bound.from_arguments, goal or {})}
+            metadata: dict[str, Any] = {"arguments": call}
+            if bound.from_arguments:
+                metadata["sets_from_arguments"] = {
+                    key: source if isinstance(source, str) else list(source)
+                    for key, source in bound.from_arguments.items()
+                }
             grounded.extend(
-                replace(action, metadata={**(action.metadata or {}), "arguments": call})
+                replace(action, metadata={**(action.metadata or {}), **metadata})
                 for action in bound.determinized(goal)
             )
     return grounded

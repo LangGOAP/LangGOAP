@@ -10,7 +10,7 @@ Shared action specs, fixtures, and domain helpers live in the
 both the notebooks and the integration tests, so notebook output always
 reflects tested behaviour.
 
-## Featured catalog (22 tutorials)
+## Featured catalog (24 tutorials)
 
 ### Tier 1 — Primers
 
@@ -49,6 +49,7 @@ Every primitive in one notebook.
 21. [`supply_chain_disruption_mediator.ipynb`](supply_chain_disruption_mediator.ipynb) — Stuck handlers (`MulticastStuckHandler`) and goal relaxation when the planner runs out of options. Backed by [`test_stuck_handler_loop.py`](../../tests/integration/test_stuck_handler_loop.py).
 22. [`code_review_agent_mcp_deployment.ipynb`](code_review_agent_mcp_deployment.ipynb) — Scaffold a `langgraph dev`-ready deployment with `langgoap deploy-init`; the generated `/mcp` endpoint makes the GOAP graph callable from any MCP client. Backed by [`test_langgraph_deploy_scaffold.py`](../../tests/integration/test_langgraph_deploy_scaffold.py).
 23. [`supply_chain_what_if.ipynb`](supply_chain_what_if.ipynb) — What-if analysis through the real runtime: a peak-season surcharge, a carrier outage and a silent price rise (`langgoap.simulation`), then a multi-objective search of deployment knobs (`langgoap.optimization`, Optuna). No API key needed. Backed by [`test_supply_chain_what_if.py`](../../tests/integration/test_supply_chain_what_if.py).
+24. [`learned_agent_vs_react.ipynb`](learned_agent_vs_react.ipynb) — ReAct support agent on Claude Opus 5.5 against the GOAP agent `learn_tool_catalog` learns from its conversations: one model call turns each request into a goal, the planner calls the tools. Model calls, tokens, cost and correctness on five new requests, replayed offline from LLMTivo recordings. Backed by [`test_learned_vs_react.py`](../../tests/integration/test_learned_vs_react.py).
 
 ## Comparison notebooks
 

@@ -178,6 +178,7 @@ class TestPlanning:
         (action,) = ground_catalog(self._catalog(), FAMILIES, {"order_id": ["#9"]})
         assert action.effects == {"order_status[#9]": "cancelled"}
         assert action.metadata["arguments"] == {"order_id": "#9"}
+        assert action.metadata["sets_from_arguments"] == {"order_reason[#9]": "reason"}
 
     def test_an_object_of_arguments_is_unpacked_for_the_call(self) -> None:
         traces = [_move("#1", "1 Main St", "Austin", "78701")]
