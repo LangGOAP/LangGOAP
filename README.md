@@ -223,9 +223,9 @@ execution_history:
 world_state (relevant keys): {'topic': 'GOAP for LangGraph', 'brief': 'Brief on GOAP for LangGraph', 'draft': 'Premium draft: Brief on GOAP for LangGraph'}
 ```
 
-## Three ways to use it
+## Four ways to use it
 
-LangGOAP ships three on-ramps so you can adopt as much or as little as
+LangGOAP ships four on-ramps so you can adopt as much or as little as
 you need without rewriting your action definitions.
 
 - **`create_goap_agent`** — Natural-language goal plus LangChain tools.
@@ -239,6 +239,11 @@ you need without rewriting your action definitions.
   existing `StateGraph` as a sealed node. Useful when GOAP is one
   reasoning mode among many. Quickstart:
   [`examples/basics/goap_subgraph.ipynb`](examples/basics/goap_subgraph.ipynb).
+- **`learn_tool_catalog`** — Already running a tool-calling agent? Learn
+  from its recorded conversations what each tool needs and changes, then
+  `catalog.agent(goal)` reaches goals by calling the same tools, with no
+  model choosing each step. Walkthrough:
+  [`examples/basics/learn_agent_from_conversations.ipynb`](examples/basics/learn_agent_from_conversations.ipynb).
 
 `create_goap_agent`, the sub-graph on-ramps and the DeepAgents bridges
 take every `GoapGraph` option, either as one `GoapOptions` value
