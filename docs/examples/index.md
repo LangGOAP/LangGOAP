@@ -36,6 +36,7 @@ Short primers — each notebook exercises a single mechanic.
 - `what_if_simulation.ipynb` — What-if analysis with `langgoap.simulation`: a carrier's peak-season surcharge, an outage and a break-even price, run through the real `GoapGraph`.
 - `distill_from_recorded_runs.ipynb` — Distilling an agent's action model from its recorded runs (LangSmith run trees, OpenTelemetry spans) with `traces_from_runs`, `traces_from_langsmith` and `traces_from_otel`, no re-run needed.
 - `distill_tool_actions.ipynb` — Distilling a ReAct agent at the level of its tool calls: `tool_steps` and `distill_tool_actions` recover tool steps, parallel supersteps, outcome classes and data dependencies from a `create_react_agent` over τ²-bench retail tools, with recorded model calls replayed offline, then the same on real Claude and Gemini traces read from OpenTelemetry GenAI spans with `traces_from_genai`.
+- `learn_agent_from_conversations.ipynb` — Learning a GOAP agent from a ReAct agent's recorded conversations with `learn_tool_catalog`: what each tool needs and changes, values copied from its arguments, lookups as sensors, then goals no conversation had, reached by calling the same tools with no model in the loop.
 
 ## Tutorials
 
@@ -111,6 +112,7 @@ basics/mcts_vs_astar_stochastic
 basics/what_if_simulation
 basics/distill_from_recorded_runs
 basics/distill_tool_actions
+basics/learn_agent_from_conversations
 ```
 
 ```{toctree}

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `langgoap.integrations.learned.learn_tool_catalog` learns a GOAP agent from a tool-calling agent's recorded conversations. Each tool that changed something becomes an action, and `ToolCatalog.agent(goal)` builds a compiled agent for one goal. Its actions call the real tools with the arguments the goal fixes. The tool the agent used to look each kind of record up becomes a sensor, so each planning round starts from the real state. What a tool returns updates the world state. See the *Learn a GOAP agent from a ReAct agent's conversations* notebook.
+- `distill_actions` learns facts a call sets to its own arguments (`ActionCandidate.from_arguments`): a cancellation's reason, a return's payment method, or an address built from separate address arguments. These were learned as one outcome per recorded value or, when no value repeated, as data, so no goal could ask for a new value. `determinized(values)` and `ground_catalog(..., goal=)` take the value from the goal, and each grounded action's `metadata["arguments"]` holds the call it stands for. `replay_fidelity` checks that a recorded write equals its argument, and `render_catalog` lists the copied facts.
+
 ### Changed
 
 - The `optimize` extra accepts Optuna 4 and 5 (`optuna>=4.0,<6`). Development installs use LangSmith 0.16.12 or newer where supported (Python 3.11+), which fixes missing spans in LangSmith's OpenTelemetry export.

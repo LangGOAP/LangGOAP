@@ -233,7 +233,7 @@ Requires Python 3.10+.
 - **[Concepts](concepts/index.md)** — GOAP planning, constraint
   optimization, and the LangGraph-native execution model.
 - **[Examples](examples/index.md)** — 23 tutorial notebooks and
-  15 basics notebooks.
+  16 basics notebooks.
 - **[Evaluation research](research/index.md)** — pinned external-agent subjects
   and evaluation protocols.
 - **[API reference](api/index.md)** — the core API in `langgoap.__all__`,

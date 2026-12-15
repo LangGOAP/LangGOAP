@@ -264,6 +264,11 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "format_goap_result",
         "scaffold_deployment",
     ),
+    "langgoap.integrations.learned": (
+        "learn_tool_catalog",
+        "RecordSensor",
+        "ToolCatalog",
+    ),
     "langgoap.interpreter": (
         "GoalInterpreter",
         "InterpretedConstraint",

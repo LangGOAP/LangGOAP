@@ -429,6 +429,18 @@ Constants:
    langgoap.integrations.scaffold_deployment
 ```
 
+### `langgoap.integrations.learned`
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   langgoap.integrations.learned.learn_tool_catalog
+   langgoap.integrations.learned.RecordSensor
+   langgoap.integrations.learned.ToolCatalog
+```
+
 ### `langgoap.interpreter`
 
 ```{eval-rst}

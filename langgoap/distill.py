@@ -916,6 +916,12 @@ class ActionCandidate:
             ``trust="runs"`` they are dropped.
         unexplained: Refused runs no fact explains (every precondition
             held): a fact the vocabulary is missing.
+        from_arguments: Facts the call sets to its own arguments: fact ->
+            the argument (``"reason"``), or the arguments a JSON object is
+            built from, by name (``("address1", "city", "zip")``).  Their
+            value comes from the goal (:meth:`determinized`,
+            :func:`ground_catalog`), so they are in neither ``effects`` nor
+            ``outcomes``.
     """
 
     name: str
@@ -928,16 +934,26 @@ class ActionCandidate:
     dropped: dict[str, Any] = field(default_factory=dict)
     contradicted: dict[str, Any] = field(default_factory=dict)
     unexplained: tuple[str, ...] = ()
+    from_arguments: dict[str, str | tuple[str, ...]] = field(default_factory=dict)
 
-    def determinized(self) -> list[ActionSpec]:
-        """One ``ActionSpec`` per observed outcome (just one without outcomes)."""
+    def determinized(self, values: Mapping[str, Any] | None = None) -> list[ActionSpec]:
+        """One ``ActionSpec`` per observed outcome (just one without outcomes).
+
+        ``values`` gives the facts in :attr:`from_arguments` their values
+        (a goal's conditions, say); a copied fact without one is no effect,
+        since the planner cannot know what it will be set to.
+        """
+        effects = {
+            **self.effects,
+            **{k: values[k] for k in self.from_arguments if values and k in values},
+        }
         if not self.outcomes:
-            return [ActionSpec(self.name, self.preconditions, self.effects)]
+            return [ActionSpec(self.name, self.preconditions, effects)]
         return [
             ActionSpec(
                 _outcome_name(self.name, outcome),
                 self.preconditions,
-                {**self.effects, **outcome},
+                {**effects, **outcome},
             )
             for outcome in self.outcomes
         ]
@@ -947,6 +963,8 @@ def ground_catalog(
     candidates: Sequence[ActionCandidate],
     families: Mapping[str, str],
     entities: Mapping[str, Iterable[Any]],
+    *,
+    goal: Mapping[str, Any] | None = None,
 ) -> list[ActionSpec]:
     """Ground a lifted catalog for the entities currently in scope.
 
@@ -957,6 +975,12 @@ def ground_catalog(
     entities do not duplicate global actions. Each output action has a
     unique, entity-qualified name. Call this again when the known entity set
     changes; bindings absent from ``entities`` cannot enter the plan.
+
+    ``goal`` (grounded facts) gives the facts in
+    :attr:`ActionCandidate.from_arguments` their values.  Each action's
+    ``metadata["arguments"]`` holds the call it stands for: the entity
+    arguments, and the copied arguments the goal fixes (an object of
+    arguments unpacked by name).
     """
     families = dict(families)
     values: dict[str, tuple[Any, ...]] = {}
@@ -976,6 +1000,7 @@ def ground_catalog(
             *candidate.preconditions,
             *candidate.effects,
             *(key for outcome in candidate.outcomes for key in outcome),
+            *candidate.from_arguments,
         )
         arguments = sorted(
             {
@@ -1003,15 +1028,98 @@ def ground_catalog(
                     _ground(outcome, binding, families)
                     for outcome in candidate.outcomes
                 ),
+                from_arguments=_ground(candidate.from_arguments, binding, families),
             )
-            grounded.extend(bound.determinized())
+            call = {**binding, **_copied_arguments(bound.from_arguments, goal or {})}
+            grounded.extend(
+                replace(action, metadata={**(action.metadata or {}), "arguments": call})
+                for action in bound.determinized(goal)
+            )
     return grounded
+
+
+def _copied_arguments(
+    copies: Mapping[str, str | tuple[str, ...]], values: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The call arguments that set the copied facts to ``values``."""
+    call: dict[str, Any] = {}
+    for key, source in copies.items():
+        if key not in values:
+            continue
+        if isinstance(source, str):
+            call[source] = values[key]
+            continue
+        built = json.loads(values[key])
+        if not isinstance(built, dict) or set(built) != set(source):
+            raise ValueError(
+                f"{key} must be a JSON object with exactly the fields {sorted(source)}"
+            )
+        call.update(built)
+    return call
+
+
+def _copy_of(value: Any, argument: Any) -> bool:
+    """Whether a written ``value`` is ``argument``, as written (a list or
+    dict as its canonical JSON, as :func:`observed_records` writes it)."""
+    if isinstance(argument, (list, dict)):
+        return isinstance(value, str) and value == json.dumps(
+            argument, sort_keys=True, default=str
+        )
+    return _hashable(argument) and strict_equal(value, argument)
+
+
+def _object_of(value: Any, args: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """The arguments a JSON object ``value`` is built from, by name."""
+    if not isinstance(value, str):
+        return None
+    try:
+        built = json.loads(value)
+    except ValueError:
+        return None
+    if (
+        not isinstance(built, dict)
+        or not built
+        or not all(k in args and _copy_of(v, args[k]) for k, v in built.items())
+    ):
+        return None
+    return tuple(sorted(built))
+
+
+def _copies(
+    steps: Sequence[TraceStep], keys: Collection[str]
+) -> dict[str, str | tuple[str, ...]]:
+    """Facts every successful run set to the same argument (or object of
+    arguments).  At least one write must be specific (:func:`_specific`),
+    so a ``1`` that an argument happens to equal is not a copy."""
+    copies: dict[str, str | tuple[str, ...]] = {}
+    for key in sorted({k for s in steps for k in s.update if k in keys}):
+        writes = [(s.update[key], s.args) for s in steps if key in s.update]
+        if not any(_specific(v) or _object_of(v, a) for v, a in writes):
+            continue
+        shared = set.intersection(
+            *({name for name, arg in a.items() if _copy_of(v, arg)} for v, a in writes)
+        )
+        if shared:
+            copies[key] = min(shared)
+            continue
+        objects = {_object_of(v, a) for v, a in writes}
+        if len(objects) == 1 and None not in objects:
+            (copies[key],) = cast(set[tuple[str, ...]], objects)
+    return copies
 
 
 def _outcome_name(name: str, outcome: Mapping[str, Any]) -> str:
     # repr: an outcome x=1 and an outcome x="1" must get different names.
     inner = ",".join(f"{k}={v!r}" for k, v in sorted(outcome.items())) or "no-change"
     return f"{name}[{inner}]"
+
+
+def _hashable_value(value: Any) -> bool:
+    try:
+        hash(value)
+    except TypeError:
+        return False
+    return True
 
 
 def _hashable(value: Any) -> bool:
@@ -1227,7 +1335,11 @@ def distill_actions(
                     if k in seen and strict_equal(seen[k], v)
                 }
             )
-        written = [{k: v for k, v in s.update.items() if k in fact_keys} for s in steps]
+        copies = _copies(steps, fact_keys | data)
+        written = [
+            {k: v for k, v in s.update.items() if k in fact_keys and k not in copies}
+            for s in steps
+        ]
         keys = {k for w in written for k in w}
         effects = {
             k: written[0][k]
@@ -1242,7 +1354,9 @@ def distill_actions(
         if outcomes == [{}]:
             outcomes = []
         # A key the caller declared a fact is modelled above, not data.
-        own_data = sorted({k for s in steps for k in s.update} & (data - fact_keys))
+        own_data = sorted(
+            {k for s in steps for k in s.update} & (data - fact_keys) - set(copies)
+        )
         sound = pre or {}
         selected = _Selection(sound)
         if requires is not None and name in requires:
@@ -1260,6 +1374,7 @@ def distill_actions(
                 dropped=selected.dropped,
                 contradicted=selected.contradicted,
                 unexplained=selected.unexplained,
+                from_arguments=copies,
             )
         )
     for name, needs in (requires or {}).items():
@@ -2228,8 +2343,6 @@ def replay_fidelity(
     by_name = {c.name: c for c in candidates}
     families = dict(families or {})
     facts = _fact_view(candidates, families)
-    actions = [a for c in candidates for a in c.determinized()]
-
     checked = valid = reproduced = 0
     problems: list[str] = []
     for i, trace in enumerate(traces):
@@ -2258,6 +2371,9 @@ def replay_fidelity(
                     outcomes=tuple(
                         _ground(o, step.args, families) for o in candidate.outcomes
                     ),
+                    from_arguments=_ground(
+                        candidate.from_arguments, step.args, families
+                    ),
                 )
             for key, value in candidate.preconditions.items():
                 # A missing key is not None: the planner cannot match it.
@@ -2273,6 +2389,18 @@ def replay_fidelity(
             # discovers them: their keys join the state but are no effect
             # of this call, which only binds the entity it names.
             own = _bound_keys(wrote, step.args, families) if families else wrote
+            for key, source in candidate.from_arguments.items():
+                if key in own and not (
+                    _copy_of(own[key], step.args.get(source, object()))
+                    if isinstance(source, str)
+                    else _object_of(own[key], step.args) == source
+                ):
+                    problems.append(
+                        f"{where}: wrote {key} == {own[key]!r}, not its "
+                        f"argument {source!r}"
+                    )
+                    ok = False
+            own = {k: v for k, v in own.items() if k not in candidate.from_arguments}
             static = {k: own[k] for k in candidate.effects if k in own}
             outcome = {k: v for k, v in own.items() if k not in candidate.effects}
             # Without outcomes, any write beyond the effects is unexplained.
@@ -2288,9 +2416,11 @@ def replay_fidelity(
             reproduced += 1
             continue
         planning_actions = (
-            ground_catalog(candidates, families, _entities_for_trace(trace, families))
+            ground_catalog(
+                candidates, families, _entities_for_trace(trace, families), goal=goal
+            )
             if families
-            else actions
+            else [a for c in candidates for a in c.determinized(goal)]
         )
         found = plan(start, GoalSpec(goal), planning_actions)
         # Failed runs changed nothing, so they are not part of the budget.
@@ -2321,6 +2451,9 @@ def _fact_view(
         for c in candidates
         for k in (*c.preconditions, *c.effects, *(k for o in c.outcomes for k in o))
     }
+    # A copied value may be as long as the argument was (an address).
+    copied = {k for c in candidates for k in c.from_arguments}
+    copied_families = {k.split("[", 1)[0] for k in copied}
 
     families = families or {}
 
@@ -2328,7 +2461,11 @@ def _fact_view(
         return {
             k: v
             for k, v in state.items()
-            if (k in fact_keys or _family(k, families) is not None) and _hashable(v)
+            if ((k in fact_keys or _family(k, families) is not None) and _hashable(v))
+            or (
+                (k in copied or k.split("[", 1)[0] in copied_families)
+                and _hashable_value(v)
+            )
         }
 
     return facts
@@ -2408,20 +2545,32 @@ def observed_records(
     state: dict[str, Any] = {}
     steps = []
     for call, found in seen:
-        observed: dict[str, Any] = {}
-        for kind, record in found:
-            entity = record[records[kind]]
-            for name in sorted(fields.get(kind, ())):
-                value = record.get(name)
-                if isinstance(value, (list, dict)):
-                    value = json.dumps(value, sort_keys=True, default=str)
-                observed[f"{kind}_{name}[{entity}]"] = value
+        observed = _record_facts(found, records, fields)
         update = {k: v for k, v in observed.items() if k not in state or state[k] != v}
         steps.append(
             TraceStep(call.tool, dict(state), update, call.error, args=dict(call.args))
         )
         state.update(update)
     return Trace({}, tuple(steps), dict(state))
+
+
+def _record_facts(
+    found: Iterable[tuple[str, Mapping[str, Any]]],
+    records: Mapping[str, str],
+    fields: Mapping[str, Iterable[str]],
+) -> dict[str, Any]:
+    """Records as entity facts, ``order_status[#W1]``: every field of its
+    kind in ``fields`` (``None`` when the record lacks it), lists and dicts
+    as canonical JSON."""
+    facts: dict[str, Any] = {}
+    for kind, record in found:
+        entity = record[records[kind]]
+        for name in sorted(fields.get(kind, ())):
+            value = record.get(name)
+            if isinstance(value, (list, dict)):
+                value = json.dumps(value, sort_keys=True, default=str)
+            facts[f"{kind}_{name}[{entity}]"] = value
+    return facts
 
 
 def _records(
@@ -2766,6 +2915,19 @@ def render_catalog(
             )
         for error in candidate.unexplained:
             lines.append(f"    # refused, and no fact says why: {error}")
+        if candidate.from_arguments:
+            lines.append(
+                "    # sets from its arguments: "
+                + ", ".join(
+                    f"{key} = "
+                    + (
+                        source
+                        if isinstance(source, str)
+                        else "{" + ", ".join(source) + "}"
+                    )
+                    for key, source in candidate.from_arguments.items()
+                )
+            )
         for action in candidate.determinized():
             # determinized() builds static effects only.
             effects = cast(Mapping[str, Any], action.effects)
