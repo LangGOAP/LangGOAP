@@ -162,3 +162,10 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+        env:
+          # deploy-pages labels the deployment with GITHUB_SHA, and Pages
+          # keeps serving the first deployment of a label. A release is
+          # published from the commit main just deployed, so its run (the
+          # one that knows the new tag) went live in name only. A label
+          # per run and attempt makes every deployment take effect.
+          GITHUB_SHA: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
