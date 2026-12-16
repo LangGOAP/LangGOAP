@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LangGOAP — Plan before you act</title>
+    <meta name="description" content="LangGOAP is goal-oriented action planning for LangGraph: describe your actions and a goal, and a planner finds the cheapest path, replans when something fails, and runs it as a real LangGraph graph.">
+    <meta property="og:title" content="LangGOAP — Plan before you act">
+    <meta property="og:description" content="Goal-oriented action planning for LangGraph. Describe actions and a goal; the planner finds the path and replans on failure.">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://langgoap.dev/">
+    <meta property="og:image" content="https://langgoap.dev/media/share.jpg">
+    <meta property="og:image:width" content="1280">
+    <meta property="og:image:height" content="720">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="canonical" href="https://langgoap.dev/">
+    <script>
+        (function () {
+            try {
+                var t = localStorage.getItem('langgoap-theme');
+                if (!t) t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+                document.documentElement.setAttribute('data-theme', t);
+            } catch (e) { document.documentElement.setAttribute('data-theme', 'dark'); }
+        })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="assets/css/landing.css">
+    <link rel="icon" type="image/png" href="assets/images/favicon-32x32.png">
+    <link rel="apple-touch-icon" href="assets/images/apple-touch-icon.png">
+</head>
+<body>
+    <nav class="nav">
+        <div class="nav-container">
+            <div class="nav-brand">
+                <a href="https://integrallis.com" class="brand-mark" aria-label="Integrallis"><img class="ilogo" src="assets/images/integrallis-logo.png" alt="Integrallis"></a>
+                <span class="sep">/</span>
+                <a href="#top" class="product">langgoap</a>
+                <a href="https://github.com/LangGOAP/LangGOAP/releases" class="version-pill" id="version-pill" title="Release notes">v0.5.0</a>
+            </div>
+            <div class="nav-right">
+                <div class="nav-links">
+                    <a href="#how">How it works</a>
+                    <a href="#features">Features</a>
+                    <a href="#when">When to use</a>
+                    <a href="#compare">vs ReAct</a>
+                    <a href="docs/">Docs</a>
+                </div>
+                <button id="theme-toggle" class="icon-btn" aria-label="Toggle theme" title="Toggle theme">
+                    <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+                    <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+                </button>
+                <a class="icon-btn" href="https://github.com/LangGOAP/LangGOAP" aria-label="GitHub repository" title="GitHub"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.37.5 0 5.78 0 12.292c0 5.211 3.438 9.63 8.205 11.188.6.111.82-.254.82-.567 0-.28-.01-1.022-.015-2.005-3.338.711-4.042-1.582-4.042-1.582-.546-1.361-1.335-1.725-1.335-1.725-1.087-.731.084-.716.084-.716 1.205.082 1.838 1.215 1.838 1.215 1.07 1.803 2.809 1.282 3.495.981.108-.763.417-1.282.76-1.577-2.665-.295-5.466-1.309-5.466-5.827 0-1.287.465-2.339 1.235-3.164-.135-.298-.54-1.497.105-3.121 0 0 1.005-.316 3.3 1.209.96-.262 1.98-.392 3-.397 1.02.005 2.04.135 3 .397 2.28-1.525 3.285-1.209 3.285-1.209.645 1.624.24 2.823.12 3.121.765.825 1.23 1.877 1.23 3.164 0 4.53-2.805 5.527-5.475 5.817.42.354.81 1.077.81 2.182 0 1.578-.015 2.846-.015 3.229 0 .309.21.678.825.561C20.565 21.917 24 17.495 24 12.292 24 5.78 18.627.5 12 .5Z"/></svg></a>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Intro video: a tab on the right edge that slides a player in (as on modeljars.org). -->
+    <button id="intro-video-teaser" class="intro-video-teaser" type="button" aria-expanded="false" aria-controls="intro-video-drawer">
+        <span class="intro-video-thumbnail" aria-hidden="true">
+            <img src="media/goap-in-4-minutes-teaser.jpg" alt="" width="96" height="54">
+            <span class="intro-video-play"></span>
+        </span>
+        <span>
+            <strong>Watch GOAP in 4 minutes</strong>
+            <small>Plan, act, replan</small>
+        </span>
+        <span class="intro-video-duration">3:39</span>
+    </button>
+    <aside id="intro-video-drawer" class="intro-video-drawer" aria-labelledby="intro-video-title" aria-hidden="true" inert>
+        <div class="intro-video-heading">
+            <div>
+                <span class="section-label">four-minute overview</span>
+                <h2 id="intro-video-title">GOAP in 4 minutes</h2>
+            </div>
+            <button id="intro-video-close" class="intro-video-close" type="button" aria-label="Close the video">&times;</button>
+        </div>
+        <div class="video-frame" data-youtube="w8NWf2_0jys">
+            <button class="video-play" type="button" aria-label="Play GOAP in 4 minutes">
+                    <img src="media/goap-in-4-minutes.jpg" alt="GOAP in 4 minutes" width="1920" height="1080" loading="lazy">
+                    <svg viewBox="0 0 68 48" aria-hidden="true"><path d="M66.5 7.7a8.5 8.5 0 0 0-6-6C55.2.3 34 .3 34 .3S12.8.3 7.5 1.7a8.5 8.5 0 0 0-6 6C.1 13 .1 24 .1 24s0 11 1.4 16.3a8.5 8.5 0 0 0 6 6c5.3 1.4 26.5 1.4 26.5 1.4s21.2 0 26.5-1.4a8.5 8.5 0 0 0 6-6C67.9 35 67.9 24 67.9 24s0-11-1.4-16.3z" fill="#f15a24"/><path d="M45 24 27 14v20z" fill="#fff"/></svg>
+                </button>
+        </div>
+        <div class="intro-video-footer">
+            <a href="intro/slides/">Click through the slides →</a>
+            <a href="intro/">Shareable page →</a>
+        </div>
+    </aside>
+
+    <section class="hero" id="top">
+        <div class="hero-content">
+            <div class="hero-logo reveal">
+                <img src="assets/images/logo-dark.svg" alt="LangGOAP" class="logo-on-dark">
+                <img src="assets/images/logo-light.svg" alt="" aria-hidden="true" class="logo-on-light">
+            </div>
+            <div class="hero-eyebrow reveal"><span class="dot"></span> Goal-oriented action planning · LangGraph</div>
+            <h1 class="hero-title reveal">Plan before you act</h1>
+            <p class="hero-subtitle reveal">
+                Describe what your tools need and what they do, then give a goal. A planner finds the
+                cheapest path, replans when an action fails, and runs it as a real LangGraph graph.
+            </p>
+
+            <div class="code-showcase reveal">
+                <div class="install-tabs" role="tablist">
+                    <button class="install-tab code-tab active" data-code="functions">Plain functions</button>
+                    <button class="install-tab code-tab" data-code="run">What happens</button>
+                    <button class="install-tab code-tab" data-code="tools">LangChain tools</button>
+                </div>
+                <div class="code-panels">
+                    <div class="code-panel active" data-code="functions">
+                        <div class="code-title"><span class="sl">//</span> No API key needed</div>
+                        <pre><code class="language-python hljs" data-lang="python">from langgoap import GoalSpec, GoapGraph, goap_action
+
+@goap_action(effects={"has_data": True})
+def fetch(s): return {"data": [1, 2, 3]}
+
+@goap_action(preconditions={"has_data": True},
+             effects={"has_summary": True}, cost=1)
+def summarize_fast(s): raise RuntimeError("rate limited")
+
+@goap_action(preconditions={"has_data": True},
+             effects={"has_summary": True}, cost=5)
+def summarize_slow(s): return {"summary": sum(s["data"])}
+
+@goap_action(preconditions={"has_summary": True},
+             effects={"published": True})
+def publish(s): return {"url": "http://x"}
+
+actions = [fetch, summarize_fast, summarize_slow, publish]
+graph = GoapGraph(actions, effect_mode="merged")
+result = graph.invoke(GoalSpec({"published": True}), {})
+print(result.explain())</code></pre>
+                    </div>
+                    <div class="code-panel" data-code="run">
+                        <div class="code-title"><span class="sl">//</span> result.explain()</div>
+                        <pre><code class="language-plaintext hljs" data-lang="plaintext">plan: fetch → summarize_fast → publish (cost 3)
+summarize_fast failed: rate limited
+re-plan (blacklist): summarize_slow → publish (cost 6)
+goal achieved</code></pre>
+                    </div>
+                    <div class="code-panel" data-code="tools">
+                        <div class="code-title"><span class="sl">//</span> Your LangChain tools, planned</div>
+                        <pre><code class="language-python hljs" data-lang="python">from langgoap import ActionOverrides, create_goap_agent
+
+agent = create_goap_agent(
+    tools=[research_topic, write_article_fast,
+           write_article_premium, publish_article],
+    goal="Publish an article about GOAP for LangGraph",
+    llm=llm,  # reads the goal once; the planner picks the tools
+    actions={
+        "research_topic": ActionOverrides(
+            effects={"have_brief": True}, result_key="brief"),
+        "write_article_fast": ActionOverrides(
+            preconditions={"have_brief": True}, effects={"have_draft": True},
+            cost=1.0, result_key="draft"),
+        "write_article_premium": ActionOverrides(
+            preconditions={"have_brief": True}, effects={"have_draft": True},
+            cost=5.0, result_key="draft"),
+        "publish_article": ActionOverrides(
+            preconditions={"have_draft": True}, effects={"published": True}),
+    },
+)</code></pre>
+                    </div>
+                </div>
+            </div>
+
+            <p class="hero-connector reveal">Plain LangGraph underneath — checkpointers, streaming, <code>interrupt()</code> and LangSmith just work.</p>
+            <p class="install-label reveal"><span class="accent-tick"></span>Install</p>
+            <div class="install reveal">
+                <div class="install-tabs" role="tablist">
+                    <button class="install-tab active" data-target="pip">pip</button>
+                    <button class="install-tab" data-target="uv">uv</button>
+                    <button class="install-tab" data-target="poetry">poetry</button>
+                </div>
+                <div class="install-cmd">
+                    <code><span class="prompt" id="install-prompt">$ </span><span id="install-text">pip install -U langgoap</span></code>
+                    <button class="install-copy" id="install-copy" aria-label="Copy install command" title="Copy">
+                        <svg class="clip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                        <svg class="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                    </button>
+                </div>
+            </div>
+            <p class="install-note reveal">Python 3.10+ · LangGraph 1.2 · MIT licensed</p>
+
+            <div class="hero-cta reveal">
+                <a href="docs/" class="btn btn-primary">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+                    Read the docs
+                </a>
+                <button type="button" class="btn btn-secondary" data-open-video>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+                    Watch in 4 minutes
+                </button>
+                <a href="https://github.com/LangGOAP/LangGOAP" class="btn btn-secondary"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.37.5 0 5.78 0 12.292c0 5.211 3.438 9.63 8.205 11.188.6.111.82-.254.82-.567 0-.28-.01-1.022-.015-2.005-3.338.711-4.042-1.582-4.042-1.582-.546-1.361-1.335-1.725-1.335-1.725-1.087-.731.084-.716.084-.716 1.205.082 1.838 1.215 1.838 1.215 1.07 1.803 2.809 1.282 3.495.981.108-.763.417-1.282.76-1.577-2.665-.295-5.466-1.309-5.466-5.827 0-1.287.465-2.339 1.235-3.164-.135-.298-.54-1.497.105-3.121 0 0 1.005-.316 3.3 1.209.96-.262 1.98-.392 3-.397 1.02.005 2.04.135 3 .397 2.28-1.525 3.285-1.209 3.285-1.209.645 1.624.24 2.823.12 3.121.765.825 1.23 1.877 1.23 3.164 0 4.53-2.805 5.527-5.475 5.817.42.354.81 1.077.81 2.182 0 1.578-.015 2.846-.015 3.229 0 .309.21.678.825.561C20.565 21.917 24 17.495 24 12.292 24 5.78 18.627.5 12 .5Z"/></svg> View source</a>
+            </div>
+        </div>
+        <div class="scroll-indicator"><div class="scroll-line"></div></div>
+    </section>
+
+    <section class="section section-divider" id="compare">
+        <div class="container">
+            <div class="section-header reveal">
+                <span class="section-label">coming from react</span>
+                <h2 class="section-title nowrap">One model call per step — or one plan?</h2>
+                <p class="section-description">
+                    A ReAct agent asks the model what to do next after every tool call. LangGOAP asks once what the
+                    goal is, then a planner chooses the tools.
+                </p>
+            </div>
+            <div class="compare">
+                <div class="compare-col reveal">
+                    <div class="compare-head">
+                        <span class="compare-tag">ReAct</span>
+                        <span class="compare-sub">model decides each step</span>
+                    </div>
+                    <ul class="compare-list">
+                        <li>29 model calls for 5 support requests</li>
+                        <li>$0.41 on Claude Opus 5.5</li>
+                        <li>Routing lives in the prompt; a run can take a different path each time</li>
+                        <li>5 of 5 correct</li>
+                    </ul>
+                </div>
+                <div class="compare-col accent reveal">
+                    <div class="compare-head">
+                        <span class="compare-tag">LangGOAP</span>
+                        <span class="compare-sub">planner decides, model works</span>
+                    </div>
+                    <ul class="compare-list">
+                        <li>5 model calls — one per request, to read the goal</li>
+                        <li>$0.10, a quarter of the cost</li>
+                        <li>The same goal and tools always give the same plan</li>
+                        <li>5 of 5 correct</li>
+                    </ul>
+                </div>
+            </div>
+            <p class="compare-note reveal">
+                Measured on five retail customer-support requests (τ²-bench policy), replayed offline from recorded model calls.
+                <a href="main/examples/tutorials/learned_agent_vs_react.html">See the notebook →</a>
+            </p>
+        </div>
+    </section>
+
+    <section class="section section-divider" id="when">
+        <div class="container">
+            <div class="section-header reveal">
+                <span class="section-label">is it a fit</span>
+                <h2 class="section-title">When to use GOAP?</h2>
+                <p class="section-description">
+                    GOAP shines when an agent has several tools and the right sequence changes from one request
+                    to the next, or has to change mid-run because a tool failed.
+                </p>
+            </div>
+            <div class="compare">
+                <div class="compare-col accent reveal">
+                    <div class="compare-head">
+                        <span class="compare-tag">Use GOAP when</span>
+                    </div>
+                    <ul class="compare-list">
+                        <li>A task takes several tool calls, and each needs something an earlier one produced</li>
+                        <li>More than one path reaches the goal at different cost: a cheap one, and a fallback</li>
+                        <li>Tools fail or the world changes mid-run, and the agent should replan rather than start over</li>
+                        <li>Budgets, token limits or resource caps must hold for the whole run</li>
+                        <li>The same kinds of request arrive at volume, and you want predictable paths and fewer model calls</li>
+                        <li>You need to explain why the agent did what it did</li>
+                    </ul>
+                </div>
+                <div class="compare-col reveal">
+                    <div class="compare-head">
+                        <span class="compare-tag">Something simpler fits when</span>
+                    </div>
+                    <ul class="compare-list">
+                        <li>The job is one tool call, or always the same steps in the same order: a chain or a plain <code>StateGraph</code></li>
+                        <li>It's open-ended chat or exploration, and you can't say what a tool needs or produces: a ReAct agent</li>
+                        <li>You can't state the goal as facts to make true</li>
+                    </ul>
+                </div>
+            </div>
+            <p class="compare-note reveal">
+                Already have a ReAct agent? <code>learn_tool_catalog</code> learns its actions from recorded conversations.
+                <a href="main/examples/tutorials/learned_agent_vs_react.html">See how →</a>
+            </p>
+        </div>
+    </section>
+
+    <section class="section section-divider" id="how">
+        <div class="container">
+            <div class="section-header reveal">
+                <span class="section-label">how it works</span>
+                <h2 class="section-title oneline">Describe the world. Don't wire it.</h2>
+                <p class="section-description oneline">No edges, no routing functions, no order. Actions and a goal; the planner does the rest.</p>
+            </div>
+            <div class="equations">
+                <div class="equation reveal">
+                    <div class="eq-label">// 1 — describe actions</div>
+                    <pre class="eq"><code class="language-python hljs" data-lang="python">@goap_action(preconditions={"has_data": True},
+             effects={"has_summary": True}, cost=1)
+def summarize(state):
+    return {"summary": llm.invoke(state["data"])}</code></pre>
+                    <p class="eq-note">Each action says what it needs, what it changes and what it costs. Inside, it does real work — call a model, a tool, an API.</p>
+                </div>
+                <div class="equation reveal">
+                    <div class="eq-label">// 2 — give a goal, let it plan</div>
+                    <pre class="eq"><code class="language-python hljs" data-lang="python">graph = GoapGraph(actions, effect_mode="merged")
+graph.invoke(GoalSpec({"published": True}), {})
+# A* over world states → cheapest plan
+# a failed action is blacklisted → replan</code></pre>
+                    <p class="eq-note">The planner searches world states, cheapest first, and the plan runs in a <code>planner → executor → observer</code> LangGraph loop.</p>
+                </div>
+            </div>
+            <p class="analogy reveal">
+                Game AI has planned like this since 2005: the soldiers in F.E.A.R. were given goals and actions, not scripts.
+                LangGOAP brings the same idea to LLM agents — <strong>deterministic plans, automatic recovery, and the model
+                only where it earns its keep</strong>.
+            </p>
+        </div>
+    </section>
+
+    <section class="section section-divider" id="features">
+        <div class="container">
+            <div class="section-header reveal">
+                <span class="section-label">features</span>
+                <h2 class="section-title">What it does</h2>
+            </div>
+            <div class="cards-grid">
+                <div class="card reveal">
+                    <h3 class="card-title">Planning that replans</h3>
+                    <p class="card-description">A* search over world states picks the cheapest plan before anything runs. When an action fails or a sensor disagrees, it plans again from where it stands.</p>
+                </div>
+                <div class="card reveal">
+                    <h3 class="card-title">Constraints and budgets</h3>
+                    <p class="card-description">Hard resource caps, soft objectives and scheduling with OR-Tools CP-SAT. With hard limits it returns the cheapest plan that fits — or proves none does.</p>
+                </div>
+                <div class="card reveal">
+                    <h3 class="card-title">Native LangGraph</h3>
+                    <p class="card-description"><code>compile()</code> returns a <code>CompiledStateGraph</code>. JSON-native state works with every checkpointer; sync and async throughout.</p>
+                </div>
+                <div class="card reveal">
+                    <h3 class="card-title">Goals in plain English</h3>
+                    <p class="card-description"><code>GoalInterpreter</code> turns a request into a symbolic goal with one model call. From there the loop is symbolic and repeatable.</p>
+                </div>
+                <div class="card reveal">
+                    <h3 class="card-title">Learn from your agent</h3>
+                    <p class="card-description"><code>learn_tool_catalog</code> builds a runnable GOAP agent from a tool-calling agent's recorded conversations.</p>
+                </div>
+                <div class="card reveal">
+                    <h3 class="card-title">See every decision</h3>
+                    <p class="card-description">LangSmith and OpenTelemetry tracers, plan explanations, domain lint and verification, a CLI and an MCP server for checking catalogs.</p>
+                </div>
+            </div>
+            <div class="hero-cta reveal" style="justify-content:center;margin-top:2.5rem">
+                <a href="docs/" class="btn btn-primary">Read the documentation</a>
+            </div>
+        </div>
+    </section>
+
+    <footer class="footer">
+        <div class="container">
+            <div class="footer-content">
+                <div class="footer-links">
+                    <a href="docs/">Documentation</a>
+                    <a href="llms.txt">llms.txt</a>
+                    <a href="https://github.com/LangGOAP/LangGOAP">GitHub</a>
+                    <a href="https://pypi.org/project/langgoap/">PyPI</a>
+                </div>
+                <p class="footer-by">Built by <a href="https://integrallis.com"><img class="ilogo" src="assets/images/integrallis-logo.png" alt="Integrallis"></a></p>
+                <p class="footer-copyright">© 2026 Integrallis Software, LLC</p>
+            </div>
+        </div>
+    </footer>
+
+    <script src="assets/js/highlight.js"></script>
+    <script src="assets/js/landing.js"></script>
+</body>
+</html>

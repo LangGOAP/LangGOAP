@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The project site is https://langgoap.dev: a landing page with the "GOAP in 4 minutes" video, and the documentation at https://langgoap.dev/docs/ (which opens the latest release). Versioned docs keep their paths (`/main/`, `/vX.Y.Z/`, `/llms.txt`), so earlier links still work; links to `langgoap.github.io/LangGOAP/` redirect. The package's Homepage and Documentation links point there.
 - The `optimize` extra accepts Optuna 4 and 5 (`optuna>=4.0,<6`). Development installs use LangSmith 0.16.12 or newer where supported (Python 3.11+), which fixes missing spans in LangSmith's OpenTelemetry export.
 - The research-agent live optimizer now persists simulation and live-catalog
   provenance, checks simulated candidates against its hand baseline, and gates

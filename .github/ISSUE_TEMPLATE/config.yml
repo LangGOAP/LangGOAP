@@ -5,7 +5,7 @@ contact_links:
     url: https://github.com/LangGOAP/LangGOAP/discussions
     about: General questions, design discussions, and community support
   - name: 📚 LangGOAP Documentation
-    url: https://langgoap.github.io/LangGOAP/
+    url: https://langgoap.dev/docs/
     about: View the LangGOAP documentation, concepts, and tutorials
   - name: 📚 LangChain Forum
     url: https://forum.langchain.com/

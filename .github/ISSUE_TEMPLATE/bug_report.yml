@@ -15,7 +15,7 @@ body:
 
         Before submitting, please confirm the issue has not already been reported or fixed:
 
-        * [LangGOAP documentation](https://langgoap.github.io/LangGOAP/)
+        * [LangGOAP documentation](https://langgoap.dev/docs/)
         * [CHANGELOG](https://github.com/LangGOAP/LangGOAP/blob/main/CHANGELOG.md)
         * [GitHub issue search](https://github.com/LangGOAP/LangGOAP/issues?q=is%3Aissue)
   - type: checkboxes

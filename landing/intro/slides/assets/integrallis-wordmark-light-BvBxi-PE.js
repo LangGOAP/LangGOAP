@@ -1,0 +1,1 @@
+import{n as e}from"./rolldown-runtime-CGguqr29.js";var t;function n(){return(n=e((()=>{t=`/intro/slides/assets/integrallis-wordmark-light-B5bAcxE6.png`})))()}export{t as n,n as t};

@@ -40,7 +40,7 @@ from docs.generate_api_index import (  # noqa: E402
 )
 
 #: Where the published pages live; links in llms.txt are absolute.
-BASE_URL = "https://langgoap.github.io/LangGOAP/main/"
+BASE_URL = "https://langgoap.dev/main/"
 TARGET = DOCS_DIR / "_llms"
 
 SUMMARY = (
