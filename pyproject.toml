@@ -54,8 +54,8 @@ otel = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/LangGOAP/LangGOAP"
-Documentation = "https://langgoap.github.io/LangGOAP/"
+Homepage = "https://langgoap.dev/"
+Documentation = "https://langgoap.dev/docs/"
 Repository = "https://github.com/LangGOAP/LangGOAP"
 Issues = "https://github.com/LangGOAP/LangGOAP/issues"
 Changelog = "https://github.com/LangGOAP/LangGOAP/blob/main/CHANGELOG.md"

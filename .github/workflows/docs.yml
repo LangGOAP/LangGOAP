@@ -1,4 +1,4 @@
-name: Deploy Documentation
+name: Deploy Site and Documentation
 
 on:
   push:
@@ -124,19 +124,28 @@ jobs:
           "
           done
 
-          cat > "$OUTPUT_DIR/index.html" << REDIRECT_EOF
+          # The landing page (landing/) is the site root; /docs/ sends readers to the latest
+          # release's docs. The versioned docs keep their paths (/main/, /vX.Y.Z/), so
+          # every link published before the landing page still resolves.
+          mkdir -p "$OUTPUT_DIR/docs"
+          cat > "$OUTPUT_DIR/docs/index.html" << REDIRECT_EOF
           <!DOCTYPE html>
           <html>
           <head>
             <meta charset="utf-8">
             <title>Redirecting...</title>
-            <meta http-equiv="refresh" content="0; url=${TARGET}/index.html">
+            <link rel="canonical" href="https://langgoap.dev/${TARGET}/index.html">
+            <meta http-equiv="refresh" content="0; url=../${TARGET}/index.html">
           </head>
           <body>
-            <p>Redirecting to <a href="${TARGET}/index.html">latest documentation</a>...</p>
+            <p>Redirecting to <a href="../${TARGET}/index.html">the latest documentation</a>...</p>
           </body>
           </html>
           REDIRECT_EOF
+          cp -R landing/. "$OUTPUT_DIR/"
+          if [ -n "$LATEST_TAG" ]; then
+            sed -E -i "s|(id=\"version-pill\"[^>]*>)v[0-9.]+<|\1${LATEST_TAG}<|" "$OUTPUT_DIR/index.html"
+          fi
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5

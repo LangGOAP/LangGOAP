@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GOAP in 4 minutes — LangGOAP</title>
+    <meta name="description" content="Goal-oriented action planning in four minutes: where it comes from, how the planner finds a path, what happens when an action fails, and how LangGOAP runs it inside LangGraph.">
+    <meta property="og:title" content="GOAP in 4 minutes">
+    <meta property="og:type" content="video.other">
+    <meta property="og:url" content="https://langgoap.dev/intro/">
+    <meta property="og:video" content="https://www.youtube.com/embed/w8NWf2_0jys">
+    <meta property="og:image" content="https://langgoap.dev/media/goap-in-4-minutes-share.jpg">
+    <meta property="og:image:width" content="1280">
+    <meta property="og:image:height" content="720">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="canonical" href="https://langgoap.dev/intro/">
+    <script>
+        (function () {
+            try {
+                var t = localStorage.getItem('langgoap-theme');
+                if (!t) t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+                document.documentElement.setAttribute('data-theme', t);
+            } catch (e) { document.documentElement.setAttribute('data-theme', 'dark'); }
+        })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="../assets/css/landing.css">
+    <link rel="icon" type="image/png" href="../assets/images/favicon-32x32.png">
+</head>
+<body>
+    <nav class="nav">
+        <div class="nav-container">
+            <div class="nav-brand">
+                <a href="https://integrallis.com" class="brand-mark" aria-label="Integrallis"><img class="ilogo" src="../assets/images/integrallis-logo.png" alt="Integrallis"></a>
+                <span class="sep">/</span>
+                <a href="../" class="product">langgoap</a>
+            </div>
+            <div class="nav-right">
+                <div class="nav-links">
+                    <a href="slides/">Slides</a>
+                    <a href="../docs/">Docs</a>
+                </div>
+                <button id="theme-toggle" class="icon-btn" aria-label="Toggle theme" title="Toggle theme">
+                    <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+                    <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+                </button>
+            </div>
+        </div>
+    </nav>
+    <main class="intro-page">
+        <div class="container">
+            <div class="section-header">
+                <span class="section-label">watch</span>
+                <h1 class="section-title">GOAP in 4 minutes</h1>
+                <p class="section-description">Plan first, then act: goal-oriented action planning, and how LangGOAP brings it to LangGraph agents.</p>
+            </div>
+            <div class="video-frame" data-youtube="w8NWf2_0jys">
+                <button class="video-play" type="button" aria-label="Play GOAP in 4 minutes">
+                    <img src="../media/goap-in-4-minutes.jpg" alt="GOAP in 4 minutes" width="1920" height="1080" loading="lazy">
+                    <svg viewBox="0 0 68 48" aria-hidden="true"><path d="M66.5 7.7a8.5 8.5 0 0 0-6-6C55.2.3 34 .3 34 .3S12.8.3 7.5 1.7a8.5 8.5 0 0 0-6 6C.1 13 .1 24 .1 24s0 11 1.4 16.3a8.5 8.5 0 0 0 6 6c5.3 1.4 26.5 1.4 26.5 1.4s21.2 0 26.5-1.4a8.5 8.5 0 0 0 6-6C67.9 35 67.9 24 67.9 24s0-11-1.4-16.3z" fill="#f15a24"/><path d="M45 24 27 14v20z" fill="#fff"/></svg>
+                </button>
+            </div>
+            <div class="hero-cta" style="justify-content:center;margin-top:2.5rem">
+                <a href="../#top" class="btn btn-primary">Get started</a>
+                <a href="slides/" class="btn btn-secondary">Click through the slides</a>
+                <a href="#" class="btn btn-secondary" data-youtube-link hidden>Watch on YouTube</a>
+            </div>
+        </div>
+    </main>
+    <script src="../assets/js/landing.js"></script>
+</body>
+</html>
