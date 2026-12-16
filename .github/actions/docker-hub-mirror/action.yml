@@ -1,0 +1,25 @@
+name: Docker Hub mirror
+description: >-
+  Point the runner's Docker daemon at Google's public Docker Hub mirror
+  (mirror.gcr.io), so the testcontainers images (testcontainers/ryuk,
+  postgres, redis) do not depend on anonymous Docker Hub pulls from
+  GitHub's runners, which Docker Hub refused with 401 and 500 errors
+  on 2026-12-16. Image names do not change, and an image the mirror
+  lacks still comes from Docker Hub. Runners without a Docker daemon
+  (Windows, macOS) skip it.
+runs:
+  using: composite
+  steps:
+    - name: Use mirror.gcr.io for Docker Hub pulls
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        config=/etc/docker/daemon.json
+        current='{}'
+        if [ -s "$config" ]; then current=$(sudo cat "$config"); fi
+        echo "$current" \
+          | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' \
+          | sudo tee "$config" > /dev/null
+        sudo systemctl restart docker
+        docker info --format 'Registry mirrors: {{.RegistryConfig.Mirrors}}'

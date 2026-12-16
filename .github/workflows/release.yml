@@ -78,6 +78,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Pull Docker Hub images through a mirror
+        uses: ./.github/actions/docker-hub-mirror
+
       # No caching - we want to catch any dependency issues
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v7
@@ -190,6 +193,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+
+      - name: Pull Docker Hub images through a mirror
+        uses: ./.github/actions/docker-hub-mirror
 
       - name: Set up Python ${{ env.PYTHON_VERSION }}
         uses: actions/setup-python@v7
