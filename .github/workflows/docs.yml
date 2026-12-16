@@ -159,13 +159,33 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     steps:
+      # deploy-pages labels a deployment with GITHUB_SHA, and Pages keeps
+      # serving the first deployment of a label. A release is published
+      # from the commit main has just deployed, so the release run (the
+      # one that knows the new tag) went live in name only. GitHub sets
+      # GITHUB_SHA for every `uses:` step, so run the action's script from
+      # a shell step with a label per run and attempt instead.
+      - name: Check out the deploy-pages action
+        uses: actions/checkout@v7
+        with:
+          repository: actions/deploy-pages
+          ref: v5
+          path: .deploy-pages
+
+      - name: Set up Node for the action
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v5
         env:
-          # deploy-pages labels the deployment with GITHUB_SHA, and Pages
-          # keeps serving the first deployment of a label. A release is
-          # published from the commit main just deployed, so its run (the
-          # one that knows the new tag) went live in name only. A label
-          # per run and attempt makes every deployment take effect.
-          GITHUB_SHA: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          INPUT_TOKEN: ${{ github.token }}
+          INPUT_TIMEOUT: "600000"
+          INPUT_ERROR_COUNT: "10"
+          INPUT_REPORTING_INTERVAL: "5000"
+          INPUT_ARTIFACT_NAME: github-pages
+          INPUT_PREVIEW: "false"
+        run: |
+          GITHUB_SHA="${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            node .deploy-pages/dist/index.js
