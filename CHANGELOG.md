@@ -7,32 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-16
+
 ### Added
 
 - `langgoap.integrations.learned.learn_tool_catalog` learns a GOAP agent from a tool-calling agent's recorded conversations. Each tool that changed something becomes an action, and `ToolCatalog.agent(goal)` builds a compiled agent for one goal. Its actions call the real tools with the arguments the goal fixes. The tool the agent used to look each kind of record up becomes a sensor, so each planning round starts from the real state. What a tool returns updates the world state. See the *Learn a GOAP agent from a ReAct agent's conversations* notebook.
 - `ToolCatalog.read(entities)` looks records up with the learned lookup tools, with no model. `ToolCatalog.interpreter(llm, facts)` is a `GoalInterpreter` over the actions on those records, so one model call turns a plain-English request into a goal, values copied from arguments included (a cancellation's reason). `ToolCatalog.agent` takes that `GoalSpec`. The *From a ReAct agent to a learned GOAP agent* tutorial compares the two on Claude Opus 5.5: on five new retail requests both are right every time, and the learned agent makes 5 model calls to the ReAct agent's 29, at $0.10 to $0.41, replayed from LLMTivo recordings by `test_learned_vs_react.py`.
 - `build_action_catalog` lists the facts an action sets from its arguments (`metadata["sets_from_arguments"]`, which `ground_catalog` now fills), and the interpreter's prompt asks for them, written as compact JSON for list and object arguments.
 - `distill_actions` learns facts a call sets to its own arguments (`ActionCandidate.from_arguments`): a cancellation's reason, a return's payment method, or an address built from separate address arguments. These were learned as one outcome per recorded value or, when no value repeated, as data, so no goal could ask for a new value. `determinized(values)` and `ground_catalog(..., goal=)` take the value from the goal, and each grounded action's `metadata["arguments"]` holds the call it stands for. `replay_fidelity` checks that a recorded write equals its argument, and `render_catalog` lists the copied facts.
-
-### Changed
-
-- The project site is https://langgoap.dev: a landing page with the "GOAP in 4 minutes" video, and the documentation at https://langgoap.dev/docs/ (which opens the latest release). Versioned docs keep their paths (`/main/`, `/vX.Y.Z/`, `/llms.txt`), so earlier links still work; links to `langgoap.github.io/LangGOAP/` redirect. The package's Homepage and Documentation links point there.
-- The `optimize` extra accepts Optuna 4 and 5 (`optuna>=4.0,<6`). Development installs use LangSmith 0.16.12 or newer where supported (Python 3.11+), which fixes missing spans in LangSmith's OpenTelemetry export.
-- The research-agent live optimizer now persists simulation and live-catalog
-  provenance, checks simulated candidates against its hand baseline, and gates
-  paired live results on cost, latency, success, and factual accuracy. Empty
-  or unscorable findings count as incorrect rather than disappearing from the
-  accuracy comparison.
-
-### Fixed
-
-- `GoalInterpreter` works with current Claude models. Anthropic's structured outputs close every object in the schema, so the open `conditions` mapping admitted no key and every goal came back empty; current models also refuse the forced tool call `function_calling` relies on. `conditions` is now sent to the model as a list of `{key, value}` pairs (still a mapping in Python), and `ChatAnthropic` models with structured outputs default to `method="json_schema"`.
-- The interpreter's prompt asks for the outcome the user asked for even when the world state seems to rule it out, and never for a different one. Asked to cancel a delivered order, Claude Opus 5.5 returned a goal to return all its items instead; the planner is what refuses.
-- A learned agent reaches a goal that copies a list argument when the tool stores the same items in another order or with other JSON spacing (a return's item ids, kept sorted). Such goals ended in `no_plan` after the tool had run.
-- `tool_steps` and everything built on it (`distill_tool_actions`, `observed_records`) no longer drop tool calls when messages have no ids. Such messages were told apart by their text alone, so a conversation's tool-calling messages, which are usually empty text, collapsed into the first one (#322).
-- OTel trace-import tests parse LangSmith versions with PEP 440 semantics, including prereleases, and flush the LangSmith client once after capturing the queued invocations.
-
-### Added
 
 - `distill.ground_catalog(candidates, families, entities)` grounds lifted action
   schemas against an explicit per-entity universe. `replay_fidelity` now plans
@@ -228,7 +210,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `invent_facts(...)` runs propose, label, distill and gate in rounds. It feeds problems back to the model, together with its previous vocabulary: rejected code, the exceptions a labeller raised and the undeclared values it returned, facts that never change, lint findings and replay failures. The round with the fewest problems is the result. `conversation_history` and `render_facts` expose what labellers see and the vocabulary for review. Every entry point has an async twin.
   - Why experimental: in the pre-registered evaluation, catalogs induced over the invented facts agreed with hand-written policy catalogs on what is forbidden at an F1 of 0.54 (airline) and 0.40 (telecom) with gpt-4.1. A gpt-5.5 proposer gave 0.58 and 0.40. The bar was 0.7. The proposals were good; the gap comes from induction keeping every invariant fact as a precondition (#287) and from facts that cannot name the entity a call acts on (#288). The module is documented in the API reference only, and its API may change.
   - Integration tests run on real τ²-bench retail conversations, with gpt-4.1's proposals and gpt-4o-mini's verdicts recorded once and replayed. The checks hold the recording to the policy: the invented authentication fact agrees with the lookups on every prefix of every conversation, and the writes come out requiring authentication and the right order status.
+
 ### Changed
+
+- The project site is https://langgoap.dev: a landing page with the "GOAP in 4 minutes" video, and the documentation at https://langgoap.dev/docs/ (which opens the latest release). Versioned docs keep their paths (`/main/`, `/vX.Y.Z/`, `/llms.txt`), so earlier links still work; links to `langgoap.github.io/LangGOAP/` redirect. The package's Homepage and Documentation links point there.
+- The `optimize` extra accepts Optuna 4 and 5 (`optuna>=4.0,<6`). Development installs use LangSmith 0.16.12 or newer where supported (Python 3.11+), which fixes missing spans in LangSmith's OpenTelemetry export.
+- The research-agent live optimizer now persists simulation and live-catalog
+  provenance, checks simulated candidates against its hand baseline, and gates
+  paired live results on cost, latency, success, and factual accuracy. Empty
+  or unscorable findings count as incorrect rather than disappearing from the
+  accuracy comparison.
 
 - `replay_fidelity` applies a failed step's update to the state it replays, though the step is still no evidence. A failed node run writes nothing, so node traces replay as before. A labelled conversation can change a fact across a failed call, though, and replaying without that change drifted from the trace.
 - The `mcp` extra accepts mcp 2 (`mcp>=1.10,<3`). `langgoap mcp` and
@@ -241,6 +232,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Cost budget of $5.0000 exceeded (spent=$5.0000)" read as a contradiction.
 
 ### Fixed
+
+- `GoalInterpreter` works with current Claude models. Anthropic's structured outputs close every object in the schema, so the open `conditions` mapping admitted no key and every goal came back empty; current models also refuse the forced tool call `function_calling` relies on. `conditions` is now sent to the model as a list of `{key, value}` pairs (still a mapping in Python), and `ChatAnthropic` models with structured outputs default to `method="json_schema"`.
+- The interpreter's prompt asks for the outcome the user asked for even when the world state seems to rule it out, and never for a different one. Asked to cancel a delivered order, Claude Opus 5.5 returned a goal to return all its items instead; the planner is what refuses.
+- A learned agent reaches a goal that copies a list argument when the tool stores the same items in another order or with other JSON spacing (a return's item ids, kept sorted). Such goals ended in `no_plan` after the tool had run.
+- `tool_steps` and everything built on it (`distill_tool_actions`, `observed_records`) no longer drop tool calls when messages have no ids. Such messages were told apart by their text alone, so a conversation's tool-calling messages, which are usually empty text, collapsed into the first one (#322).
+- OTel trace-import tests parse LangSmith versions with PEP 440 semantics, including prereleases, and flush the LangSmith client once after capturing the queued invocations.
 
 - A tool error that reports insufficient funds (`Not enough balance in payment method ...`, from τ²-bench airline) is now a `refused` outcome, not a generic `error` (#285). The environment refused on state, so it is evidence about a precondition, not noise. Airline and telecom conversations from the same dataset as the retail fixture now test `traces_from_genai` and `distill_tool_actions` on two more tool sets.
 - `traces_from_runs`, `traces_from_langsmith` and `traces_from_otel` rebuild the state before a superstep of `Send` tasks only with the reducer the recorded states show (#283). Such a superstep is a ReAct agent's parallel tool calls, and no node in it records the full state. A list key that a reducer appends to, `messages` say, was overwritten there, so the `tools` step saw only the last model message where `record_trace` shows the whole conversation. A key accumulates when a recorded value, followed by every update written to it since, is the next recorded value.
