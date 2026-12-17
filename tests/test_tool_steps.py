@@ -19,7 +19,9 @@ from langchain_core.messages import (
 from langgoap.distill import (
     RESPOND,
     Trace,
+    TraceMismatchError,
     TraceStep,
+    check_tool_steps,
     distill_tool_actions,
     render_catalog,
     tool_steps,
@@ -201,6 +203,198 @@ class TestMessagesWithoutIds:
             {},
         )
         assert [s.tool for s in tool_steps(trace, respond=None)] == ["lookup"]
+
+
+def _anonymous_call(name: str, args: dict[str, Any]) -> AIMessage:
+    """A tool-calling message whose message and call carry no ids."""
+    return AIMessage("", tool_calls=[{"name": name, "args": args, "id": None}])
+
+
+def _full_updates(*messages: BaseMessage) -> Trace:
+    """A trace whose every step writes the whole history, as a node does
+    when ``messages`` has no reducer and it returns the list it read plus
+    its own message."""
+    steps = []
+    for i in range(1, len(messages)):
+        steps.append(
+            TraceStep(
+                "agent",
+                {"messages": list(messages[:i])},
+                {"messages": list(messages[: i + 1])},
+            )
+        )
+    return Trace({"messages": list(messages[:1])}, tuple(steps), {})
+
+
+def _one_step(*messages: BaseMessage) -> Trace:
+    return Trace({}, (TraceStep("agent", {}, {"messages": list(messages)}),), {})
+
+
+#: The ways a trace can hold one conversation: one step writing it all, a
+#: step per message writing only that message (``record_trace`` with a
+#: reducer), and a step per message writing the whole history.
+TRACE_SHAPES = pytest.mark.parametrize(
+    "shape", [_one_step, _trace, _full_updates], ids=["one_step", "deltas", "full"]
+)
+
+
+class TestRepeatedMessages:
+    """Two messages that are the same are still two messages (#341)."""
+
+    @TRACE_SHAPES
+    def test_the_same_call_made_twice_without_ids_is_two_calls(
+        self, shape: Any
+    ) -> None:
+        trace = shape(
+            HumanMessage("status of order 1?"),
+            _anonymous_call("lookup", {"order": "1"}),
+            ToolMessage("Error: TimeoutError: no answer", tool_call_id=""),
+            _anonymous_call("lookup", {"order": "1"}),
+            ToolMessage("pending", tool_call_id=""),
+        )
+        steps = tool_steps(trace, respond=None)
+        assert [(s.tool, s.result, s.error) for s in steps] == [
+            ("lookup", None, "TimeoutError: no answer"),
+            ("lookup", "pending", None),
+        ]
+
+    @TRACE_SHAPES
+    def test_a_repeated_user_reply_starts_its_own_turn(self, shape: Any) -> None:
+        trace = shape(
+            HumanMessage("cancel order 1"),
+            AIMessage("", tool_calls=[_call("lookup", {"order": "1"}, "c0")]),
+            ToolMessage("pending", tool_call_id="c0"),
+            AIMessage("Cancel it?"),
+            HumanMessage("yes"),
+            AIMessage("", tool_calls=[_call("cancel", {"order": "1"}, "c1")]),
+            ToolMessage("cancelled", tool_call_id="c1"),
+            AIMessage("Refund it too?"),
+            HumanMessage("yes"),
+            AIMessage("", tool_calls=[_call("refund", {"order": "1"}, "c2")]),
+            ToolMessage("refunded", tool_call_id="c2"),
+        )
+        steps = tool_steps(trace, respond=None)
+        assert [(s.tool, s.turn) for s in steps] == [
+            ("lookup", 0),
+            ("cancel", 1),
+            ("refund", 2),
+        ]
+
+    @TRACE_SHAPES
+    def test_a_repeated_answer_is_two_answers(self, shape: Any) -> None:
+        trace = shape(
+            HumanMessage("hi"),
+            AIMessage("How can I help?"),
+            HumanMessage("hi"),
+            AIMessage("How can I help?"),
+        )
+        assert [(s.tool, s.turn) for s in tool_steps(trace)] == [
+            (RESPOND, 0),
+            (RESPOND, 1),
+        ]
+
+    @TRACE_SHAPES
+    def test_user_tool_calls_without_ids_are_answers_and_replies(
+        self, shape: Any
+    ) -> None:
+        """The agent reaches the user only through ``message``; neither the
+        calls nor their results carry ids.  Each call is an answer, and each
+        reply, though both are "yes", starts a turn."""
+        trace = shape(
+            HumanMessage("cancel order 1"),
+            _anonymous_call("message", {"text": "Cancel it?"}),
+            ToolMessage("yes", tool_call_id=""),
+            _anonymous_call("cancel", {"order": "1"}),
+            ToolMessage("cancelled", tool_call_id=""),
+            _anonymous_call("message", {"text": "Refund it too?"}),
+            ToolMessage("yes", tool_call_id=""),
+            _anonymous_call("refund", {"order": "1"}),
+            ToolMessage("refunded", tool_call_id=""),
+        )
+        steps = tool_steps(trace, user_tools={"message"})
+        assert [(s.tool, s.result, s.turn) for s in steps] == [
+            (RESPOND, "Cancel it?", 0),
+            ("cancel", "cancelled", 1),
+            (RESPOND, "Refund it too?", 1),
+            ("refund", "refunded", 2),
+        ]
+
+    def test_a_message_with_an_id_sent_again_is_still_one_message(self) -> None:
+        """A reducer replaces a message sent again with its id; it is not new."""
+        call = AIMessage("", tool_calls=[_call("lookup", {}, "c0")], id="a0")
+        trace = Trace(
+            {"messages": [HumanMessage("hi", id="h")]},
+            (
+                TraceStep("agent", {}, {"messages": [call]}),
+                TraceStep("agent", {}, {"messages": [call]}),
+            ),
+            {},
+        )
+        assert [s.tool for s in tool_steps(trace, respond=None)] == ["lookup"]
+
+
+def _cancellation() -> list[BaseMessage]:
+    """What a live run's agent did: its final ``messages``."""
+    return [
+        HumanMessage("cancel order 1", id="h0"),
+        AIMessage("", tool_calls=[_call("lookup", {"order": "1"}, "c0")], id="a0"),
+        ToolMessage("pending", tool_call_id="c0", id="t0"),
+        AIMessage("", tool_calls=[_call("cancel", {"order": "1"}, "c1")], id="a1"),
+        ToolMessage("cancelled", tool_call_id="c1", id="t1"),
+        AIMessage("Order 1 is cancelled.", id="a2"),
+    ]
+
+
+class TestCheckToolSteps:
+    """Fail loudly when a trace does not read as what the agent did (#341,
+    suggested by Rithvik Duddupudi)."""
+
+    def test_a_faithful_trace_passes_and_gives_its_steps(self) -> None:
+        live = _cancellation()
+        trace = _trace(*live)
+        assert check_tool_steps(trace, live) == tool_steps(trace)
+
+    def test_the_live_messages_can_be_serialized(self) -> None:
+        live = _cancellation()
+        serialized = [message_to_dict(m) for m in live]
+        assert check_tool_steps(_trace(*live), serialized) == tool_steps(_trace(*live))
+
+    def test_a_missing_call_fails_naming_it(self) -> None:
+        live = _cancellation()
+        trace = _trace(*live[:3], live[5])  # lost the cancel call and its result
+        with pytest.raises(TraceMismatchError, match=r"cancel") as caught:
+            check_tool_steps(trace, live)
+        assert "missing" in str(caught.value)
+
+    def test_an_extra_call_fails_naming_it(self) -> None:
+        live = _cancellation()
+        refund = AIMessage("", tool_calls=[_call("refund", {"order": "1"}, "c9")])
+        trace = _trace(*live[:5], refund, ToolMessage("ok", tool_call_id="c9"), live[5])
+        with pytest.raises(TraceMismatchError, match=r"refund") as caught:
+            check_tool_steps(trace, live)
+        assert "extra" in str(caught.value)
+
+    def test_a_call_with_other_arguments_fails(self) -> None:
+        live = _cancellation()
+        other = AIMessage(
+            "", tool_calls=[_call("cancel", {"order": "2"}, "c1")], id="a1"
+        )
+        trace = _trace(*live[:3], other, *live[4:])
+        with pytest.raises(TraceMismatchError, match=r"cancel.*order"):
+            check_tool_steps(trace, live)
+
+    def test_a_result_read_differently_fails(self) -> None:
+        live = _cancellation()
+        trace = _trace(
+            *live[:4], ToolMessage("Error: no such order", tool_call_id="c1"), live[5]
+        )
+        with pytest.raises(TraceMismatchError, match=r"cancel"):
+            check_tool_steps(trace, live)
+
+    def test_a_lost_answer_fails(self) -> None:
+        live = _cancellation()
+        with pytest.raises(TraceMismatchError, match=RESPOND):
+            check_tool_steps(_trace(*live[:5]), live)
 
 
 class TestMessageForms:

@@ -37,6 +37,8 @@ from langgoap.distill import (
     RESPOND,
     ActionCandidate,
     Trace,
+    TraceMismatchError,
+    check_tool_steps,
     distill_tool_actions,
     record_trace,
     render_catalog,
@@ -395,6 +397,51 @@ class TestFromTelemetry:
         recorded = traces["cancel_luggage"][1]
         assert len(recorded.initial["messages"]) == 12
         assert len(second.initial["messages"]) == 12
+
+
+# ---------------------------------------------------------------------------
+# Checked against the live run (#341)
+# ---------------------------------------------------------------------------
+
+
+def _live_messages(agent: Any, name: str) -> list[Any]:
+    """The conversation as the agent's checkpointer holds it: what the run
+    did, read by no trace reader."""
+    config = {"configurable": {"thread_id": name}}
+    return list(agent.get_state(config).values["messages"])
+
+
+class TestCheckedAgainstTheLiveRun:
+    """Every way of reading a run gives back what the agent did, or says
+    so loudly (suggested by Rithvik Duddupudi)."""
+
+    @pytest.mark.parametrize("name", list(SCENARIOS))
+    def test_a_recorded_trace_reads_as_the_live_run(self, name: str) -> None:
+        agent = build_support_agent(replay_model(), checkpointer=InMemorySaver())
+        *_, last = run_scenario(agent, name, run=record_trace)
+        steps = check_tool_steps(last, _live_messages(agent, name))
+        assert steps == tool_steps(last)
+
+    @pytest.mark.parametrize("name", list(SCENARIOS))
+    def test_langsmith_runs_read_as_the_live_run(self, name: str) -> None:
+        agent = build_support_agent(replay_model(), checkpointer=InMemorySaver())
+        roots = [_collect(agent, turn, config) for turn, config in _turns(name)]
+        *_, last = traces_from_langsmith(FakeLangSmith("support", roots), "support")
+        check_tool_steps(last, _live_messages(agent, name))
+
+    @CONVENTIONS
+    def test_otel_spans_read_as_the_live_run(self, export: Exporter) -> None:
+        for name in SCENARIOS:
+            agent = build_support_agent(replay_model(), checkpointer=InMemorySaver())
+            *_, last = traces_from_otel(export(agent, _turns(name)))
+            check_tool_steps(last, _live_messages(agent, name))
+
+    def test_a_trace_that_lost_a_call_fails_loudly(self) -> None:
+        agent = build_support_agent(replay_model(), checkpointer=InMemorySaver())
+        *_, last = run_scenario(agent, "cancel_laptop", run=record_trace)
+        lossy = Trace(last.initial, last.steps[:-2], last.final)
+        with pytest.raises(TraceMismatchError):
+            check_tool_steps(lossy, _live_messages(agent, "cancel_laptop"))
 
 
 # ---------------------------------------------------------------------------

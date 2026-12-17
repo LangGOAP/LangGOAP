@@ -163,6 +163,7 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "ArgumentSource",
         "backfill",
         "check_distilled",
+        "check_tool_steps",
         "DataDependency",
         "distill_actions",
         "distill_tool_actions",
@@ -181,6 +182,7 @@ PUBLIC_BY_MODULE: dict[str, tuple[str, ...]] = {
         "traces_from_langsmith",
         "traces_from_otel",
         "traces_from_runs",
+        "TraceMismatchError",
         "TraceStep",
     ),
     "langgoap.drift": (

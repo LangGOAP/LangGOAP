@@ -21,7 +21,7 @@ from examples.tutorials.tutorial_examples.goal_inference_tau2_live import (
     _score,
     _TaskRun,
 )
-from langgoap.distill import ActionCandidate, Trace
+from langgoap.distill import ActionCandidate, Trace, TraceMismatchError
 from langgoap.goal_inference import GoalCandidate, GoalReport
 
 
@@ -300,6 +300,23 @@ def test_every_tool_call_of_a_conversation_is_observed() -> None:
     assert trace.final["order_status[#1]"] == "cancelled"
     assert trace.final["order_cancel_reason[#1]"] == "no longer needed"
     assert trace.final["order_status[#2]"] == "delivered"
+
+
+@pytest.mark.usefixtures("tau2_messages")
+def test_a_trace_reader_that_loses_calls_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The live run of #322 read a trace that had lost most of the agent's
+    calls and scored it.  The harness now checks the trace against the
+    conversation it ran, so a reader that loses calls stops it (#341)."""
+    import langgoap.distill as distill
+
+    def text_only(message: Any) -> Any:  # the reader as it was before #322
+        return (message.type, json.dumps(message.content, default=repr))
+
+    monkeypatch.setattr(distill._Message, "key", property(text_only))
+    with pytest.raises(TraceMismatchError, match="cancel_pending_order"):
+        _observed_trace(_conversation())
 
 
 @pytest.mark.usefixtures("tau2_messages")

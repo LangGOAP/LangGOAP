@@ -42,8 +42,10 @@ from langgraph.graph import END, START, StateGraph
 
 from langgoap.distill import (
     Trace,
+    TraceMismatchError,
     TraceStep,
     backfill,
+    check_tool_steps,
     distill_actions,
     observed_records,
 )
@@ -178,6 +180,9 @@ def _observed_trace(messages: Sequence[Any], error: str | None = None) -> Trace:
         {},
         error=error,
     )
+    # The run of #322 scored a trace that had lost most of the agent's
+    # calls; a trace that does not read as the conversation stops the run.
+    check_tool_steps(raw, langchain_messages)
     return backfill(observed_records(raw, records=RECORD_KEYS))
 
 
@@ -693,7 +698,7 @@ def _run() -> int:
             observed = _observed_trace(agent.final_state or [])
             user_cost = spend_state["user_cost_usd"] - user_cost_before
             status = "completed"
-        except _ReplayError:
+        except (_ReplayError, TraceMismatchError):
             raise
         except _BudgetStop as exc:
             error = str(exc)
