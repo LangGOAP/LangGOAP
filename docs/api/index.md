@@ -268,6 +268,7 @@ Constants:
    langgoap.distill.ArgumentSource
    langgoap.distill.backfill
    langgoap.distill.check_distilled
+   langgoap.distill.check_tool_steps
    langgoap.distill.DataDependency
    langgoap.distill.distill_actions
    langgoap.distill.distill_tool_actions
@@ -282,6 +283,7 @@ Constants:
    langgoap.distill.tools_from_genai
    langgoap.distill.ToolStep
    langgoap.distill.Trace
+   langgoap.distill.TraceMismatchError
    langgoap.distill.traces_from_genai
    langgoap.distill.traces_from_langsmith
    langgoap.distill.traces_from_otel

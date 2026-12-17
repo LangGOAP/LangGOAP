@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `langgoap.distill.check_tool_steps(trace, run_messages)` checks a trace against the run it recorded. `run_messages` is the conversation as the run holds it (a graph's final `messages`, its checkpointed state, or the list a harness built). It is read as one list, without the merging trace readers do. The tools and answers, arguments, results, errors and turns read from the trace must match it, in order; otherwise `TraceMismatchError` names each difference. It returns `tool_steps(trace)`. A reader that loses a call now fails instead of returning a shorter, clean-looking list. The live τ² harness runs it on every conversation. Suggested by Rithvik Duddupudi (#341).
+
+### Fixed
+
+- `tool_steps` (and `distill_tool_actions`, `learn_tool_catalog` and goal invention, which read conversations through it) no longer merges repeated messages that have no ids. A user who said "yes" twice, an answer given twice, or the same tool call made twice without call ids each counted once, so a step went missing or landed in the wrong turn. Messages without ids are now told apart by where they occur. A tool result without a call id answers the earliest unanswered call without an id, and a `user_tools` call without an id still reads as an answer, its result as the user's reply. Messages with ids, which LangGraph's `add_messages` gives every message, read as before. Reported by Rithvik Duddupudi (#341).
+
 ## [0.6.0] — 2026-12-16
 
 ### Added

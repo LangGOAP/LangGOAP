@@ -51,6 +51,7 @@ from __future__ import annotations
 import ast
 import base64
 import dataclasses
+import difflib
 import enum
 import hashlib
 import itertools
@@ -63,7 +64,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from operator import attrgetter
+from operator import attrgetter, itemgetter
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 from langgraph.errors import GraphBubbleUp
@@ -1618,6 +1619,15 @@ class _Message:
             json.dumps([self.content, calls], sort_keys=True, default=repr),
         )
 
+    @property
+    def anonymous(self) -> bool:
+        """Whether nothing but its content identifies the message: no id, no
+        tool call id, no ids on its calls.  Two such messages with the same
+        content are told apart only by where they occur (#341)."""
+        if self.id or (self.type == "tool" and self.tool_call_id):
+            return False
+        return not any(c.get("id") for c in self.tool_calls)
+
 
 #: Message class names in LangChain's serialized (``lc``) form.
 _MESSAGE_CLASSES = {
@@ -1695,19 +1705,57 @@ def _merge(
     return at
 
 
-def _conversation(trace: Trace, key: str) -> tuple[list[_Message], set[Any]]:
-    """Every message the trace saw, in order, and the keys of those its
-    steps wrote."""
-    known: list[_Message] = []
+_Numbered = tuple[Any, _Message]
+
+
+def _numbered(messages: Sequence[_Message], after: Counter[Any]) -> list[_Numbered]:
+    """Each message with the key it merges by.
+
+    An anonymous message (:attr:`_Message.anonymous`) is told apart from an
+    identical one only by occurrence, so its key is numbered: the n-th
+    ``"yes"`` is ``(key, n)``.  Counting starts ``after`` the occurrences
+    already known.  A message that identifies itself keeps one key, so it is
+    one message however often it is sent.
+    """
+    seen = Counter(after)
+    numbered = []
+    for message in messages:
+        if message.anonymous:
+            numbered.append(((message.key, seen[message.key]), message))
+            seen[message.key] += 1
+        else:
+            numbered.append(((message.key, 0), message))
+    return numbered
+
+
+def _conversation(trace: Trace, key: str) -> tuple[list[_Message], set[int]]:
+    """Every message the trace saw, in order, and the positions of those
+    its steps wrote.
+
+    A step's input repeats the history, so its messages are numbered from
+    the start.  So is an update that holds the whole history (a channel
+    without a reducer); any other update adds messages, so a repeat of an
+    earlier anonymous message in it is a new message (#341).
+    """
+    known: list[_Numbered] = []
     keys: set[Any] = set()
     written: set[Any] = set()
-    _merge(known, keys, _messages(trace.initial.get(key)), 0)
+    by_key = itemgetter(0)
+    _merge(
+        known, keys, _numbered(_messages(trace.initial.get(key)), Counter()), 0, by_key
+    )
     for step in trace.steps:
-        _merge(known, keys, _messages(step.before.get(key)), 0)
+        before = _numbered(_messages(step.before.get(key)), Counter())
+        _merge(known, keys, before, 0, by_key)
         update = _messages(step.update.get(key))
-        _merge(known, keys, update, len(known))
-        written.update(m.key for m in update)
-    return known, written
+        whole = len(update) >= len(known) and all(
+            u.key == k[0] for u, (k, _) in zip(update, known)
+        )
+        anonymous = Counter(k[0] for k, m in known if m.anonymous)
+        numbered = _numbered(update, Counter() if whole else anonymous)
+        _merge(known, keys, numbered, len(known), by_key)
+        written.update(k for k, _ in numbered)
+    return [m for _, m in known], {i for i, (k, _) in enumerate(known) if k in written}
 
 
 def _text(content: Any) -> str:
@@ -1869,17 +1917,142 @@ def tool_steps(
     such harnesses they carry the harness's own instructions.
     """
     conversation, written = _conversation(trace, messages)
-    user_calls = {
-        call.get("id")
-        for m in conversation
-        if m.type == "ai"
-        for call in m.tool_calls
-        if call.get("name") in user_tools
-    }
+    return _steps(conversation, written, respond, user_tools)
+
+
+class TraceMismatchError(ValueError):
+    """A trace does not read as the run it recorded: a tool call or answer
+    is missing from it, extra, or read differently (#341)."""
+
+
+def check_tool_steps(
+    trace: Trace,
+    run_messages: Sequence[Any],
+    *,
+    messages: str = "messages",
+    respond: str | None = RESPOND,
+    user_tools: Collection[str] = (),
+) -> tuple[ToolStep, ...]:
+    """:func:`tool_steps` of ``trace``, checked against the run it recorded.
+
+    ``run_messages`` is the conversation as the run holds it, read by no
+    trace reader: a graph's final ``messages``, its checkpointed state, or
+    the list a harness built.  Read as one list, it needs no merging, so it
+    shows every tool call and answer the agent made.  The trace's whole
+    conversation (earlier turns included) must read as the same steps, in
+    order: the same tools and answers, arguments, results, errors and
+    turns.  Otherwise this raises :class:`TraceMismatchError` naming the
+    first difference, so a reader that loses or misreads a call fails
+    loudly instead of passing as a clean, shorter result.
+
+    Suggested by Rithvik Duddupudi.
+    """
+    conversation, _ = _conversation(trace, messages)
+    expected = _steps(_messages(run_messages), None, respond, user_tools)
+    actual = _steps(conversation, None, respond, user_tools)
+    _require_same_steps(expected, actual)
+    return tool_steps(trace, messages=messages, respond=respond, user_tools=user_tools)
+
+
+def _step_signature(step: ToolStep) -> str:
+    return json.dumps(
+        [step.tool, step.args, step.result, step.error, step.turn],
+        sort_keys=True,
+        default=repr,
+    )
+
+
+#: How much of a value a mismatch shows: enough to recognise it.
+_DESCRIBED_LENGTH = 60
+
+
+def _short(value: Any) -> str:
+    text = repr(value)
+    if len(text) <= _DESCRIBED_LENGTH:
+        return text
+    return text[: _DESCRIBED_LENGTH - 1] + "…"
+
+
+def _describe_step(step: ToolStep) -> str:
+    if step.tool == RESPOND or not step.args and step.call_id is None:
+        return f"{step.tool}({_short(step.result)}) in turn {step.turn}"
+    args = ", ".join(f"{k}={_short(v)}" for k, v in step.args.items())
+    outcome = f"error {_short(step.error)}" if step.error else _short(step.result)
+    return f"{step.tool}({args}) -> {outcome} in turn {step.turn}"
+
+
+def _require_same_steps(
+    expected: Sequence[ToolStep], actual: Sequence[ToolStep]
+) -> None:
+    run = [_step_signature(s) for s in expected]
+    read = [_step_signature(s) for s in actual]
+    if run == read:
+        return
+    matcher = difflib.SequenceMatcher(a=run, b=read, autojunk=False)
+    differences = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        ran = "; ".join(_describe_step(s) for s in expected[i1:i2])
+        traced = "; ".join(_describe_step(s) for s in actual[j1:j2])
+        if tag == "delete":
+            differences.append(f"run step {i1 + 1} is missing from the trace: {ran}")
+        elif tag == "insert":
+            differences.append(
+                f"the trace has an extra step after run step {i1}: {traced}"
+            )
+        elif tag == "replace":
+            differences.append(
+                f"run step {i1 + 1} reads differently: the run made {ran}, "
+                f"the trace reads {traced}"
+            )
+    raise TraceMismatchError(
+        f"The trace does not read as the run ({len(expected)} steps in the run, "
+        f"{len(actual)} read from the trace):\n"
+        + "\n".join(f"- {d}" for d in differences)
+    )
+
+
+def _anonymous_results(
+    conversation: Sequence[_Message],
+) -> dict[tuple[int, int], int]:
+    """Where the results of calls without ids are, by the call's message
+    position and index: a tool message without a call id answers the
+    earliest unanswered call without an id before it (#341)."""
+    pending: list[tuple[int, int]] = []
+    results: dict[tuple[int, int], int] = {}
+    for position, message in enumerate(conversation):
+        if message.type == "ai":
+            pending += [
+                (position, i)
+                for i, c in enumerate(message.tool_calls)
+                if not c.get("id")
+            ]
+        elif message.type == "tool" and not message.tool_call_id and pending:
+            results[pending.pop(0)] = position
+    return results
+
+
+def _steps(
+    conversation: Sequence[_Message],
+    written: set[int] | None,
+    respond: str | None,
+    user_tools: Collection[str],
+) -> tuple[ToolStep, ...]:
+    """The tool steps of a merged ``conversation``: those its messages at
+    the ``written`` positions made, or all of them (``None``)."""
     results = {
         m.tool_call_id: (i, m)
         for i, m in enumerate(conversation)
         if m.type == "tool" and m.tool_call_id
+    }
+    anonymous_results = _anonymous_results(conversation)
+    # Where each user tool's results are: the user speaking.
+    user_replies = {
+        results[call["id"]][0] if call.get("id") else anonymous_results.get((i, n))
+        for i, m in enumerate(conversation)
+        if m.type == "ai"
+        for n, call in enumerate(m.tool_calls)
+        if call.get("name") in user_tools
+        and (call.get("id") in results or (i, n) in anonymous_results)
     }
     steps: list[ToolStep] = []
     superstep = turn = -1
@@ -1888,14 +2061,14 @@ def tool_steps(
             if not user_tools or superstep < 0:
                 turn += 1
             continue
-        if message.type == "tool" and message.tool_call_id in user_calls:
+        if message.type == "tool" and position in user_replies:
             if _tool_result(message)[1] is None:
                 turn += 1
             continue
         if message.type != "ai":
             continue
         superstep += 1
-        if message.key not in written:
+        if written is not None and position not in written:
             continue
         earlier = [
             (i, m)
@@ -1918,13 +2091,16 @@ def tool_steps(
                     )
                 )
             continue
-        for call in message.tool_calls:
+        for index, call in enumerate(message.tool_calls):
             args = dict(call.get("args") or {})
             call_id = call.get("id")
             result, error = None, None
             if call_id in results:
                 result, error = _tool_result(results[call_id][1])
-            if call_id in user_calls:
+            elif not call_id and (position, index) in anonymous_results:
+                answer = conversation[anonymous_results[position, index]]
+                result, error = _tool_result(answer)
+            if call.get("name") in user_tools:
                 if respond is not None:
                     steps.append(
                         ToolStep(
@@ -3053,10 +3229,12 @@ __all__ = [
     "ToolEvidence",
     "ToolStep",
     "Trace",
+    "TraceMismatchError",
     "TraceStep",
     "arecord_trace",
     "backfill",
     "check_distilled",
+    "check_tool_steps",
     "distill_actions",
     "distill_tool_actions",
     "ground_catalog",
