@@ -1664,12 +1664,37 @@ def _message(value: Any) -> _Message | None:
     return _Message(
         type=kind,
         content=get("content"),
-        id=get("id"),
+        id=_given_id(get("id")),
         tool_calls=tuple(get("tool_calls") or ()),
         tool_call_id=get("tool_call_id"),
         name=get("name"),
         status=get("status"),
     )
+
+
+def _given_id(message_id: Any) -> str | None:
+    """A message's id, unless langchain-core made it up.
+
+    Since langchain-core 1.9 every message gets an automatic ``lc_<uuid>``
+    id, and message equality ignores it: two messages built separately
+    with the same fields are equal.  A harness that rebuilds its
+    conversation gets new automatic ids each time, so they do not tell
+    messages apart; they count as no id.  ``lc_run-`` ids name the model
+    call that made a message and are kept.
+    """
+    if not message_id:
+        return None
+    text = str(message_id)
+    if text.startswith(_AUTO_ID_PREFIX) and not text.startswith(_RUN_ID_PREFIX):
+        return None
+    return text
+
+
+#: langchain-core's prefixes for automatic message ids and for ids naming a
+#: model run (``langchain_core.utils.utils.LC_AUTO_PREFIX`` / ``LC_ID_PREFIX``,
+#: added in 1.9; spelled out so older versions read the same).
+_AUTO_ID_PREFIX = "lc_"
+_RUN_ID_PREFIX = "lc_run-"
 
 
 def _messages(value: Any) -> list[_Message]:

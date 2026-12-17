@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The trace reader (`tool_steps` and everything built on it) ignores the automatic `lc_<uuid>` ids langchain-core 1.9 gives every message, as langchain-core's own message equality does. A harness or trace that rebuilt its conversation got new automatic ids each time, so the same message could count as several and its tool calls be read more than once. Ids a caller or model gave, `lc_run-` ids included, count as before.
+
 ## [0.6.1] — 2026-12-17
 
 ### Added
