@@ -4,6 +4,7 @@ does not happen to show (#269)."""
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 import pytest
@@ -318,6 +319,56 @@ class TestRepeatedMessages:
             (RESPOND, "Refund it too?", 1),
             ("refund", "refunded", 2),
         ]
+
+    def test_automatic_ids_do_not_tell_messages_apart(self) -> None:
+        """langchain-core 1.9 gives every message an automatic ``lc_<uuid>``
+        id, and its message equality ignores it.  A harness that rebuilds
+        the conversation each step gets fresh automatic ids each time; the
+        messages are still the ones it had before."""
+
+        def conversation() -> list[BaseMessage]:
+            auto = lambda: f"lc_{uuid.uuid4()}"  # noqa: E731
+            return [
+                HumanMessage("cancel order 1", id=auto()),
+                AIMessage(
+                    "", tool_calls=[_call("cancel", {"order": "1"}, "c0")], id=auto()
+                ),
+                ToolMessage("cancelled", tool_call_id="c0", id=auto()),
+                AIMessage("Cancelled.", id=auto()),
+                HumanMessage("thanks", id=auto()),
+                AIMessage("You're welcome.", id=auto()),
+            ]
+
+        first, second = conversation(), conversation()
+        trace = Trace(
+            {},
+            (
+                TraceStep("agent", {}, {"messages": first[:4]}),
+                TraceStep("agent", {"messages": second[:5]}, {"messages": second}),
+            ),
+            {},
+        )
+        assert [(s.tool, s.turn) for s in tool_steps(trace)] == [
+            ("cancel", 0),
+            (RESPOND, 0),
+            (RESPOND, 1),
+        ]
+
+    def test_a_run_id_is_a_real_id(self) -> None:
+        """Model calls name their messages ``lc_run-<run id>``: a given id."""
+        answer = AIMessage("Hello.", id="lc_run--1")
+        again = AIMessage("Hello.", id="lc_run--2")
+        trace = _one_step(HumanMessage("hi"), answer, HumanMessage("hi"), again)
+        assert [s.turn for s in tool_steps(trace)] == [0, 1]
+        same = Trace(
+            {},
+            (
+                TraceStep("agent", {}, {"messages": [HumanMessage("hi"), answer]}),
+                TraceStep("agent", {}, {"messages": [answer]}),
+            ),
+            {},
+        )
+        assert len(tool_steps(same)) == 1
 
     def test_a_message_with_an_id_sent_again_is_still_one_message(self) -> None:
         """A reducer replaces a message sent again with its id; it is not new."""

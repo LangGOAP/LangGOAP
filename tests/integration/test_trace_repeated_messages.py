@@ -2,7 +2,9 @@
 
 LangGraph's ``add_messages`` gives every message an id, but a ``messages``
 channel with a plain list reducer does not, nor do harnesses that build
-their own messages (the τ²-bench live run of #322). Such a conversation
+their own messages (the τ²-bench live run of #322).  From langchain-core 1.9
+every message gets an automatic ``lc_<uuid>`` id instead, which langchain-core
+itself ignores when comparing messages, and so does the trace reader. Such a conversation
 repeats itself: the agent retries a lookup with the same arguments after
 a timeout, and the user answers "yes" twice. The trace reader merges the
 history each step repeats, and must still keep those repeats apart, in
@@ -92,9 +94,18 @@ def _run() -> tuple[Any, list[BaseMessage]]:
     return trace, live
 
 
+def _automatic(message_id: str | None) -> bool:
+    """No id, or one langchain-core (1.9 and later) made up: ``lc_<uuid>``."""
+    return message_id is None or (
+        message_id.startswith("lc_") and not message_id.startswith("lc_run-")
+    )
+
+
 def test_the_run_has_no_message_ids() -> None:
+    """Nothing but its content identifies a message: before langchain-core
+    1.9 messages have no id, from 1.9 an automatic one."""
     _, live = _run()
-    assert all(m.id is None for m in live)
+    assert all(_automatic(m.id) for m in live)
     assert [m.content for m in live if isinstance(m, HumanMessage)] == [
         "Where is order 1?",
         "yes",
