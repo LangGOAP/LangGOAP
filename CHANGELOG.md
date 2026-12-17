@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] — 2026-12-17
+
 ### Added
 
 - `langgoap.distill.check_tool_steps(trace, run_messages)` checks a trace against the run it recorded. `run_messages` is the conversation as the run holds it (a graph's final `messages`, its checkpointed state, or the list a harness built). It is read as one list, without the merging trace readers do. The tools and answers, arguments, results, errors and turns read from the trace must match it, in order; otherwise `TraceMismatchError` names each difference. It returns `tool_steps(trace)`. A reader that loses a call now fails instead of returning a shorter, clean-looking list. The live τ² harness runs it on every conversation. Suggested by Rithvik Duddupudi (#341).
