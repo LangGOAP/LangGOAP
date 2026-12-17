@@ -163,8 +163,10 @@ jobs:
       # serving the first deployment of a label. A release is published
       # from the commit main has just deployed, so the release run (the
       # one that knows the new tag) went live in name only. GitHub sets
-      # GITHUB_SHA for every `uses:` step, so run the action's script from
-      # a shell step with a label per run and attempt instead.
+      # GITHUB_SHA for every step, and gives the Actions runtime token
+      # (needed to find the uploaded site) only to action steps, so a
+      # github-script step relabels the deployment and then loads the
+      # action's script, which deploys as soon as it is loaded.
       - name: Check out the deploy-pages action
         uses: actions/checkout@v7
         with:
@@ -172,13 +174,9 @@ jobs:
           ref: v5
           path: .deploy-pages
 
-      - name: Set up Node for the action
-        uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-
       - name: Deploy to GitHub Pages
         id: deployment
+        uses: actions/github-script@v9
         env:
           INPUT_TOKEN: ${{ github.token }}
           INPUT_TIMEOUT: "600000"
@@ -186,6 +184,8 @@ jobs:
           INPUT_REPORTING_INTERVAL: "5000"
           INPUT_ARTIFACT_NAME: github-pages
           INPUT_PREVIEW: "false"
-        run: |
-          GITHUB_SHA="${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
-            node .deploy-pages/dist/index.js
+        with:
+          script: |
+            const { GITHUB_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env
+            process.env.GITHUB_SHA = `${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}`
+            require('./.deploy-pages/dist/index.js')
