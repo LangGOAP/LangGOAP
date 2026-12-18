@@ -132,27 +132,11 @@ jobs:
           )
 
       - name: Run the test suite against the published wheel
-        env:
-          OPENAI_API_KEY: ""
-          VERSION: ${{ needs.test-release.outputs.version }}
-        run: |
-          # A throwaway venv holds ONLY the published wheel plus the test
-          # tooling.  ``uv sync`` would install the checkout as editable and
-          # ``uv run`` would test that instead of the artifact.
-          uv venv /tmp/wheel-venv --python ${{ matrix.python-version }}
-          uv export --only-group dev --no-hashes --no-emit-project --no-emit-workspace \
-            -o /tmp/dev-requirements.txt
-          uv pip install --python /tmp/wheel-venv/bin/python -r /tmp/dev-requirements.txt
-          uv pip install --python /tmp/wheel-venv/bin/python \
-            --refresh-package langgoap \
-            --index-strategy unsafe-best-match \
-            --extra-index-url https://test.pypi.org/simple/ \
-            "langgoap[checkpoint-postgres,checkpoint-redis]==$VERSION"
-          # The checkout's own package directory must not shadow the wheel.
-          mv langgoap /tmp/langgoap-source-moved-aside
-          /tmp/wheel-venv/bin/python -c "import langgoap, pathlib; p = pathlib.Path(langgoap.__file__); assert 'site-packages' in p.parts, p; print('testing', p)"
-          /tmp/wheel-venv/bin/python -m pytest tests -vv --log-level=CRITICAL -m "not api" --ignore=tests/integration/test_checkpointing.py -p no:cacheprovider
-          mv /tmp/langgoap-source-moved-aside langgoap
+        uses: ./.github/actions/test-installed-package
+        with:
+          python-version: ${{ matrix.python-version }}
+          requirement: langgoap[checkpoint-postgres,checkpoint-redis]==${{ needs.test-release.outputs.version }}
+          install-args: --index-strategy unsafe-best-match --extra-index-url https://test.pypi.org/simple/
 
       - name: Install dev tooling for static checks
         run: uv sync --dev --extra checkpoint-postgres --extra checkpoint-redis
@@ -275,23 +259,8 @@ jobs:
           echo "min-versions=$MIN_VERSIONS" >> "$GITHUB_OUTPUT"
           echo "Minimum versions: $MIN_VERSIONS"
 
-      - name: Install the lowest allowed version of every direct dependency
-        # ``--resolution lowest-direct`` resolves each declared dependency to
-        # the minimum its range admits (transitive dependencies stay at their
-        # best versions), so the suite runs against the floors in
-        # pyproject.toml rather than against whatever ``uv pip install``
-        # happened to pick (the old job only pinned two packages).
-        run: |
-          uv sync --dev --extra checkpoint-postgres --extra checkpoint-redis \
-            --resolution lowest-direct --upgrade
-          uv pip list | grep -i -E "^(langgraph|langchain|pydantic|click|ortools|typing)"
-
-      - name: Run tests with minimum versions
-        env:
-          OPENAI_API_KEY: ""
-        run: |
-          uv run python -m pytest -vv --log-level=CRITICAL -m "not api"
-          echo "✅ Tests passed with minimum dependency versions"
+      - name: Test the minimum dependency versions
+        uses: ./.github/actions/test-minimum-versions
 
   # Only publish to production PyPI after all validations pass
   publish-pypi:

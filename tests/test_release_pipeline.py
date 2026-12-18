@@ -191,3 +191,42 @@ class TestReleaseNotesTemplate:
         config = yaml.safe_load(_read(".github/release-drafter-config.yml"))
         assert "$CONTRIBUTORS" not in config["template"]
         assert "$CHANGES" in config["template"]
+
+
+def _workflow(name: str) -> dict:  # type: ignore[type-arg]
+    loaded = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    # YAML 1.1 reads the bare key ``on`` as True.
+    loaded["on"] = loaded.pop(True, loaded.get("on"))
+    return loaded  # type: ignore[no-any-return]
+
+
+def _local_actions(job: dict) -> set[str]:  # type: ignore[type-arg]
+    return {
+        step["uses"]
+        for step in job.get("steps", ())
+        if str(step.get("uses", "")).startswith("./.github/actions/test-")
+    }
+
+
+class TestPullRequestsRunTheReleaseGates:
+    """0.6.1 stopped at the release's minimum-versions check, on a failure no
+    pull request had run.  Every test gate the release runs is a shared
+    action that pull requests run too, and the one check main requires
+    covers each of those jobs."""
+
+    def test_every_release_gate_also_runs_on_pull_requests(self) -> None:
+        release = _workflow("release.yml")["jobs"]
+        prs = _workflow("test.yml")
+        assert "pull_request" in prs["on"]
+        released = set().union(*map(_local_actions, release.values()))
+        on_prs = set().union(*map(_local_actions, prs["jobs"].values()))
+        assert released, "the release no longer uses the shared gate actions"
+        assert released <= on_prs, released - on_prs
+
+    def test_the_required_check_needs_every_gate(self) -> None:
+        jobs = _workflow("test.yml")["jobs"]
+        gates = {name for name, job in jobs.items() if _local_actions(job)}
+        required = jobs["ci-passed"]
+        assert required["name"] == "CI passed"
+        assert gates | {"test", "notebooks"} <= set(required["needs"])
+        assert required["if"].startswith("always()")

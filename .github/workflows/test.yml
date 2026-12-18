@@ -260,6 +260,99 @@ jobs:
         run: uv run python -m pytest -m "not api" --log-level=CRITICAL
 
 
+  # The release workflow's gates, run on every change, so a release is
+  # never the first run to meet one (0.6.1 stopped at the minimum-versions
+  # check).  Both jobs use the same composite actions as release.yml.
+  minimum-versions:
+    name: Minimum dependency versions
+    if: github.event_name != 'workflow_dispatch' || !inputs.run_live_evaluation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Pull Docker Hub images through a mirror
+        uses: ./.github/actions/docker-hub-mirror
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      # The floors' oldest wheels (ortools 9.9) stop at 3.12, as in release.yml.
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Test the minimum dependency versions
+        uses: ./.github/actions/test-minimum-versions
+
+
+  packaged:
+    name: Built package
+    if: github.event_name != 'workflow_dispatch' || !inputs.run_live_evaluation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Pull Docker Hub images through a mirror
+        uses: ./.github/actions/docker-hub-mirror
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      # The same build and check as test-release.yml.
+      - name: Build and check the distribution
+        run: |
+          uv pip install --system build twine
+          python -m build
+          python -m twine check dist/*
+
+      - name: Find the wheel
+        id: wheel
+        run: echo "path=$(ls "$PWD"/dist/*.whl)" >> "$GITHUB_OUTPUT"
+
+      - name: Test the installed wheel
+        uses: ./.github/actions/test-installed-package
+        with:
+          python-version: "3.12"
+          requirement: langgoap[checkpoint-postgres,checkpoint-redis] @ file://${{ steps.wheel.outputs.path }}
+
+
+  # One check for the branch ruleset to require: every job above passed.
+  # A job GitHub cancels (macOS runners short of capacity) fails it too, so
+  # a change merges only on a fully green run.
+  ci-passed:
+    name: CI passed
+    if: always() && (github.event_name != 'workflow_dispatch' || !inputs.run_live_evaluation)
+    needs: [test, notebooks, minimum-versions, packaged]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "needs: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "❌ a required job ended with: $result"
+              exit 1
+            fi
+          done
+          echo "✅ every required job passed"
+
+
   quality-gate:
     runs-on: ubuntu-latest
     needs: test
