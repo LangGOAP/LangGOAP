@@ -1,0 +1,25 @@
+name: Test the minimum dependency versions
+description: >-
+  Resolve every direct dependency to the lowest version its range in
+  pyproject.toml admits (transitive dependencies stay at their best
+  versions) and run the suite. The release workflow and every pull request
+  run this same action, so a release can never be the first run to see it
+  (0.6.1 was stopped here, by a failure no pull request had run).
+  Expects uv and the Python to test on to be set up.
+runs:
+  using: composite
+  steps:
+    - name: Install the lowest allowed version of every direct dependency
+      shell: bash
+      run: |
+        uv sync --dev --extra checkpoint-postgres --extra checkpoint-redis \
+          --resolution lowest-direct --upgrade
+        uv pip list | grep -i -E "^(langgraph|langchain|pydantic|click|ortools|typing)"
+
+    - name: Run tests with minimum versions
+      shell: bash
+      env:
+        OPENAI_API_KEY: ""
+      run: |
+        uv run python -m pytest -vv --log-level=CRITICAL -m "not api"
+        echo "✅ Tests passed with minimum dependency versions"
